@@ -117,6 +117,33 @@ automático vale até a vista ser enquadrada uma vez com conteúdo (pelo `resize
 esquerda fica parado). O botão de enquadrar e o `fit()` continuam como antes. Teste:
 `node_graph_keeps_the_view_when_resized_after_fitting` (`aylis-controls`, `tests/modern.rs`).
 
+**Pedido de 29/11: o suporte a Windows ARM (`aarch64-pc-windows-msvc`)**
+
+Não começado; o autor pediu só a anotação. O que já se sabe, de um teste em 29/11:
+
+- **O código compila sem mudança:** o `cargo check --target aarch64-pc-windows-msvc` passou
+  em todos os crates (núcleo, controles, Direct2D, Skia com os binários prontos do
+  `skia-bindings`, plataforma, mídia, 3D, provedores, documentos, vetor, WebView, a fachada e
+  a IDE). O único trecho só de x64, o amostrador de pilha do profiler
+  (`aylis_platform_winit::sampler`), já fica fora em ARM: a IDE funciona, sem a árvore de
+  chamadas do profiler.
+- **O C precisa de compilador ARM64:** o `onig_sys` (o realce de sintaxe) compila C. No teste,
+  sem o compilador ARM64 do MSVC, serviu o `clang-cl` do NDK do Android
+  (`CC_aarch64_pc_windows_msvc=clang-cl`, `CFLAGS_...=--target=aarch64-pc-windows-msvc`) com
+  o `INCLUDE` do MSVC e do Windows SDK.
+- **Falta, para ter o executável:**
+  - instalar no Visual Studio Build Tools 2022 o componente "MSVC v143 – VS 2022 C++
+    ARM64/ARM64EC build tools" (as bibliotecas ARM64 para linkar e o `cl.exe` ARM64; precisa
+    de administrador);
+  - o alvo no `aylis-tool`: hoje "windows" é sempre a arquitetura de quem compila
+    (`Target::Desktop`); falta `windows-arm64` (ou uma opção de arquitetura) no publicar, no
+    executar, na verificação de ambiente (o alvo do `rustup` e o componente do Visual Studio)
+    e no instalador NSIS;
+  - a decisão do autor sobre o amostrador do profiler em ARM64 (portar ou deixar como
+    limitação).
+- **Conferir de verdade** precisa de um aparelho ARM (Snapdragon) ou de uma VM ARM: vai para
+  [testes-em-dispositivos.md](testes-em-dispositivos.md) quando houver o executável.
+
 **A seguir, decidido pelo autor em 29/11 (histórico, seção 24), nesta ordem:**
 
 1. **O limite de cor por tempo.** Feito em 29/11, sem commit, esperando a conferência (roteiro,

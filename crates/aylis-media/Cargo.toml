@@ -16,7 +16,7 @@ default = ["http"]
 http = ["dep:ureq"]
 
 [dependencies]
-aylis-core = { version = "0.12.1", path = "../aylis-core" }
+aylis-core = { version = "0.13.0", path = "../aylis-core" }
 symphonia = { version = "0.5", default-features = false, features = ["mp3", "aac", "isomp4", "flac", "vorbis", "ogg", "wav", "pcm", "adpcm"] }
 cpal = "0.18"
 # Foto da câmera em PNG.
