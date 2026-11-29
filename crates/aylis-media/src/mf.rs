@@ -14,7 +14,10 @@ use aylis_core::{GpuDevice, GpuSurface, Image};
 use windows::Win32::Foundation::{CloseHandle, GENERIC_ALL, HANDLE, HMODULE, LUID, RECT};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN};
 use windows::Win32::Graphics::Direct3D11::*;
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_RATIONAL, DXGI_SAMPLE_DESC};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, DXGI_COLOR_SPACE_TYPE, DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020, DXGI_COLOR_SPACE_YCBCR_STUDIO_GHLG_TOPLEFT_P2020, DXGI_FORMAT,
+    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_P010, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_RATIONAL, DXGI_SAMPLE_DESC,
+};
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, DXGI_SHARED_RESOURCE_READ, DXGI_SHARED_RESOURCE_WRITE, IDXGIAdapter, IDXGIDevice, IDXGIFactory4, IDXGIResource1,
 };
@@ -198,6 +201,8 @@ struct Slot {
     handle: isize,
     view: ID3D11VideoProcessorOutputView,
     size: (u32, u32),
+    /// A textura é de meia precisão em scRGB linear (o vídeo HDR numa janela HDR).
+    hdr: bool,
     /// O número do quadro que está nela (o mesmo das cercas).
     value: AtomicU64,
     /// O canvas compôs este quadro: antes de reescrever, espera a cerca de liberação.
@@ -232,12 +237,13 @@ impl GpuFrameSource for TextureFrame {
         // SAFETY: textura de cópia criada aqui; o mapa é lido dentro dos limites que o
         // próprio Direct3D informa (`RowPitch` por linha) e desfeito em seguida.
         unsafe {
+            let format = if self.slot.hdr { DXGI_FORMAT_R16G16B16A16_FLOAT } else { DXGI_FORMAT_B8G8R8A8_UNORM };
             let desc = D3D11_TEXTURE2D_DESC {
                 Width: w,
                 Height: h,
                 MipLevels: 1,
                 ArraySize: 1,
-                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                Format: format,
                 SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
                 Usage: D3D11_USAGE_STAGING,
                 BindFlags: 0,
@@ -251,13 +257,19 @@ impl GpuFrameSource for TextureFrame {
             gpu.context.CopyResource(&staging, &self.slot.texture);
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             gpu.context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).ok()?;
-            let row = w as usize * 4;
+            let bytes = if self.slot.hdr { 8 } else { 4 };
+            let row = w as usize * bytes;
             let mut pixels = vec![0u8; row * h as usize];
             for y in 0..h as usize {
                 let src = (mapped.pData as *const u8).add(y * mapped.RowPitch as usize);
                 std::ptr::copy_nonoverlapping(src, pixels.as_mut_ptr().add(y * row), row);
             }
             gpu.context.Unmap(&staging, 0);
+            if self.slot.hdr {
+                // Os pixels pedidos pelo app (a miniatura, o quadro atual) saem em BGRA, com o
+                // que passa do branco cortado nele.
+                pixels = scrgb_to_bgra(&pixels);
+            }
             Some(Image::bgra(w, h, pixels))
         }
     }
@@ -267,8 +279,69 @@ impl GpuFrameSource for TextureFrame {
 struct Processor {
     enumerator: ID3D11VideoProcessorEnumerator,
     processor: ID3D11VideoProcessor,
-    /// Entrada (com o enchimento), área visível, saída e espaço de cor.
-    key: ((u32, u32), RECT, (u32, u32), u32),
+    /// Entrada (com o enchimento), área visível, saída, espaço de cor e o HDR pedido.
+    key: ProcessorKey,
+    /// A saída é HDR (scRGB de meia precisão): pedida e a placa converte.
+    hdr: bool,
+}
+
+/// Entrada (com o enchimento), área visível, saída, espaço de cor ([`color_bits`]), a curva do
+/// vídeo ([`Transfer`]) e se a janela está em HDR (a saída em scRGB).
+type ProcessorKey = ((u32, u32), RECT, (u32, u32), u32, Transfer, bool);
+
+/// A curva do vídeo, para o HDR: o PQ (SMPTE 2084, o HDR10) ou o HLG.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Transfer {
+    None,
+    Pq,
+    Hlg,
+}
+
+impl Transfer {
+    /// Pela `MF_MT_TRANSFER_FUNCTION` do tipo de saída do decodificador.
+    fn from_mf(value: Option<u32>) -> Self {
+        match value {
+            Some(v) if v == MFVideoTransFunc_2084.0 as u32 => Transfer::Pq,
+            Some(v) if v == MFVideoTransFunc_HLG.0 as u32 => Transfer::Hlg,
+            _ => Transfer::None,
+        }
+    }
+
+    /// O espaço de cor de entrada do conversor (YCbCr de estúdio, BT.2020).
+    fn input_space(self) -> Option<DXGI_COLOR_SPACE_TYPE> {
+        match self {
+            Transfer::None => None,
+            Transfer::Pq => Some(DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020),
+            Transfer::Hlg => Some(DXGI_COLOR_SPACE_YCBCR_STUDIO_GHLG_TOPLEFT_P2020),
+        }
+    }
+}
+
+/// Os pixels de meia precisão em scRGB linear (RGBA) em BGRA de 8 bits no sRGB, cortando no
+/// branco de 80 nits.
+fn scrgb_to_bgra(raw: &[u8]) -> Vec<u8> {
+    let half = |b: [u8; 2]| {
+        let h = u16::from_le_bytes(b);
+        let exp = ((h >> 10) & 0x1F) as i32;
+        let frac = (h & 0x3FF) as f32;
+        let v = match exp {
+            0 => frac * 2f32.powi(-24),
+            31 => 1.0,
+            e => (1.0 + frac / 1024.0) * 2f32.powi(e - 15),
+        };
+        if h & 0x8000 != 0 { 0.0 } else { v }
+    };
+    let enc = |v: f32| {
+        let a = v.clamp(0.0, 1.0);
+        let e = if a <= 0.003_130_8 { a * 12.92 } else { 1.055 * a.powf(1.0 / 2.4) - 0.055 };
+        (e * 255.0).round() as u8
+    };
+    raw.chunks_exact(8)
+        .flat_map(|c| {
+            let (r, g, b) = (half([c[0], c[1]]), half([c[2], c[3]]), half([c[4], c[5]]));
+            [enc(b), enc(g), enc(r), 255]
+        })
+        .collect()
 }
 
 /// Quantas texturas um vídeo usa (a fila, o quadro na tela e o que o canvas ainda lê).
@@ -286,6 +359,11 @@ struct TexturePath {
     fences: Arc<Fences>,
     processor: Option<Processor>,
     pool: Vec<Arc<Slot>>,
+    /// A correção de cor do player (`None`: nenhuma): o conversor escreve na textura de
+    /// passagem, e o shader dela escreve a textura que vai ao canvas.
+    grade: Option<Arc<crate::ColorGrade>>,
+    grader: Option<crate::mf_grade::Grader>,
+    scratch: Option<crate::mf_grade::Scratch>,
 }
 
 impl TexturePath {
@@ -296,15 +374,15 @@ impl TexturePath {
         let pair = gpu.fence_pair()?;
         let value = AtomicU64::new(pair.value);
         let fences = Arc::new(Fences { gpu: gpu.clone(), pair: Some(pair), value });
-        Some(Self { gpu, video_device, video_context, context4, fences, processor: None, pool: Vec::new() })
+        Some(Self { gpu, video_device, video_context, context4, fences, processor: None, pool: Vec::new(), grade: None, grader: None, scratch: None })
     }
 
     /// O conversor para esta entrada e saída (refeito, com as texturas, quando mudam).
-    fn processor(&mut self, key: ((u32, u32), RECT, (u32, u32), u32), fps: f64) -> Result<(), String> {
+    fn processor(&mut self, key: ProcessorKey, fps: f64) -> Result<(), String> {
         if self.processor.as_ref().is_some_and(|p| p.key == key) {
             return Ok(());
         }
-        let ((iw, ih), source, (ow, oh), color) = key;
+        let ((iw, ih), source, (ow, oh), color, transfer, hdr_out) = key;
         let rate = DXGI_RATIONAL { Numerator: (fps.max(1.0) * 1000.0).round() as u32, Denominator: 1000 };
         let desc = D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
             InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
@@ -326,15 +404,39 @@ impl TexturePath {
             vc.VideoProcessorSetStreamSourceRect(&processor, 0, true, Some(&source));
             vc.VideoProcessorSetStreamDestRect(&processor, 0, true, Some(&target));
             vc.VideoProcessorSetOutputTargetRect(&processor, true, Some(&target));
-            vc.VideoProcessorSetStreamColorSpace(&processor, 0, &D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: color });
-            // Saída RGB de 0 a 255 (a mesma do caminho pela CPU).
-            vc.VideoProcessorSetOutputColorSpace(&processor, &D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: 0 });
+            // O vídeo PQ ou HLG (BT.2020 com a curva dele). Numa janela HDR: para o scRGB linear
+            // de meia precisão. Numa janela comum: para o sRGB, com o mapeamento de tons do
+            // driver (sem isso o vídeo HDR saía lavado e apagado). Se a placa não faz a
+            // conversão, a de sempre.
+            let mut hdr = false;
+            let mut mapped = false;
+            if let (Some(input), Ok(vc1), Ok(e1)) = (transfer.input_space(), vc.cast::<ID3D11VideoContext1>(), enumerator.cast::<ID3D11VideoProcessorEnumerator1>()) {
+                let can = |format: DXGI_FORMAT, space: DXGI_COLOR_SPACE_TYPE| e1.CheckVideoProcessorFormatConversion(DXGI_FORMAT_P010, input, format, space).is_ok_and(|ok| ok.as_bool());
+                if hdr_out && can(DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709) {
+                    vc1.VideoProcessorSetStreamColorSpace1(&processor, 0, input);
+                    vc1.VideoProcessorSetOutputColorSpace1(&processor, DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709);
+                    hdr = true;
+                } else if can(DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709) {
+                    vc1.VideoProcessorSetStreamColorSpace1(&processor, 0, input);
+                    vc1.VideoProcessorSetOutputColorSpace1(&processor, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
+                    mapped = true;
+                }
+            }
+            if !hdr && !mapped {
+                vc.VideoProcessorSetStreamColorSpace(&processor, 0, &D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: color });
+                // Saída RGB de 0 a 255 (a mesma do caminho pela CPU).
+                vc.VideoProcessorSetOutputColorSpace(&processor, &D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: 0 });
+            }
             // Sem "melhorias" automáticas do driver: o quadro sai igual ao do caminho pela CPU.
             vc.VideoProcessorSetStreamAutoProcessingMode(&processor, 0, false);
-            self.processor = Some(Processor { enumerator, processor, key });
+            self.processor = Some(Processor { enumerator, processor, key, hdr });
         }
         // As texturas antigas morrem quando os quadros que as usam saírem da tela.
         self.pool.clear();
+        self.scratch = None;
+        if let Some(g) = &mut self.grader {
+            g.forget_targets();
+        }
         Ok(())
     }
 
@@ -366,13 +468,15 @@ impl TexturePath {
     }
 
     fn new_slot(&self, (w, h): (u32, u32)) -> Result<Slot, String> {
-        let enumerator = &self.processor.as_ref().ok_or("sem conversor")?.enumerator;
+        let p = self.processor.as_ref().ok_or("sem conversor")?;
+        let enumerator = &p.enumerator;
+        let format: DXGI_FORMAT = if p.hdr { DXGI_FORMAT_R16G16B16A16_FLOAT } else { DXGI_FORMAT_B8G8R8A8_UNORM };
         let desc = D3D11_TEXTURE2D_DESC {
             Width: w,
             Height: h,
             MipLevels: 1,
             ArraySize: 1,
-            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            Format: format,
             SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
             Usage: D3D11_USAGE_DEFAULT,
             BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
@@ -401,6 +505,7 @@ impl TexturePath {
                 handle: handle.0 as isize,
                 view: view.ok_or("Direct3D 11: vista")?,
                 size: (w, h),
+                hdr: p.hdr,
                 value: AtomicU64::new(0),
                 drawn: AtomicBool::new(false),
                 fences: self.fences.clone(),
@@ -409,7 +514,7 @@ impl TexturePath {
     }
 
     /// Converte o quadro decodificado (na placa) numa textura compartilhada.
-    fn convert(&mut self, sample: &IMFSample, key: ((u32, u32), RECT, (u32, u32), u32), fps: f64, time: f64) -> Result<Frame, String> {
+    fn convert(&mut self, sample: &IMFSample, key: ProcessorKey, fps: f64, time: f64) -> Result<Frame, String> {
         // SAFETY: COM do Media Foundation e do Direct3D 11; o `pInputSurface` da estrutura
         // é solto à mão depois da conversão (ManuallyDrop).
         unsafe {
@@ -431,11 +536,29 @@ impl TexturePath {
             let mut input = None;
             self.video_device.CreateVideoProcessorInputView(&decoded, &p.enumerator, &in_desc, Some(&mut input)).map_err(err)?;
             let mut stream = D3D11_VIDEO_PROCESSOR_STREAM { Enable: true.into(), pInputSurface: std::mem::ManuallyDrop::new(input), ..Default::default() };
+            // A correção de cor: o conversor escreve na textura de passagem, e o shader dela, na
+            // textura do canvas.
+            let hdr = p.hdr;
+            if self.grade.is_some() {
+                if self.grader.is_none() {
+                    self.grader = Some(crate::mf_grade::Grader::new(&self.gpu.device)?);
+                }
+                if self.scratch.as_ref().is_none_or(|s| s.size != size || s.hdr != hdr) {
+                    self.scratch = Some(crate::mf_grade::Scratch::new(&self.gpu.device, &self.video_device, &p.enumerator, size, hdr)?);
+                }
+            }
             let value = {
                 let _lock = self.gpu.lock.lock().map_err(|e| e.to_string())?;
-                let blt = self.video_context.VideoProcessorBlt(&p.processor, &slot.view, 0, std::slice::from_ref(&stream));
+                let out = match (&self.grade, &self.scratch) {
+                    (Some(_), Some(s)) => &s.view,
+                    _ => &slot.view,
+                };
+                let blt = self.video_context.VideoProcessorBlt(&p.processor, out, 0, std::slice::from_ref(&stream));
                 std::mem::ManuallyDrop::drop(&mut stream.pInputSurface);
                 blt.map_err(err)?;
+                if let (Some(g), Some(s), Some(grader)) = (&self.grade, &self.scratch, self.grader.as_mut()) {
+                    grader.run(&self.gpu.context, g, &s.source, &slot.texture, slot.id, size, hdr)?;
+                }
                 let value = self.fences.value.fetch_add(1, Ordering::AcqRel) + 1;
                 self.context4.Signal(&self.fences.pair().ready, value).map_err(err)?;
                 self.gpu.context.Flush();
@@ -445,6 +568,7 @@ impl TexturePath {
             slot.drawn.store(false, Ordering::Release);
             let pair = self.fences.pair();
             let surface = GpuSurface::D3D12 {
+                color: if slot.hdr { aylis_core::SurfaceColor::LinearScrgb } else { aylis_core::SurfaceColor::Srgb },
                 id: slot.id,
                 texture: slot.handle,
                 width: size.0,
@@ -595,6 +719,12 @@ struct MfVideo {
     coded: (u32, u32),
     /// O espaço de cor para o conversor da placa ([`color_bits`]).
     color: u32,
+    /// A curva do vídeo (o PQ e o HLG são HDR) e se a janela que mostra está em HDR
+    /// ([`VideoDecoder::set_hdr`]): com os dois, o conversor entrega scRGB.
+    transfer: Transfer,
+    hdr: bool,
+    /// A correção de cor do player, aplicada pelo caminho das texturas.
+    grade: Option<Arc<crate::ColorGrade>>,
     /// O tempo do último quadro entregue (para reabrir no mesmo lugar em outra placa).
     last_time: f64,
     error: Option<String>,
@@ -626,6 +756,9 @@ impl MfVideo {
             rows: 0,
             coded: (0, 0),
             color: 0,
+            transfer: Transfer::None,
+            hdr: false,
+            grade: None,
             last_time: 0.0,
             error: None,
             skip_until: None,
@@ -781,6 +914,7 @@ impl MfVideo {
             }
             self.info.fps = current.GetUINT64(&MF_MT_FRAME_RATE).ok().map(|r| (r >> 32) as f64 / (r as u32).max(1) as f64);
             self.color = color_bits(current.GetUINT32(&MF_MT_YUV_MATRIX).ok(), current.GetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE).ok(), self.info.height);
+            self.transfer = Transfer::from_mf(current.GetUINT32(&MF_MT_TRANSFER_FUNCTION).ok());
         }
         Ok(())
     }
@@ -808,7 +942,9 @@ impl MfVideo {
             return;
         }
         let Some(path) = TexturePath::new(gpu) else { return };
-        if ![MFVideoFormat_NV12, MFVideoFormat_P010].iter().any(|s| self.set_type(s, None).is_ok()) {
+        // O vídeo HDR (10 bits) pede o P010 primeiro: no NV12 ele perderia os 10 bits.
+        let order = if self.transfer == Transfer::None { [MFVideoFormat_NV12, MFVideoFormat_P010] } else { [MFVideoFormat_P010, MFVideoFormat_NV12] };
+        if !order.iter().any(|s| self.set_type(s, None).is_ok()) {
             self.back_to_pixels();
             return;
         }
@@ -816,6 +952,8 @@ impl MfVideo {
             self.back_to_pixels();
             return;
         }
+        let mut path = path;
+        path.grade = self.grade.clone();
         self.texture = Some(path);
     }
 
@@ -874,7 +1012,7 @@ impl MfVideo {
                 let (cx, cy) = (self.crop.0 as i32, self.crop.1 as i32);
                 let source = RECT { left: cx, top: cy, right: cx + self.info.width as i32, bottom: cy + self.info.height as i32 };
                 let out = scaled((self.info.width, self.info.height), self.want);
-                let key = (self.coded, source, out, self.color);
+                let key = (self.coded, source, out, self.color, self.transfer, self.hdr);
                 match path.convert(&sample, key, self.info.fps.unwrap_or(30.0), time) {
                     Ok(frame) => return Ok(Some(frame)),
                     // O quadro não veio na placa (o decodificador do processador) ou a
@@ -984,6 +1122,20 @@ impl VideoDecoder for MfVideo {
 
     fn max_queued(&self) -> Option<usize> {
         self.texture.as_ref().map(|_| QUEUED)
+    }
+
+    fn set_hdr(&mut self, hdr: bool) {
+        self.hdr = hdr;
+    }
+
+    /// Corrige as texturas na placa (`mf_grade.rs`); os quadros em pixels são corrigidos pelo
+    /// player.
+    fn set_grade(&mut self, grade: Option<Arc<crate::ColorGrade>>) -> bool {
+        self.grade = grade.clone();
+        if let Some(t) = &mut self.texture {
+            t.grade = grade;
+        }
+        true
     }
 
     fn seek(&mut self, seconds: f64) {
@@ -1211,4 +1363,28 @@ pub fn write_mp4(path: &Path, width: u32, height: u32, fps: u32, frames: impl In
         writer.Finalize().map_err(err)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod hdr_tests {
+    use super::*;
+
+    #[test]
+    fn the_curve_of_the_video_decides_the_hdr() {
+        assert_eq!(Transfer::from_mf(Some(MFVideoTransFunc_2084.0 as u32)), Transfer::Pq);
+        assert_eq!(Transfer::from_mf(Some(MFVideoTransFunc_HLG.0 as u32)), Transfer::Hlg);
+        assert_eq!(Transfer::from_mf(Some(MFVideoTransFunc_709.0 as u32)), Transfer::None);
+        assert_eq!(Transfer::from_mf(None), Transfer::None);
+        assert!(Transfer::None.input_space().is_none());
+        assert!(Transfer::Pq.input_space().is_some());
+    }
+
+    /// O quadro HDR pedido em pixels (a miniatura): o branco de 80 nits é o 255, o que passa
+    /// dele é cortado, e o meio linear é o 188 do sRGB.
+    #[test]
+    fn an_hdr_frame_comes_back_as_bgra() {
+        // Meia precisão: 1,0 = 0x3C00, 4,0 = 0x4400, 0,5 = 0x3800.
+        let px: Vec<u8> = [0x3C00u16, 0x4400, 0x3800, 0x3C00].iter().flat_map(|h| h.to_le_bytes()).collect();
+        assert_eq!(scrgb_to_bgra(&px), vec![188, 255, 255, 255]);
+    }
 }

@@ -399,6 +399,25 @@ enum Candidate {
 #[derive(Default)]
 struct LineSearch {
     cache: HashMap<usize, (usize, Option<Found>)>,
+    /// Até quando a linha pode ser realçada (`None`: sem prazo) e se o prazo passou.
+    deadline: Option<web_time::Instant>,
+    steps: u32,
+    stopped: bool,
+}
+
+impl LineSearch {
+    /// O prazo passou (o relógio é lido a cada 64 passos: ler a hora custa mais que um passo).
+    fn out_of_time(&mut self) -> bool {
+        if self.stopped {
+            return true;
+        }
+        let Some(deadline) = self.deadline else { return false };
+        self.steps += 1;
+        if self.steps.is_multiple_of(64) && web_time::Instant::now() >= deadline {
+            self.stopped = true;
+        }
+        self.stopped
+    }
 }
 
 impl Grammar {
@@ -473,6 +492,26 @@ impl Grammar {
     /// Realça uma linha (sem o `\n`) a partir do estado do fim da anterior; devolve os
     /// trechos (em caracteres) e deixa em `state` o do fim desta.
     pub fn tokenize_line(&self, text: &str, state: &mut LineState) -> Vec<Span> {
+        self.tokenize_line_until(text, state, None).unwrap_or_default()
+    }
+
+    /// Como [`Grammar::tokenize_line`], parando no meio da linha quando passa de `deadline`
+    /// (como o `timeLimit` do vscode-textmate): `None`, e o `state` fica como estava (a linha
+    /// seguinte continua do estado de antes desta).
+    pub fn tokenize_line_until(&self, text: &str, state: &mut LineState, deadline: Option<web_time::Instant>) -> Option<Vec<Span>> {
+        let before = deadline.map(|_| state.clone());
+        let mut search = LineSearch { deadline, ..Default::default() };
+        let spans = self.tokenize_with(text, state, &mut search);
+        if search.stopped {
+            if let Some(before) = before {
+                *state = before;
+            }
+            return None;
+        }
+        Some(spans)
+    }
+
+    fn tokenize_with(&self, text: &str, state: &mut LineState, search: &mut LineSearch) -> Vec<Span> {
         let mut line = String::with_capacity(text.len() + 1);
         line.push_str(text);
         line.push('\n');
@@ -481,7 +520,6 @@ impl Grammar {
             f.outer_anchor = usize::MAX;
         }
         let mut tokens: Vec<(usize, u32)> = Vec::new();
-        let mut search = LineSearch::default();
         let mut pos = 0;
         let mut anchor = if state.frames.last().is_some_and(|f| f.eol) { 0 } else { usize::MAX };
         // As regras `while` abertas: cada linha precisa confirmar (senão fecham).
@@ -506,7 +544,7 @@ impl Grammar {
             }
             i += 1;
         }
-        self.run(&line, &mut pos, line.len(), &mut anchor, &mut state.frames, &mut tokens, &mut search);
+        self.run(&line, &mut pos, line.len(), &mut anchor, &mut state.frames, &mut tokens, search);
         to_spans(text, &line, &tokens)
     }
 
@@ -529,6 +567,10 @@ impl Grammar {
             let top = frames.last().cloned();
             let scope = top.as_ref().map_or(self.root_scope, |f| f.content_scope);
             if *pos >= limit {
+                break;
+            }
+            // O prazo da linha passou (`tokenize_line_until`): para aqui.
+            if search.out_of_time() {
                 break;
             }
             let context = top.as_ref().map_or(self.root, |f| f.rule);

@@ -78,6 +78,9 @@ thread_local! {
     /// As janelas que conferem a placa de vídeo (soltas depois do arraste; `true`: os monitores
     /// mudaram).
     static GPU_CHECKS: RefCell<Vec<(u64, bool)>> = const { RefCell::new(Vec::new()) };
+    /// As janelas que releem o HDR do monitor (o `WM_DISPLAYCHANGE` e o `WM_SETTINGCHANGE`: o
+    /// HDR ligado ou desligado, o "Brilho do conteúdo SDR").
+    static HDR_CHECKS: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
     /// As janelas que o usuário acabou de soltar depois de arrastar (o `WM_EXITSIZEMOVE`).
     static MOVE_ENDS: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
     /// O botão maximizar da barra própria de cada janela, em pixels da área cliente
@@ -234,6 +237,13 @@ pub(crate) fn take_gpu_checks() -> Vec<(ComponentId, bool)> {
     GPU_CHECKS.with(|g| std::mem::take(&mut *g.borrow_mut())).into_iter().map(|(f, force)| (ComponentId::from_u64(f), force)).collect()
 }
 
+/// As janelas que devem reler o HDR do monitor (o sistema avisou de uma mudança de vídeo ou de
+/// configuração).
+#[cfg_attr(not(native_d2d), allow(dead_code))]
+pub(crate) fn take_hdr_checks() -> Vec<ComponentId> {
+    HDR_CHECKS.with(|h| std::mem::take(&mut *h.borrow_mut())).into_iter().map(ComponentId::from_u64).collect()
+}
+
 /// O `HWND` da janela do form (na thread da interface), para chamar a API do Windows
 /// direto (o tema da barra de título, o selo na barra de tarefas). `None` antes de a janela
 /// existir.
@@ -288,6 +298,62 @@ pub fn remove_message_hook(form: ComponentId, hook: u64) {
 /// Tira os ganchos do form.
 pub fn clear_message_hooks(form: ComponentId) {
     HOOKS.with(|h| h.borrow_mut().remove(&form));
+}
+
+/// A mensagem própria que o aviso de cor do monitor ([`watch_color`]) manda à janela.
+fn color_changed() -> u32 {
+    static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    // SAFETY: registra (ou obtém) o número da mensagem pelo nome.
+    *ID.get_or_init(|| unsafe { RegisterWindowMessageW(&HSTRING::from("AylisAdvancedColorChanged")) })
+}
+
+/// O `IDisplayInformationStaticsInterop` (o `DisplayInformation` de uma janela Win32), que o
+/// crate `windows` não traz. Os três primeiros métodos são os do `IInspectable`.
+// SAFETY: a ordem e as assinaturas são as do `windows.graphics.display.interop.h` do SDK.
+#[windows_core::interface("7449121C-382B-4705-8DA7-A795BA482013")]
+unsafe trait IDisplayInformationStaticsInterop: windows_core::IUnknown {
+    fn get_iids(&self, count: *mut u32, iids: *mut *mut windows_core::GUID) -> windows_core::HRESULT;
+    fn get_runtime_class_name(&self, name: *mut *mut core::ffi::c_void) -> windows_core::HRESULT;
+    fn get_trust_level(&self, level: *mut i32) -> windows_core::HRESULT;
+    fn get_for_window(&self, window: HWND, riid: *const windows_core::GUID, info: *mut *mut core::ffi::c_void) -> windows_core::HRESULT;
+}
+
+/// O aviso de que a cor avançada do monitor da janela mudou: o HDR ligado ou desligado, o
+/// "Brilho do conteúdo SDR". O Windows não manda `WM_SETTINGCHANGE` nem `WM_DISPLAYCHANGE` ao
+/// mexer no brilho do SDR (conferido num monitor HDR); este aviso chega a cada passo do
+/// controle. Enquanto vive, o aviso vira uma mensagem para a janela, que relê o HDR.
+#[cfg_attr(not(native_d2d), allow(dead_code))]
+pub(crate) struct ColorWatch {
+    info: windows::Graphics::Display::DisplayInformation,
+    token: i64,
+}
+
+impl Drop for ColorWatch {
+    fn drop(&mut self) {
+        let _ = self.info.RemoveAdvancedColorInfoChanged(self.token);
+    }
+}
+
+/// Começa a ouvir o aviso de cor do monitor da janela `hwnd` (`None` se o Windows não tem o
+/// aviso; a janela ainda relê o HDR ao desenhar).
+#[cfg_attr(not(native_d2d), allow(dead_code))]
+pub(crate) fn watch_color(hwnd: isize) -> Option<ColorWatch> {
+    use windows::Graphics::Display::DisplayInformation;
+    // O aviso chega pela fila do WinRT da thread (a mesma do compositor).
+    ensure_dispatcher()?;
+    let interop = windows_core::factory::<DisplayInformation, IDisplayInformationStaticsInterop>().ok()?;
+    let mut raw = std::ptr::null_mut();
+    // SAFETY: a janela é desta thread; `raw` recebe uma referência própria ao objeto pedido.
+    unsafe { interop.get_for_window(HWND(hwnd as _), &<DisplayInformation as windows_core::Interface>::IID, &mut raw).ok().ok()? };
+    // SAFETY: o ponteiro veio do `get_for_window` acima, com o IID do `DisplayInformation`.
+    let info = unsafe { <DisplayInformation as windows_core::Interface>::from_raw(raw) };
+    let handler = windows::Foundation::TypedEventHandler::<DisplayInformation, windows_core::IInspectable>::new(move |_, _| {
+        // SAFETY: só põe uma mensagem na fila da janela; se ela já saiu, a chamada falha.
+        let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::PostMessageW(Some(HWND(hwnd as _)), color_changed(), WPARAM(0), LPARAM(0)) };
+        Ok(())
+    });
+    let token = info.AdvancedColorInfoChanged(&handler).ok()?;
+    Some(ColorWatch { info, token })
 }
 
 fn taskbar_created() -> u32 {
@@ -347,6 +413,15 @@ unsafe extern "system" fn subclass(hwnd: HWND, message: u32, wparam: WPARAM, lpa
     let form_id = ComponentId::from_u64(form as u64);
     keep_ex_styles(hwnd, message, wparam.0, lparam.0);
     packet_text(form as u64, message, wparam.0);
+    if message == msg::WM_DISPLAYCHANGE || message == msg::WM_SETTINGCHANGE || message == color_changed() {
+        HDR_CHECKS.with(|h| {
+            let mut h = h.borrow_mut();
+            if !h.contains(&(form as u64)) {
+                h.push(form as u64);
+            }
+        });
+        wake();
+    }
     // Apagar o fundo: na cor do form (sem isso, a janela aparece branca até o primeiro quadro).
     if message == windows::Win32::UI::WindowsAndMessaging::WM_ERASEBKGND {
         if let Some(color) = BACKGROUNDS.with(|b| b.borrow().get(&(form as u64)).copied()) {
@@ -1539,18 +1614,25 @@ thread_local! {
     static SESSION_CHANGED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-fn compositor() -> Option<windows::UI::Composition::Compositor> {
+/// A fila do WinRT na thread da interface (o winit não cria): a nossa, se a thread não tinha,
+/// guardada até o fim da thread. O compositor e o aviso de cor do monitor precisam dela.
+fn ensure_dispatcher() -> Option<()> {
     use windows::Win32::System::WinRT::{CreateDispatcherQueueController, DQTAT_COM_NONE, DQTYPE_THREAD_CURRENT, DispatcherQueueOptions};
-    if let Some(c) = COMPOSITOR.with(|c| c.borrow().clone()) {
-        return Some(c);
-    }
-    // O compositor precisa de uma fila na thread; o winit não cria.
     if windows::System::DispatcherQueue::GetForCurrentThread().is_err() {
         let options = DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_NONE };
         // SAFETY: as opções são válidas e a fila fica guardada nesta thread até o fim.
         let queue = unsafe { CreateDispatcherQueueController(options) }.ok()?;
         DISPATCHER.with(|d| *d.borrow_mut() = Some(queue));
     }
+    Some(())
+}
+
+fn compositor() -> Option<windows::UI::Composition::Compositor> {
+    if let Some(c) = COMPOSITOR.with(|c| c.borrow().clone()) {
+        return Some(c);
+    }
+    // O compositor precisa de uma fila na thread; o winit não cria.
+    ensure_dispatcher()?;
     let compositor = windows::UI::Composition::Compositor::new().ok()?;
     COMPOSITOR.with(|c| *c.borrow_mut() = Some(compositor.clone()));
     Some(compositor)

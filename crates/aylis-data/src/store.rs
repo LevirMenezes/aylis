@@ -9,8 +9,7 @@
 //! Só os registros carregados ficam aqui. Um registro alterado ou incluído passa a ter os
 //! valores próprios (ver `RowData`), então editar não mexe nas colunas.
 
-use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, Hasher};
+use std::hash::Hasher;
 
 use crate::value::{Date, Decimal, Value};
 
@@ -38,7 +37,80 @@ impl Hasher for FxHasher {
     }
 }
 
-type FastHash = BuildHasherDefault<FxHasher>;
+
+/// O hash de um texto, misturado no fim: o índice usa os bits de baixo, e textos que só
+/// diferem no fim ("Cliente 1", "Cliente 2") os deixariam quase iguais.
+fn hash_text(s: &str) -> u64 {
+    let mut h = FxHasher::default();
+    h.write(s.as_bytes());
+    let mut x = h.finish() ^ s.len() as u64;
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+/// Tamanho de cada bloco de texto do dicionário.
+const TEXT_BLOCK: usize = 1 << 20;
+
+/// O dicionário de uma coluna de texto: cada texto diferente guardado uma vez, colado aos
+/// outros em blocos de 1 MB, e um índice que guarda só o código (o texto é lido do bloco).
+/// Um texto por alocação, mais a cópia na chave do índice, custava ~150 bytes por texto
+/// diferente; assim são os bytes dele e ~17 de controle.
+#[derive(Clone, Debug, Default)]
+struct Words {
+    blocks: Vec<String>,
+    /// Onde está cada texto: o bloco, o começo e o fim.
+    spans: Chunked<(u32, u32, u32)>,
+    index: hashbrown::HashTable<u32>,
+}
+
+impl Words {
+    fn len(&self) -> usize {
+        self.spans.len()
+    }
+
+    fn get(&self, code: u32) -> Option<&str> {
+        let &(block, start, end) = self.spans.get(code as usize)?;
+        self.blocks.get(block as usize)?.get(start as usize..end as usize)
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &str> {
+        self.spans.iter().map(|&(b, s, e)| &self.blocks[b as usize][s as usize..e as usize])
+    }
+
+    fn bytes(&self) -> usize {
+        self.blocks.iter().map(String::capacity).sum::<usize>() + self.spans.len() * 12 + self.index.capacity() * 5
+    }
+
+    /// O código de `s`, guardando-o se ainda não está.
+    fn intern(&mut self, s: &str) -> u32 {
+        let hash = hash_text(s);
+        let Self { blocks, spans, index } = self;
+        let found = index.find(hash, |&c| {
+            let (b, st, e) = *spans.get(c as usize).unwrap_or(&(0, 0, 0));
+            blocks[b as usize].get(st as usize..e as usize) == Some(s)
+        });
+        if let Some(&code) = found {
+            return code;
+        }
+        let fits = blocks.last().is_some_and(|b| b.capacity() - b.len() >= s.len());
+        if !fits {
+            blocks.push(String::with_capacity(TEXT_BLOCK.max(s.len())));
+        }
+        let block = blocks.len() - 1;
+        let last = &mut blocks[block];
+        let start = last.len();
+        last.push_str(s);
+        let code = spans.len() as u32;
+        spans.push((block as u32, start as u32, last.len() as u32));
+        let (blocks, spans) = (&*blocks, &*spans);
+        index.insert_unique(hash, code, |&c| {
+            let (b, st, e) = *spans.get(c as usize).unwrap_or(&(0, 0, 0));
+            hash_text(&blocks[b as usize][st as usize..e as usize])
+        });
+        code
+    }
+}
 
 /// Um vetor em blocos de tamanho fixo: crescer não realoca nem copia o que já está
 /// guardado (com milhões de registros, dobrar um vetor de 100 colunas trava a carga e
@@ -179,7 +251,7 @@ enum Column {
     Decimal(Vec<Option<Decimal>>),
     Date(Vec<Option<Date>>),
     /// Texto com dicionário: `codes[i]` aponta para `words` (`NULL` = nulo).
-    Text { words: Vec<Box<str>>, index: HashMap<Box<str>, u32, FastHash>, codes: Chunked<u32> },
+    Text { words: Words, codes: Chunked<u32> },
     /// Qualquer outro tipo (hora, data e hora, blob) ou colunas com tipos misturados.
     Any(Vec<Value>),
 }
@@ -237,7 +309,7 @@ impl ColumnStore {
             Some(Column::Decimal(v)) => v.get(r).copied().flatten().map_or(Value::Null, Value::Decimal),
             Some(Column::Date(v)) => v.get(r).copied().flatten().map_or(Value::Null, Value::Date),
             Some(Column::Text { words, codes, .. }) => match codes.get(r) {
-                Some(&c) if c != NULL => Value::String(words[c as usize].to_string()),
+                Some(&c) if c != NULL => words.get(c).map_or(Value::Null, |w| Value::String(w.to_string())),
                 _ => Value::Null,
             },
             Some(Column::Any(v)) => v.get(r).cloned().unwrap_or_default(),
@@ -249,7 +321,7 @@ impl ColumnStore {
     /// ordenar números.
     pub(crate) fn text_ranks(&self, col: usize) -> Option<Vec<u32>> {
         let Some(Column::Text { words, .. }) = self.columns.get(col) else { return None };
-        let lower: Vec<String> = words.iter().map(|w| w.to_lowercase()).collect();
+        let lower: Vec<String> = words.iter().map(str::to_lowercase).collect();
         let mut order: Vec<u32> = (0..words.len() as u32).collect();
         order.sort_by(|&a, &b| lower[a as usize].cmp(&lower[b as usize]));
         let mut ranks = vec![0; words.len()];
@@ -281,7 +353,7 @@ impl ColumnStore {
     /// O texto do dicionário da coluna `col` (para comparar com valores fora dele).
     pub(crate) fn word(&self, col: usize, code: u32) -> &str {
         match self.columns.get(col) {
-            Some(Column::Text { words, .. }) => words.get(code as usize).map_or("", |w| w),
+            Some(Column::Text { words, .. }) => words.get(code).unwrap_or(""),
             _ => "",
         }
     }
@@ -303,7 +375,7 @@ impl ColumnStore {
                 Column::Float { values, nulls } => values.len() * 8 + nulls.bytes(),
                 Column::Decimal(v) => v.len() * std::mem::size_of::<Option<Decimal>>(),
                 Column::Date(v) => v.len() * std::mem::size_of::<Option<Date>>(),
-                Column::Text { words, codes, .. } => codes.len() * 4 + words.iter().map(|w| w.len() * 2 + 32).sum::<usize>(),
+                Column::Text { words, codes } => codes.len() * 4 + words.bytes(),
                 Column::Any(v) => v.len() * std::mem::size_of::<Value>(),
             })
             .sum()
@@ -352,20 +424,9 @@ impl ColumnStore {
                     nulls.append(&n, base, len);
                     values.append(v);
                 }
-                (Column::Text { words, index, codes }, Column::Text { words: w, codes: mut k, .. }) => {
+                (Column::Text { words, codes }, Column::Text { words: w, codes: mut k }) => {
                     // O código de cada texto de lá no dicionário daqui.
-                    let map: Vec<u32> = w
-                        .into_iter()
-                        .map(|word| match index.get(&*word) {
-                            Some(&c) => c,
-                            None => {
-                                let c = words.len() as u32;
-                                index.insert(word.clone(), c);
-                                words.push(word);
-                                c
-                            }
-                        })
-                        .collect();
+                    let map: Vec<u32> = w.iter().map(|word| words.intern(word)).collect();
                     for chunk in &mut k.chunks {
                         for code in chunk.iter_mut() {
                             if *code != NULL {
@@ -473,19 +534,7 @@ impl RowBatch {
         let row = self.store.len;
         let Some(column) = self.store.columns.get_mut(self.col) else { return self };
         match column {
-            Column::Text { words, index, codes } => {
-                let code = match index.get(s) {
-                    Some(&c) => c,
-                    None => {
-                        let c = words.len() as u32;
-                        let boxed: Box<str> = s.into();
-                        index.insert(boxed.clone(), c);
-                        words.push(boxed);
-                        c
-                    }
-                };
-                codes.push(code);
-            }
+            Column::Text { words, codes } => codes.push(words.intern(s)),
             other => push_value(other, row, Value::String(s.to_string())),
         }
         self.col += 1;
@@ -622,7 +671,7 @@ fn push_value(column: &mut Column, row: usize, value: Value) {
             Value::Float(_) => Column::Float { values: Chunked::filled(0.0, row), nulls: Nulls::first(row) },
             Value::Decimal(_) => Column::Decimal(vec![None; row]),
             Value::Date(_) => Column::Date(vec![None; row]),
-            Value::String(_) => Column::Text { words: Vec::new(), index: HashMap::default(), codes: Chunked::filled(NULL, row) },
+            Value::String(_) => Column::Text { words: Words::default(), codes: Chunked::filled(NULL, row) },
             _ => Column::Any(vec![Value::Null; row]),
         };
     }
@@ -659,18 +708,8 @@ fn push_value(column: &mut Column, row: usize, value: Value) {
             v.push(Some(d));
             None
         }
-        (Column::Text { words, index, codes }, Value::String(s)) => {
-            let code = match index.get(s.as_str()) {
-                Some(&c) => c,
-                None => {
-                    let c = words.len() as u32;
-                    let boxed: Box<str> = s.into_boxed_str();
-                    index.insert(boxed.clone(), c);
-                    words.push(boxed);
-                    c
-                }
-            };
-            codes.push(code);
+        (Column::Text { words, codes }, Value::String(s)) => {
+            codes.push(words.intern(&s));
             None
         }
         (Column::Text { codes, .. }, Value::Null) => {
@@ -718,5 +757,29 @@ fn push_value(column: &mut Column, row: usize, value: Value) {
         let mut all: Vec<Value> = (0..len).map(|r| snapshot.get(r as u32, 0)).collect();
         all.push(other);
         *column = Column::Any(all);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_dictionary_keeps_each_text_once_across_blocks() {
+        let mut words = Words::default();
+        let a = words.intern("São Paulo");
+        assert_eq!(words.intern("São Paulo"), a);
+        // Mais textos que cabem num bloco, e um maior que o bloco.
+        let many: Vec<u32> = (0..100_000).map(|i| words.intern(&format!("مرحبا {i} 👍🏽"))).collect();
+        let huge = "x".repeat(TEXT_BLOCK + 10);
+        let h = words.intern(&huge);
+        assert!(words.blocks.len() > 2);
+        assert_eq!(words.get(a), Some("São Paulo"));
+        assert_eq!(words.get(many[54_321]), Some("مرحبا 54321 👍🏽"));
+        assert_eq!(words.get(h), Some(huge.as_str()));
+        assert_eq!(words.intern("مرحبا 99999 👍🏽"), many[99_999]);
+        assert_eq!(words.intern(""), words.intern(""));
+        assert_eq!(words.len(), 100_003);
+        assert_eq!(words.iter().nth(1), Some("مرحبا 0 👍🏽"));
     }
 }

@@ -818,3 +818,22 @@ request_timeout	Prazo do pedido	Request timeout	Tiempo límite de la solicitud	D
 blend_compositor	Compositor da mistura	Blend compositor	Compositor de fusión	Compositeur de fusion	Mischungs-Compositor	Компоновщик наложения	混合合成器	合成処理（ブレンド）	مُركِّب المزج	ব্লেন্ড কম্পোজিটর	मिश्रण कम्पोज़िटर	Kompositor campuran
 guid	GUID	GUID	GUID	GUID	GUID	GUID	GUID	GUID	المعرّف GUID	GUID	GUID	GUID
 tray_uid	Número na bandeja	Tray ID	Número en la bandeja	Numéro dans la zone de notification	Nummer im Infobereich	Номер в трее	托盘编号	トレイ番号	الرقم في علبة النظام	ট্রে নম্বর	ट्रे नंबर	Nomor di baki
+highlight_line_budget_ms	Prazo do realce por linha (ms)	Highlight time per line (ms)	Tiempo de resaltado por línea (ms)	Délai de coloration par ligne (ms)	Hervorhebungszeit pro Zeile (ms)	Время подсветки на строку (мс)	每行高亮时限（毫秒）	強調表示の制限時間（行ごと、ms）	مهلة التلوين لكل سطر (مللي ثانية)	প্রতি লাইনে হাইলাইটের সময় (মি.সে.)	प्रति पंक्ति हाइलाइट समय (मि.से.)	Batas waktu sorotan per baris (md)
+glide_duration_ms	Duração do deslizar (ms)	Glide duration (ms)	Duración del deslizamiento (ms)	Durée du glissement (ms)	Gleitdauer (ms)	Длительность скольжения (мс)	滑动时长（毫秒）	スライド時間（ms）	مدة الانزلاق (مللي ثانية)	স্লাইডের সময় (মি.সে.)	स्लाइड की अवधि (मि.से.)	Durasi geser (md)
+glide_easing	Curva do deslizar	Glide easing	Curva del deslizamiento	Courbe du glissement	Gleitkurve	Кривая скольжения	滑动缓动	スライドのイージング	منحنى الانزلاق	স্লাইডের বক্ররেখা	स्लाइड का वक्र	Kurva geser
+color_output	Profundidade da cor na tela	Screen color depth	Profundidad de color en pantalla	Profondeur de couleur à l'écran	Farbtiefe der Bildschirmausgabe	Глубина цвета на экране	屏幕色深	画面の色深度	عمق الألوان على الشاشة	স্ক্রিনের রঙের গভীরতা	स्क्रीन की रंग गहराई	Kedalaman warna layar
+color_lut	LUT de cor (.cube)	Color LUT (.cube)	LUT de color (.cube)	LUT couleur (.cube)	Farb-LUT (.cube)	Цветовой LUT (.cube)	颜色 LUT (.cube)	カラーLUT (.cube)	جدول LUT للألوان (.cube)	রঙের LUT (.cube)	रंग LUT (.cube)	LUT warna (.cube)
+color_lut_amount	Intensidade do LUT	LUT amount	Intensidad del LUT	Intensité du LUT	LUT-Stärke	Сила LUT	LUT 强度	LUTの強さ	شدة LUT	LUT-এর মাত্রা	LUT की तीव्रता	Kekuatan LUT
+color_lift	Lift (sombras)	Lift (shadows)	Lift (sombras)	Lift (ombres)	Lift (Schatten)	Lift (тени)	提升（阴影）	リフト（シャドウ）	رفع الظلال (Lift)	লিফট (ছায়া)	लिफ्ट (छाया)	Lift (bayangan)
+color_gamma	Gamma (meios-tons)	Gamma (midtones)	Gamma (medios tonos)	Gamma (tons moyens)	Gamma (Mitteltöne)	Гамма (полутона)	伽马（中间调）	ガンマ（中間調）	جاما (الدرجات المتوسطة)	গামা (মাঝারি টোন)	गामा (मध्य टोन)	Gamma (nada tengah)
+color_gain	Ganho (luzes)	Gain (highlights)	Ganancia (luces)	Gain (hautes lumières)	Gain (Lichter)	Усиление (света)	增益（高光）	ゲイン（ハイライト）	الكسب (الإضاءات)	গেইন (উজ্জ্বল অংশ)	गेन (हाइलाइट)	Gain (sorotan)
+color_saturation	Saturação	Saturation	Saturación	Saturation	Sättigung	Насыщенность	饱和度	彩度	التشبع	স্যাচুরেশন	संतृप्ति	Saturasi
+color_lift_red	Lift (vermelho)	Lift (red)	Lift (rojo)	Lift (rouge)	Lift (Rot)	Lift (красный)	提升（红）	リフト（赤）	رفع (الأحمر)	লিফট (লাল)	लिफ्ट (लाल)	Lift (merah)
+color_lift_green	Lift (verde)	Lift (green)	Lift (verde)	Lift (vert)	Lift (Grün)	Lift (зелёный)	提升（绿）	リフト（緑）	رفع (الأخضر)	লিফট (সবুজ)	लिफ्ट (हरा)	Lift (hijau)
+color_lift_blue	Lift (azul)	Lift (blue)	Lift (azul)	Lift (bleu)	Lift (Blau)	Lift (синий)	提升（蓝）	リフト（青）	رفع (الأزرق)	লিফট (নীল)	लिफ्ट (नीला)	Lift (biru)
+color_gamma_red	Gamma (vermelho)	Gamma (red)	Gamma (rojo)	Gamma (rouge)	Gamma (Rot)	Гамма (красный)	伽马（红）	ガンマ（赤）	جاما (الأحمر)	গামা (লাল)	गामा (लाल)	Gamma (merah)
+color_gamma_green	Gamma (verde)	Gamma (green)	Gamma (verde)	Gamma (vert)	Gamma (Grün)	Гамма (зелёный)	伽马（绿）	ガンマ（緑）	جاما (الأخضر)	গামা (সবুজ)	गामा (हरा)	Gamma (hijau)
+color_gamma_blue	Gamma (azul)	Gamma (blue)	Gamma (azul)	Gamma (bleu)	Gamma (Blau)	Гамма (синий)	伽马（蓝）	ガンマ（青）	جاما (الأزرق)	গামা (নীল)	गामा (नीला)	Gamma (biru)
+color_gain_red	Ganho (vermelho)	Gain (red)	Ganancia (rojo)	Gain (rouge)	Gain (Rot)	Усиление (красный)	增益（红）	ゲイン（赤）	الكسب (الأحمر)	গেইন (লাল)	गेन (लाल)	Gain (merah)
+color_gain_green	Ganho (verde)	Gain (green)	Ganancia (verde)	Gain (vert)	Gain (Grün)	Усиление (зелёный)	增益（绿）	ゲイン（緑）	الكسب (الأخضر)	গেইন (সবুজ)	गेन (हरा)	Gain (hijau)
+color_gain_blue	Ganho (azul)	Gain (blue)	Ganancia (azul)	Gain (bleu)	Gain (Blau)	Усиление (синий)	增益（蓝）	ゲイン（青）	الكسب (الأزرق)	গেইন (নীল)	गेन (नीला)	Gain (biru)

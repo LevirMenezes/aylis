@@ -12,3 +12,5 @@ rust-version.workspace = true
 web-time = "1"
 aylis-core = { version = "0.12.1", path = "../aylis-core" }
 serde_json = { version = "1", features = ["preserve_order"] }
+# O dicionário dos textos (já vem pelo `indexmap` do `serde_json`).
+hashbrown = { version = "0.17", default-features = false }

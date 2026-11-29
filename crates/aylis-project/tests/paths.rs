@@ -86,3 +86,23 @@ fn a_user_project_points_to_its_sdk_link() {
     std::fs::remove_dir_all(&base).unwrap();
     assert!(root.join("crates/aylis/Cargo.toml").is_file());
 }
+
+/// Um projeto dentro de outro clone do Aylis (os exemplos baixados do git, abertos pela IDE do
+/// instalador) aponta para esse clone, e não para o Aylis desta IDE nem para a junção.
+#[test]
+fn a_project_inside_another_aylis_clone_points_to_the_clone() {
+    let clone = std::env::temp_dir().join(format!("aylis_other_clone_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&clone);
+    for krate in ["aylis", "aylis-core"] {
+        std::fs::create_dir_all(clone.join("crates").join(krate)).unwrap();
+        std::fs::write(clone.join("crates").join(krate).join("Cargo.toml"), "").unwrap();
+    }
+    std::fs::create_dir_all(clone.join("clients")).unwrap();
+    let project = clone.join("examples/Paint");
+    std::fs::create_dir_all(project.join("rust")).unwrap();
+    std::fs::write(project.join("Paint.aylisproj"), "{}").unwrap();
+    assert_eq!(codegen::aylis_path_for(&project.join("rust")), "../../..");
+    assert_eq!(codegen::aylis_path_for(&project.join(".aylis/shell")), "../../../..");
+    assert!(!project.join(".aylis/sdk").exists(), "sem junção dentro do clone");
+    std::fs::remove_dir_all(&clone).unwrap();
+}

@@ -13,6 +13,9 @@ use crate::Error;
 
 pub(crate) struct D2dBackend {
     target: HwndTarget,
+    /// Na saída HDR, o aviso do Windows de que o HDR do monitor mudou (o brilho do SDR).
+    color_watch: Option<crate::win32::ColorWatch>,
+    hwnd: isize,
 }
 
 impl D2dBackend {
@@ -43,6 +46,18 @@ impl D2dBackend {
         Ok(self.target.set_present(renderer, present)?)
     }
 
+    /// Relê o HDR do monitor (o sistema avisou): `true` se o branco do SDR ou o brilho mudou.
+    pub(crate) fn recheck_hdr(&mut self) -> bool {
+        self.target.recheck_hdr()
+    }
+
+    /// A profundidade da saída do form mudou (`Ok(true)`: recriou o alvo).
+    pub(crate) fn set_color_output(&mut self, renderer: &D2dRenderer, color: aylis_core::gpu::ColorOutput) -> Result<bool, Error> {
+        let changed = self.target.set_color_output(renderer, color)?;
+        self.color_watch = watch(self.hwnd, color);
+        Ok(changed)
+    }
+
     /// A regra de placa do form mudou (`Ok(true)`: trocou de placa).
     pub(crate) fn set_choice(&mut self, renderer: &D2dRenderer, choice: aylis_core::gpu::GpuChoice) -> Result<bool, Error> {
         Ok(self.target.set_choice(renderer, choice)?)
@@ -57,6 +72,7 @@ pub(crate) fn create(
     vsync: bool,
     gpu: aylis_core::gpu::GpuChoice,
     present: aylis_core::gpu::PresentMode,
+    color: aylis_core::gpu::ColorOutput,
 ) -> Result<(Rc<Window>, D2dBackend), Error> {
     let window = event_loop.create_window(attributes)?;
     let RawWindowHandle::Win32(handle) = window.window_handle()?.as_raw() else {
@@ -64,8 +80,14 @@ pub(crate) fn create(
     };
     let size = window.inner_size();
     // Na placa que o form pede (com `monitor`, a do monitor em que a janela nasce).
-    let target = renderer.hwnd_target_with(handle.hwnd.get(), size.width, size.height, vsync, gpu, present)?;
-    Ok((Rc::new(window), D2dBackend { target }))
+    let hwnd = handle.hwnd.get();
+    let target = renderer.hwnd_target_colored(hwnd, size.width, size.height, vsync, gpu, present, color)?;
+    Ok((Rc::new(window), D2dBackend { target, color_watch: watch(hwnd, color), hwnd }))
+}
+
+/// O aviso de cor do monitor só na saída HDR (é a única que usa o branco do SDR).
+fn watch(hwnd: isize, color: aylis_core::gpu::ColorOutput) -> Option<crate::win32::ColorWatch> {
+    (color == aylis_core::gpu::ColorOutput::Hdr).then(|| crate::win32::watch_color(hwnd)).flatten()
 }
 
 impl D2dBackend {

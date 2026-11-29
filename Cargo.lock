@@ -687,6 +687,7 @@ name = "aylis-controls-charts"
 version = "0.12.1"
 dependencies = [
  "aylis-core",
+ "aylis-d2d",
  "aylis-skia",
  "serde",
  "serde_json",
@@ -749,6 +750,7 @@ name = "aylis-data"
 version = "0.12.1"
 dependencies = [
  "aylis-core",
+ "hashbrown 0.17.1",
  "serde_json",
  "web-time",
 ]

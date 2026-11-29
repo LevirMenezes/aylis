@@ -34,6 +34,7 @@ struct Gst {
     caps_get_structure: unsafe extern "C" fn(Ptr, u32) -> Ptr,
     structure_get_int: unsafe extern "C" fn(Ptr, *const c_char, *mut c_int) -> c_int,
     structure_get_fraction: unsafe extern "C" fn(Ptr, *const c_char, *mut c_int, *mut c_int) -> c_int,
+    structure_get_string: unsafe extern "C" fn(Ptr, *const c_char) -> *const c_char,
     buffer_map: unsafe extern "C" fn(Ptr, *mut MapInfo, c_int) -> c_int,
     buffer_unmap: unsafe extern "C" fn(Ptr, *mut MapInfo),
     try_pull_sample: unsafe extern "C" fn(Ptr, u64) -> Ptr,
@@ -97,6 +98,7 @@ fn load() -> Result<&'static Gst, String> {
             caps_get_structure: sym!(core, "gst_caps_get_structure"),
             structure_get_int: sym!(core, "gst_structure_get_int"),
             structure_get_fraction: sym!(core, "gst_structure_get_fraction"),
+            structure_get_string: sym!(core, "gst_structure_get_string"),
             buffer_map: sym!(core, "gst_buffer_map"),
             buffer_unmap: sym!(core, "gst_buffer_unmap"),
             try_pull_sample: sym!(app, "gst_app_sink_try_pull_sample"),
@@ -327,11 +329,16 @@ impl VideoDecoder for GstVideo {
                 let caps = (gst.sample_get_caps)(sample);
                 let s = if caps.is_null() { std::ptr::null_mut() } else { (gst.caps_get_structure)(caps, 0) };
                 let (mut w, mut h, mut num, mut den) = (0, 0, 0, 1);
+                let mut hdr = None;
                 if !s.is_null() {
                     let key = |k: &str| CString::new(k).expect("sem zero");
                     (gst.structure_get_int)(s, key("width").as_ptr(), &mut w);
                     (gst.structure_get_int)(s, key("height").as_ptr(), &mut h);
                     (gst.structure_get_fraction)(s, key("framerate").as_ptr(), &mut num, &mut den);
+                    let colorimetry = (gst.structure_get_string)(s, key("colorimetry").as_ptr());
+                    if !colorimetry.is_null() {
+                        hdr = hdr_of(&std::ffi::CStr::from_ptr(colorimetry).to_string_lossy());
+                    }
                 }
                 let buffer = (gst.sample_get_buffer)(sample);
                 if buffer.is_null() || w <= 0 || h <= 0 {
@@ -352,7 +359,12 @@ impl VideoDecoder for GstVideo {
                     (gst.buffer_unmap)(buffer, &mut map);
                 }
                 (gst.mini_object_unref)(sample);
-                let Some(pixels) = pixels else { continue };
+                let Some(mut pixels) = pixels else { continue };
+                // O vídeo HDR (PQ, HLG) numa tela comum: o mapeamento de tons do Aylis (o
+                // `videoconvert` só troca a matriz; o vídeo saía lavado e apagado).
+                if let Some(t) = hdr {
+                    crate::hdr_to_sdr(&mut pixels, t, true);
+                }
                 self.info.width = w as u32;
                 self.info.height = h as u32;
                 if num > 0 && den > 0 {
@@ -391,5 +403,36 @@ impl Drop for GstVideo {
             }
             (self.gst.object_unref)(self.pipeline);
         }
+    }
+}
+
+/// A curva HDR pelo `colorimetry` do GStreamer: o nome (`bt2100-pq`, `bt2100-hlg`) ou os quatro
+/// números (faixa, matriz, curva, primárias), em que a curva 14 é o SMPTE 2084 e a 15 o HLG.
+fn hdr_of(colorimetry: &str) -> Option<crate::HdrTransfer> {
+    let c = colorimetry.to_ascii_lowercase();
+    if c.contains("pq") || c.contains("2084") {
+        return Some(crate::HdrTransfer::Pq);
+    }
+    if c.contains("hlg") || c.contains("b67") {
+        return Some(crate::HdrTransfer::Hlg);
+    }
+    match c.split(':').nth(2).and_then(|t| t.parse::<u32>().ok()) {
+        Some(14) => Some(crate::HdrTransfer::Pq),
+        Some(15) => Some(crate::HdrTransfer::Hlg),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod hdr_tests {
+    #[test]
+    fn the_colorimetry_says_the_hdr_curve() {
+        use super::hdr_of;
+        assert_eq!(hdr_of("bt2100-pq"), Some(crate::HdrTransfer::Pq));
+        assert_eq!(hdr_of("bt2100-hlg"), Some(crate::HdrTransfer::Hlg));
+        assert_eq!(hdr_of("1:3:14:9"), Some(crate::HdrTransfer::Pq));
+        assert_eq!(hdr_of("1:3:15:9"), Some(crate::HdrTransfer::Hlg));
+        assert_eq!(hdr_of("bt709"), None);
+        assert_eq!(hdr_of("sRGB"), None);
     }
 }

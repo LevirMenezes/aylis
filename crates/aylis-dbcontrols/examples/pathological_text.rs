@@ -2,6 +2,8 @@
 //!
 //! - `linha [MB]`: um JSON minificado numa linha só (padrão 50 MB) no `CodeEditor`;
 //! - `log [MB]`: um log de servidor (padrão 2048 MB, linhas de ~120 caracteres) no `Memo`;
+//! - `codigo [mil linhas]`: um fonte de Rust (padrão 1000 mil linhas) no `CodeEditor`, com o
+//!   realce;
 //! - `grade [linhas]`: um `DataGrid` de 1 milhão de linhas (padrão) e 4 colunas com árabe,
 //!   devanágari, emoji (com modificadores e famílias) e texto bidirecional misturado.
 //!
@@ -69,6 +71,19 @@ fn main() {
             println!("carregar no Memo: {:.0} ms", started.elapsed().as_secs_f64() * 1000.0);
             (memo, format!("{mb} MB de log"))
         }
+        "codigo" => {
+            let k = size.unwrap_or(1000);
+            let text = rust_source(k * 1000);
+            println!("fonte de {} mil linhas ({:.1} MB) montado em {:.0} ms", k, text.len() as f64 / 1e6, started.elapsed().as_secs_f64() * 1000.0);
+            let started = Instant::now();
+            let editor = ui.create("CodeEditor", Some(form)).unwrap();
+            ui.set_prop(editor, "align", "client").unwrap();
+            ui.set_prop(editor, "syntax", "rust").unwrap();
+            ui.set_prop(editor, "text", text).unwrap();
+            ui.layout();
+            println!("carregar no CodeEditor: {:.0} ms", started.elapsed().as_secs_f64() * 1000.0);
+            (editor, format!("{k} mil linhas de Rust"))
+        }
         "grade" => {
             let rows = size.unwrap_or(1_000_000);
             let grid = multilingual_grid(&mut ui, form, rows);
@@ -131,6 +146,10 @@ fn main() {
     // No meio: o fim e depois metade das páginas de volta não é simples em todos; a seta para
     // a direita no começo de uma linha enorme serve de "meio" na linha única.
     let typing = step(&mut ui, "digitar", 20, Box::new(move |ui, _| ui.text_input(form, "x")));
+    // O Enter muda o número de linhas: as listas por linha (a tabela, o realce) andam.
+    let enter = step(&mut ui, "Enter", 10, Box::new(move |ui, _| {
+        ui.key_down(form, KeyEvent { key: Key::Enter, ..Default::default() });
+    }));
     let memory = memory_mb() - memory_before;
     println!("memória a mais: {memory:.0} MB");
     let report = json!({
@@ -142,6 +161,7 @@ fn main() {
         "roda_para_o_lado": sideways,
         "ctrl_end_home": end,
         "digitar": typing,
+        "enter": enter,
         "memoria_mb": memory.round(),
     });
     println!("AYLIS_TEXT {report}");
@@ -160,6 +180,19 @@ fn minified_json(bytes: usize) -> String {
         i += 1;
     }
     out.push(']');
+    out
+}
+
+/// Um fonte de Rust de `lines` linhas (funções de 8 linhas com recuo, comentários e textos).
+fn rust_source(lines: usize) -> String {
+    let mut out = String::with_capacity(lines * 30);
+    let mut i = 0usize;
+    while i * 9 < lines {
+        out.push_str(&format!(
+            "/// Calcula o item {i}.\nfn item_{i}(x: u32) -> u32 {{\n    let y = x * {i};\n    if y > 10 {{\n        return y - 1; // menos um\n    }}\n    println!(\"item {i}\");\n    y\n}}\n"
+        ));
+        i += 1;
+    }
     out
 }
 
@@ -202,7 +235,9 @@ fn multilingual_grid(ui: &mut Ui, form: ComponentId, rows: usize) -> ComponentId
     let grid = ui.add(aylis_dbcontrols::DataGrid::new(ds), form);
     ui.control_mut(grid).unwrap().set_rect(0.0, 0.0, W as f32, H as f32);
     let mut loaded = 0;
+    let (mut build, mut append) = (0.0f64, 0.0f64);
     while loaded < rows {
+        let t = Instant::now();
         let n = 50_000.min(rows - loaded);
         let batch = (loaded..loaded + n)
             .map(|r| {
@@ -214,9 +249,13 @@ fn multilingual_grid(ui: &mut Ui, form: ComponentId, rows: usize) -> ComponentId
                 ]
             })
             .collect();
+        build += t.elapsed().as_secs_f64();
+        let t = Instant::now();
         data_set(ui, cds).append_rows(batch, loaded + n < rows).unwrap();
+        append += t.elapsed().as_secs_f64();
         loaded += n;
     }
+    println!("montar os valores: {:.0} ms; append_rows: {:.0} ms", build * 1000.0, append * 1000.0);
     ui.layout();
     grid
 }

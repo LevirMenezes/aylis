@@ -38,6 +38,7 @@
     { "class": "CheckBox", "name": "chkFolha2", "text": "Com pedidos este mês", "align": "top", "height": 32, "margins": [16, 4, 16, 0] } ] },
   "SeekBar": { "size": [352, 60], "props": { "duration": 240, "position": 75, "buffered": 150, "show_time": true, "show_labels": true } },
   "AudioSpectrum": { "size": [320, 96], "props": { "bands": 32 } },
+  "VideoScope": { "size": [320, 200], "props": { "kind": "waveform" } },
   "ListHeader": { "size": [360, 32], "props": { "columns": [{"title": "#", "part": "lblNumero", "width": 40}, {"title": "Título", "part": "lblTitulo", "width": 180, "sortable": true, "resizable": true}, {"title": "Duração", "part": "lblDuracao", "width": 80, "align": "right"}], "sort_part": "lblTitulo" } },
   "FlowLayout": { "size": [352, 152], "children": [
     { "class": "Chip", "name": "chpFluxo1", "text": "Rust" },

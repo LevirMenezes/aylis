@@ -34,6 +34,52 @@
     }
   ],
   "antes_nota": "Com 1 milhão de pontos, a rodada passou de 22 minutos de CPU sem terminar os 12 quadros e foi interrompida (o custo crescia com o quadrado dos pontos: as áreas da dica inseridas uma a uma no começo da lista).",
+  "datas_antes": [
+    {
+      "operacoes": 52,
+      "pontos": 10000,
+      "primeiro_quadro_ms": 19.96,
+      "quadro_ms": 18.29,
+      "set_data_ms": 2.52
+    },
+    {
+      "operacoes": 40,
+      "pontos": 100000,
+      "primeiro_quadro_ms": 189.44,
+      "quadro_ms": 579.52,
+      "set_data_ms": 18.39
+    },
+    {
+      "operacoes": 44,
+      "pontos": 1000000,
+      "primeiro_quadro_ms": 9049.56,
+      "quadro_ms": 8529.69,
+      "set_data_ms": 404.76
+    }
+  ],
+  "datas_depois": [
+    {
+      "operacoes": 52,
+      "pontos": 10000,
+      "primeiro_quadro_ms": 10.63,
+      "quadro_ms": 6.4,
+      "set_data_ms": 3.55
+    },
+    {
+      "operacoes": 40,
+      "pontos": 100000,
+      "primeiro_quadro_ms": 24.79,
+      "quadro_ms": 6.32,
+      "set_data_ms": 26.14
+    },
+    {
+      "operacoes": 44,
+      "pontos": 1000000,
+      "primeiro_quadro_ms": 189.14,
+      "quadro_ms": 7.5,
+      "set_data_ms": 264.72
+    }
+  ],
   "depois": [
     {
       "marcador": "circle",
@@ -100,5 +146,51 @@
       "set_data_ms": 463.25
     }
   ],
-  "descricao": "O Chart de linha com uma série enorme (26/11): 1200 x 400, Skia na CPU sem janela, release, na máquina do autor. Um sinal com ruído e picos raros; 'circle' é o marcador padrão e 'none' só a linha. 'quadro_ms' é a mediana de 5 quadros depois do primeiro; 'operacoes', o que o gráfico manda ao Canvas. crates/aylis-controls-charts/tests/huge_series.rs."
+  "descricao": "O Chart de linha com uma série enorme (26/11): 1200 x 400, Skia na CPU sem janela, release, na máquina do autor. Um sinal com ruído e picos raros; 'circle' é o marcador padrão e 'none' só a linha. 'quadro_ms' é a mediana de 5 quadros depois do primeiro; 'operacoes', o que o gráfico manda ao Canvas. crates/aylis-controls-charts/tests/huge_series.rs.",
+  "dispersao_antes": [
+    {
+      "operacoes": 20024,
+      "pontos": 10000,
+      "primeiro_quadro_ms": 160.55,
+      "quadro_ms": 146.42,
+      "set_data_ms": 3.08
+    },
+    {
+      "operacoes": 200020,
+      "pontos": 100000,
+      "primeiro_quadro_ms": 1498.08,
+      "quadro_ms": 1529.17,
+      "set_data_ms": 22.65
+    },
+    {
+      "operacoes": 2000020,
+      "pontos": 1000000,
+      "primeiro_quadro_ms": 15366.29,
+      "quadro_ms": 21774.02,
+      "set_data_ms": 216.56
+    }
+  ],
+  "dispersao_depois": [
+    {
+      "operacoes": 18238,
+      "pontos": 10000,
+      "primeiro_quadro_ms": 66.13,
+      "quadro_ms": 65.29,
+      "set_data_ms": 1.22
+    },
+    {
+      "operacoes": 35116,
+      "pontos": 100000,
+      "primeiro_quadro_ms": 133.08,
+      "quadro_ms": 128.55,
+      "set_data_ms": 10.74
+    },
+    {
+      "operacoes": 36510,
+      "pontos": 1000000,
+      "primeiro_quadro_ms": 172.5,
+      "quadro_ms": 170.87,
+      "set_data_ms": 106.06
+    }
+  ]
 }

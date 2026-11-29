@@ -523,3 +523,17 @@ item por item em 26/11:
 | O texto patológico (uma linha de 50 MB, um log de 2 GB, um grid de 1 milhão de células com árabe, devanágari, emoji e bidi) | "vamos fazer". |
 | Os apps que esbarram nas diretrizes (imagem médica, editor de vídeo com correção de cor, diagramação profissional, DAW com VST3) | "vamos analizar cada caso": a análise em [apps-fora-do-alcance.md](apps-fora-do-alcance.md), sem mudar diretriz por conta própria. |
 | O quadro infinito colaborativo (1 milhão de objetos vetoriais) | "vamos analizar oque precisaria para funcionar": na mesma análise. |
+
+## 24. O que os testes extremos deixaram aberto (29/11)
+
+Respondidas pelo autor em 29/11, uma de cada vez:
+
+| Pedido | Decisão |
+|---|---|
+| O limite de cor das linhas longas do `CodeEditor` (fixo em 20 mil bytes, como no VS Code) | Proposta do autor: "o limite não seria mais eficaz se fosse automaticamente detectado o delay e caso passe de um valor determinado por propriedade ele pare de pintar.. assim uma maquina mais lenta para de pintar antes de uma maquina mais rapida". Escolhido "Por tempo": a propriedade `highlight_line_budget_ms` (padrão 10 ms, 0 = sem limite); o realce para no meio da linha quando passa do tempo, a linha lenta fica marcada sem cor até mudar bastante, e o corte de 20 mil bytes sai. |
+| A saída de 10 bits para os monitores de diagnóstico (imagem médica) | "Fazer agora", contra a recomendação de só documentar: uma opção no form, no Windows (R10G10B10A2) e no macOS, com 8 bits nos outros (`CLASS_PLATFORMS`). O desenho continua igual nos três; muda só a profundidade da saída. |
+| A correção de cor do vídeo (LUT 3D, lift/gamma/gain) | "Também na CPU": uma etapa fixa do `VideoPlayer` (nunca um shader do app), na placa e com a CPU de reserva, para sair igual em todo lugar. |
+| O HDR (a janela em ponto flutuante, o vídeo PQ/HLG acima do branco dos controles) | Entra no escopo, depois dos 10 bits e pelo mesmo caminho, no Windows e no macOS, com o comum nos outros. |
+| O texto do `Memo` numa `String` só (2 GB: 269 ms por tecla, 5,5 GB) | Uma *piece table* por dentro, como no VS Code; a propriedade `text` continua, montada ao ler. |
+| A ordem do trabalho | Do menor para o maior: o limite por tempo, os blocos no Direct2D e no navegador, o gráfico com datas e dispersão, a carga do grid, a *piece table*, os 10 bits, o HDR e a cor do vídeo. Ficam de fora a vazão do backend (28 mil `set`/s) e o primeiro quadro da linha de 50 MB. |
+| O que tinha ficado de fora dos itens (a sessão cortou por conta própria: o Enter no código colorido, as dobras, o brilho do SDR, o EDR do macOS, as rodas de cor, a fila ao mudar a correção, os escopos, as imagens de 16 bits) | "Faça oque faltou e os itens que não podem ser conferidos também, deixe como pendente de teste". Feito; o que precisa de Mac, de celular ou de monitor HDR fica nos testes em dispositivos. O "HDR no Linux e no Android" virou o vídeo HDR numa tela comum (o mapeamento de tons), porque a decisão do HDR é Windows e macOS, com o comum nos outros. |

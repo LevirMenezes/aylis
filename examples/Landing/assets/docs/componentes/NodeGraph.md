@@ -8,6 +8,13 @@ Editor de nós ligados por cabos: fluxos, roteamento de áudio, automações. Ar
 
 ## Propriedades
 
+### Animação
+
+| Propriedade | No Object Inspector | Tipo | O que faz |
+|---|---|---|---|
+| `glide_duration_ms` | Duração do deslizar (ms) | número | Quanto o nó leva para deslizar até o lugar (o ponto da grade, a área válida), em ms; 0 = pula direto. |
+| `glide_easing` | Curva do deslizar | curva de suavização | A curva do deslizar (a velocidade ao longo do tempo). |
+
 ### Aparência
 
 | Propriedade | No Object Inspector | Tipo | O que faz |
@@ -18,7 +25,7 @@ Editor de nós ligados por cabos: fluxos, roteamento de áudio, automações. Ar
 
 | Propriedade | No Object Inspector | Tipo | O que faz |
 |---|---|---|---|
-| `snap` | Passo com Shift | lógico | Encaixe na grade ao soltar um nó. |
+| `snap` | Passo com Shift | lógico | Encaixa o nó na grade enquanto ele é arrastado e ao soltar. |
 
 ## Eventos
 

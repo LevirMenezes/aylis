@@ -35,7 +35,7 @@ impl Memo {
 
     /// Troca os marcadores (os guardados de outra vez); fora do texto são descartados.
     pub fn set_bookmarks(&mut self, marks: Vec<Bookmark>) {
-        let lines = self.text.split('\n').count();
+        let lines = self.line_count();
         self.bookmarks = marks.into_iter().filter(|m| m.line < lines).collect();
         self.bookmarks.sort_by_key(|m| m.line);
         self.sync_marks();
@@ -111,8 +111,9 @@ impl Memo {
         if self.bookmarks.is_empty() || self.marks_key.get() == self.text_key() {
             return;
         }
-        let old: Vec<&str> = self.marks_text.split('\n').collect();
-        let new: Vec<&str> = self.text.split('\n').collect();
+        let (old, new) = (self.marks_text.contents(), self.text.contents());
+        let old: Vec<&str> = old.split('\n').collect();
+        let new: Vec<&str> = new.split('\n').collect();
         if old.len() != new.len() {
             let prefix = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
             let max_suffix = old.len().min(new.len()) - prefix;
@@ -215,7 +216,7 @@ mod tests {
 
     fn memo(text: &str) -> Memo {
         let mut m = Memo::default();
-        m.text = text.to_string();
+        m.text = text.into();
         m
     }
 

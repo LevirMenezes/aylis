@@ -471,6 +471,46 @@ pub struct VideoPlayer {
     /// numa parede de câmeras pequenas, a CPU sai mais leve. Só o Windows escolhe; nas outras
     /// plataformas o sistema decide. Vale ao abrir o arquivo (o próximo `file`).
     pub decoder: VideoDecode,
+    /// A correção de cor, uma etapa fixa do player (na placa no Windows; na CPU nas outras
+    /// plataformas, com a mesma conta): o LUT 3D, um arquivo `.cube` do app (do Resolve, do
+    /// Premiere); vazio, nenhum.
+    pub color_lut: String,
+    /// Quanto do LUT entra, de 0 (nada) a 1 (todo).
+    pub color_lut_amount: f32,
+    /// Clareia os escuros sem mexer no branco (0: nada; de -1 a 1).
+    pub color_lift: f32,
+    /// Curva os meios-tons (1: nada; acima de 1 clareia, abaixo escurece).
+    pub color_gamma: f32,
+    /// Escala o brilho todo (1: nada).
+    pub color_gain: f32,
+    /// A saturação (1: nada; 0: preto e branco; 2: o dobro).
+    pub color_saturation: f32,
+    /// A roda de cor: o lift do vermelho, que soma ao `color_lift` só nesse canal (0: nada).
+    pub color_lift_red: f32,
+    /// A roda de cor: o lift do verde, que soma ao `color_lift` só nesse canal (0: nada).
+    pub color_lift_green: f32,
+    /// A roda de cor: o lift do azul, que soma ao `color_lift` só nesse canal (0: nada).
+    pub color_lift_blue: f32,
+    /// A roda de cor: o gamma do vermelho, que multiplica o `color_gamma` só nesse canal (1: nada).
+    pub color_gamma_red: f32,
+    /// A roda de cor: o gamma do verde, que multiplica o `color_gamma` só nesse canal (1: nada).
+    pub color_gamma_green: f32,
+    /// A roda de cor: o gamma do azul, que multiplica o `color_gamma` só nesse canal (1: nada).
+    pub color_gamma_blue: f32,
+    /// A roda de cor: o gain do vermelho, que multiplica o `color_gain` só nesse canal (1: nada).
+    pub color_gain_red: f32,
+    /// A roda de cor: o gain do verde, que multiplica o `color_gain` só nesse canal (1: nada).
+    pub color_gain_green: f32,
+    /// A roda de cor: o gain do azul, que multiplica o `color_gain` só nesse canal (1: nada).
+    pub color_gain_blue: f32,
+    /// O LUT lido (o caminho e o resultado), relido só quando o `color_lut` muda.
+    lut: RefCell<(String, Option<Arc<crate::Lut3d>>)>,
+    /// A última correção montada (a mesma enquanto as propriedades não mudam).
+    grade_cache: RefCell<Option<Arc<crate::ColorGrade>>>,
+    /// Quem acompanha os quadros (os `VideoScope`): repintam quando o quadro da tela muda.
+    watchers: RefCell<Vec<ComponentId>>,
+    /// O último quadro avisado a eles.
+    last_watched: std::cell::Cell<Option<(u64, u64)>>,
     frames: Arc<Mutex<Frames>>,
     decode_thread: Option<DecodeThread>,
     audio: Option<AudioPlayer>,
@@ -509,6 +549,25 @@ impl Default for VideoPlayer {
             show_video: true,
             frames_ahead: 0,
             decoder: VideoDecode::Auto,
+            color_lut: String::new(),
+            color_lut_amount: 1.0,
+            color_lift: 0.0,
+            color_gamma: 1.0,
+            color_gain: 1.0,
+            color_saturation: 1.0,
+            color_lift_red: 0.0,
+            color_lift_green: 0.0,
+            color_lift_blue: 0.0,
+            color_gamma_red: 1.0,
+            color_gamma_green: 1.0,
+            color_gamma_blue: 1.0,
+            color_gain_red: 1.0,
+            color_gain_green: 1.0,
+            color_gain_blue: 1.0,
+            lut: RefCell::default(),
+            grade_cache: RefCell::default(),
+            watchers: RefCell::default(),
+            last_watched: std::cell::Cell::new(None),
             frames: Arc::default(),
             decode_thread: None,
             audio: None,
@@ -528,6 +587,70 @@ impl Default for VideoPlayer {
 }
 
 impl VideoPlayer {
+    /// `id` acompanha os quadros deste player (um `VideoScope`): repinta quando o quadro da tela
+    /// muda, inclusive pausado (uma busca, a correção refeita).
+    pub fn watch(&self, id: ComponentId) {
+        let mut w = self.watchers.borrow_mut();
+        if !w.contains(&id) {
+            w.push(id);
+        }
+    }
+
+    /// A correção de cor das propriedades `color_*` (`None`: nenhuma). O `.cube` é lido dos
+    /// arquivos do app ou do disco quando o `color_lut` muda; um arquivo que não abre (ou não é
+    /// um LUT 3D) fica sem LUT, com o aviso no terminal.
+    fn grade(&self, ui: &Ui) -> Option<Arc<crate::ColorGrade>> {
+        let mut lut = self.lut.borrow_mut();
+        if lut.0 != self.color_lut {
+            let path = self.color_lut.trim();
+            let text = if path.is_empty() {
+                None
+            } else {
+                let bytes = ui.services().resources.as_ref().and_then(|r| r.read(path));
+                #[cfg(not(target_arch = "wasm32"))]
+                let bytes = bytes.or_else(|| std::fs::read(path).ok());
+                bytes.map(|b| String::from_utf8_lossy(&b).into_owned())
+            };
+            let parsed = text.map(|t| crate::Lut3d::parse_cube(&t));
+            if let Some(Err(e)) = &parsed {
+                aylis_core::stderr_line!("aylis: o LUT {path} não foi lido: {e}");
+            }
+            if !path.is_empty() && parsed.is_none() {
+                aylis_core::stderr_line!("aylis: o LUT {path} não foi encontrado");
+            }
+            *lut = (self.color_lut.clone(), parsed.and_then(Result::ok).map(Arc::new));
+        }
+        let wanted = crate::ColorGrade {
+            lift: self.color_lift,
+            gamma: self.color_gamma,
+            gain: self.color_gain,
+            lift_rgb: [self.color_lift_red, self.color_lift_green, self.color_lift_blue],
+            gamma_rgb: [self.color_gamma_red, self.color_gamma_green, self.color_gamma_blue],
+            gain_rgb: [self.color_gain_red, self.color_gain_green, self.color_gain_blue],
+            saturation: self.color_saturation,
+            lut: lut.1.clone(),
+            lut_amount: self.color_lut_amount.clamp(0.0, 1.0),
+        };
+        if wanted.is_identity() {
+            *self.grade_cache.borrow_mut() = None;
+            return None;
+        }
+        let mut cache = self.grade_cache.borrow_mut();
+        let same = cache.as_ref().is_some_and(|g| {
+            (g.lift, g.gamma, g.gain, g.saturation, g.lut_amount) == (wanted.lift, wanted.gamma, wanted.gain, wanted.saturation, wanted.lut_amount)
+                && (g.lift_rgb, g.gamma_rgb, g.gain_rgb) == (wanted.lift_rgb, wanted.gamma_rgb, wanted.gain_rgb)
+                && match (&g.lut, &wanted.lut) {
+                    (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                    (None, None) => true,
+                    _ => false,
+                }
+        });
+        if !same {
+            *cache = Some(Arc::new(wanted));
+        }
+        cache.clone()
+    }
+
     pub fn new(file: impl Into<String>) -> Self {
         Self { file: file.into(), ..Default::default() }
     }
@@ -1016,7 +1139,22 @@ impl Component for VideoPlayer {
         output: String as RecordList(&crate::OUTPUT_SPEC_RECORD) => "Behavior",
         show_video: bool => "Appearance",
         frames_ahead: u32 => "Behavior",
-        decoder: VideoDecode => "Behavior";
+        decoder: VideoDecode => "Behavior",
+        color_lut: String => "Color",
+        color_lut_amount: f32 => "Color",
+        color_lift: f32 => "Color",
+        color_gamma: f32 => "Color",
+        color_gain: f32 => "Color",
+        color_saturation: f32 => "Color",
+        color_lift_red: f32 => "Color",
+        color_lift_green: f32 => "Color",
+        color_lift_blue: f32 => "Color",
+        color_gamma_red: f32 => "Color",
+        color_gamma_green: f32 => "Color",
+        color_gamma_blue: f32 => "Color",
+        color_gain_red: f32 => "Color",
+        color_gain_green: f32 => "Color",
+        color_gain_blue: f32 => "Color";
         events: on_ready: (), on_end: (), on_error: String, on_frame: f64;
         on_set: sync
     }
@@ -1055,6 +1193,11 @@ impl Component for VideoPlayer {
             let scale = canvas.device_scale().max(0.1);
             f.want = ((r.width * scale).round().max(0.0) as u32, (r.height * scale).round().max(0.0) as u32);
             f.gpu = canvas.gpu_device();
+            f.hdr = canvas.hdr_headroom() > 1.0;
+            let grade = self.grade(ctx.ui);
+            if !crate::video::same_grade(&f.grade, &grade) {
+                f.grade = grade;
+            }
         }
         let was_playing = self.clock.borrow().playing;
         let next = self.advance(ctx.time);
@@ -1088,6 +1231,22 @@ impl Component for VideoPlayer {
                 p.post(move |ui| {
                     ui.fire(id, "on_frame", &EventArgs::Value(aylis_core::PropValue::Float(t)));
                 });
+            }
+        }
+        // Quadro novo (mesmo no mesmo tempo): quem acompanha repinta.
+        if let Some(key) = current.as_ref().map(crate::video::frame_key) {
+            if self.last_watched.get() != Some(key) {
+                self.last_watched.set(Some(key));
+                let watchers = self.watchers.borrow().clone();
+                if let (Some(p), false) = (&self.poster, watchers.is_empty()) {
+                    p.post(move |ui| {
+                        for w in watchers {
+                            if ui.contains(w) {
+                                ui.damage(w);
+                            }
+                        }
+                    });
+                }
             }
         }
         let current = current.filter(|_| self.show_video);

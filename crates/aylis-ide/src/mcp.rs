@@ -871,7 +871,7 @@ fn dialog_json(ui: &Ui, form: aylis_core::ComponentId) -> Value {
         })
         .collect();
     let labels: Vec<String> = all.iter().filter_map(|&c| ui.get::<aylis_controls::Label>(c)).map(|l| l.text.clone()).filter(|t| !t.trim().is_empty()).collect();
-    let memo = all.iter().find_map(|&c| ui.get::<aylis_controls::Memo>(c)).map(|m| m.text.clone()).unwrap_or_default();
+    let memo = all.iter().find_map(|&c| ui.get::<aylis_controls::Memo>(c)).map(|m| m.text.to_string()).unwrap_or_default();
     json!({ "title": title, "fields": fields, "combos": combos, "lists": lists, "checks": checks, "buttons": buttons, "labels": labels, "text": memo, "error": error })
 }
 

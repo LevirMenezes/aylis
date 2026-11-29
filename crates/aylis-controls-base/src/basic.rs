@@ -323,6 +323,11 @@ pub struct Form {
     /// `direct2d`, o efeito do Direct2D, ou `direct3d`, o shader do Aylis em Direct3D 11 (a base
     /// para o app que precisa de controle total da placa). O resultado é o mesmo.
     pub blend_compositor: aylis_core::gpu::FormBlendCompositor,
+    /// Quantos tons de cada cor a janela manda ao monitor: `standard` (8 bits), `deep` (10
+    /// bits, para os monitores de diagnóstico e de edição de imagem) ou `hdr` (com o HDR ligado
+    /// no sistema, os controles no brilho de sempre e o vídeo HDR acima dele). O desenho é o
+    /// mesmo; sem suporte na plataforma ou no monitor, sai no que der (10 ou 8 bits).
+    pub color_output: aylis_core::gpu::ColorOutput,
     /// O form maior que um monitor vira uma janela por monitor, cada uma na placa de vídeo do
     /// seu (Windows; nas outras, sem efeito). Sem isso, com monitores em placas diferentes, o
     /// sistema copia cada quadro de uma placa para a outra. Com `window_state = full_screen`,
@@ -537,6 +542,7 @@ impl Form {
             gpu: String::new(),
             present: FormPresent::Project,
             blend_compositor: aylis_core::gpu::FormBlendCompositor::Project,
+            color_output: aylis_core::gpu::ColorOutput::Standard,
             span_monitors: false,
             physical_pixels: false,
             activate_on_show: true,
@@ -624,6 +630,7 @@ impl Component for Form {
         gpu: String => "Behavior",
         present: FormPresent => "Behavior",
         blend_compositor: aylis_core::gpu::FormBlendCompositor => "Behavior",
+        color_output: aylis_core::gpu::ColorOutput => "Appearance",
         span_monitors: bool => "Layout",
         physical_pixels: bool => "Layout",
         activate_on_show: bool => "Behavior",
@@ -732,7 +739,7 @@ impl Component for Form {
             ctx.ui.request_repaint();
         }
         // Com o app rodando, a janela segue (no designer não há janela).
-        if (name == "gpu" || name == "present") && !ctx.ui.design_mode() {
+        if matches!(name, "gpu" | "present" | "color_output") && !ctx.ui.design_mode() {
             ctx.ui.window_command(ctx.id, aylis_core::WindowCommand::UpdateGpu);
         }
         if name == "span_monitors" && !ctx.ui.design_mode() {

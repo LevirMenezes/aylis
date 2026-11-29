@@ -489,6 +489,13 @@ impl App {
         #[cfg(windows)]
         let hands = &self.hand_cursors;
         for w in &mut self.windows {
+            // Na borda de redimensionar (`border_style = custom`), a seta da borda fica: sem
+            // isto, o `cursor_image = u64::MAX` posto ao entrar na borda fazia o cursor do
+            // controle voltar logo em seguida, e a seta nunca aparecia. Ao sair da borda, o
+            // `u64::MAX` reaplica o cursor do form aqui.
+            if w.edge.is_some() {
+                continue;
+            }
             // Com janelas no navegador, o cursor é o do form sob o ponteiro.
             #[cfg(web)]
             let cursor = if floating_mode { self.floating.cursor(&self.ui) } else { self.ui.cursor(w.form) };

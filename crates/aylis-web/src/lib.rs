@@ -71,7 +71,7 @@ impl ImageCache {
         let limits = aylis_core::image_cache::limits();
         match image.source() {
             ImageSource::Encoded(_) => self.files.insert(image, loaded, 0, limits.files as usize, usize::MAX),
-            ImageSource::Rgba { width, height, .. } | ImageSource::Bgra { width, height, .. } => {
+            ImageSource::Rgba { width, height, .. } | ImageSource::Bgra { width, height, .. } | ImageSource::Rgba16 { width, height, .. } => {
                 self.pixels.insert(image, loaded, *width as usize * *height as usize * 4, usize::MAX, limits.pixels_bytes())
             }
         }
@@ -282,6 +282,8 @@ fn with_image<R>(image: &Image, f: impl FnOnce(&WebImage) -> R) -> R {
             ImageSource::Encoded(bytes) => load_encoded(image.id(), bytes),
             ImageSource::Rgba { width, height, pixels } => load_pixels(*width, *height, pixels, false),
             ImageSource::Bgra { width, height, pixels } => load_pixels(*width, *height, pixels, true),
+            // O Canvas 2D é de 8 bits: a de 16 arredondada.
+            ImageSource::Rgba16 { width, height, pixels } => load_pixels(*width, *height, &aylis_core::rgba16_to_rgba8(pixels), false),
         };
         c.borrow_mut().insert(image, loaded.clone());
         loaded
@@ -1359,6 +1361,9 @@ thread_local! {
 /// sem fim).
 const MAX_WIDTHS: usize = 20_000;
 
+/// A partir de quantos bytes a largura de um texto é medida em blocos (de um quarto disto).
+const LONG_TEXT: usize = 4096;
+
 fn forget_widths() {
     WIDTHS.with(|w| w.borrow_mut().clear());
     WIDTH_COUNT.with(|c| c.set(0));
@@ -1367,6 +1372,23 @@ fn forget_widths() {
 /// A largura de `text` na fonte `font` (o CSS de [`font_css`]), com `spacing` entre as letras
 /// (sem o espaço depois da última). Só mede (e só troca a fonte do contexto) na primeira vez.
 fn text_width(ctx: &CanvasRenderingContext2d, font: &str, spacing: f32, text: &str) -> f32 {
+    // O texto longo, em blocos somados (como no Skia e no Direct2D): o `measureText` de uma
+    // linha de MB forma o texto inteiro, e cada prefixo medido (o cursor andando) ficava
+    // guardado. A diferença é só o kerning entre o fim de um bloco e o começo do outro.
+    if text.len() > LONG_TEXT {
+        let (mut width, mut start, mut blocks) = (0.0f32, 0usize, 0usize);
+        while start < text.len() {
+            let mut end = (start + LONG_TEXT / 4).min(text.len());
+            while !text.is_char_boundary(end) {
+                end += 1;
+            }
+            width += text_width(ctx, font, spacing, &text[start..end]);
+            blocks += 1;
+            start = end;
+        }
+        // Cada bloco não conta o espaço depois da última letra dele.
+        return width + spacing * (blocks - 1) as f32;
+    }
     let key: std::borrow::Cow<str> = if spacing == 0.0 { font.into() } else { format!("{font}|{spacing}").into() };
     if let Some(w) = WIDTHS.with(|w| w.borrow().get(key.as_ref()).and_then(|m| m.get(text)).copied()) {
         return w;

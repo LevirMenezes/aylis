@@ -963,14 +963,14 @@ fn add_tab(ui: &mut Ui, file: &Path) -> Result<usize, String> {
     editor.memo.sensitive = crate::actions::config_flag("mask_editor_text", false);
     // O que a IDE refaz a cada geração: somente leitura (a faixa explica).
     let mut agent_lock = false;
-    if is_generated(file, &editor.memo.text) {
+    if is_generated(file, &editor.memo.text.contents()) {
         editor.memo.read_only = true;
     } else if agent_read_only() {
         // Aberta por um agente: travado para o teclado do usuário (a faixa e o "Liberar edição").
         editor.memo.read_only = true;
         agent_lock = true;
     }
-    let opened_text = editor.memo.text.clone();
+    let opened_text = editor.memo.text.to_string();
     let area = with_editor(ui, |ed| ed.area).unwrap_or(form);
     let memo = ui.add(editor, area);
     ui.control_mut(memo).unwrap().set_align(Align::Client).set_visible(false);
@@ -1012,7 +1012,7 @@ fn add_tab(ui: &mut Ui, file: &Path) -> Result<usize, String> {
                 ed.warned = false;
             });
             show_status(ui);
-            let text = ui.get::<Memo>(memo).map(|m| m.text.clone()).unwrap_or_default();
+            let text = ui.get::<Memo>(memo).map(|m| m.text.to_string()).unwrap_or_default();
             lsp_event(ui, LspEvent::Changed { file: file.clone(), text });
             refresh_find(ui);
         });
@@ -1171,7 +1171,7 @@ fn show_status(ui: &mut Ui) {
 fn update_breadcrumb(ui: &mut Ui) {
     let Some((file, memo)) = active(ui) else { return };
     let Some(label) = with_editor(ui, |ed| ed.breadcrumb) else { return };
-    let Some((text, (line, _))) = ui.get::<Memo>(memo).map(|m| (m.text.clone(), m.caret_position())) else { return };
+    let Some((text, (line, _))) = ui.get::<Memo>(memo).map(|m| (m.text.to_string(), m.caret_position())) else { return };
     let language = aylis_project::Language::ALL
         .into_iter()
         .find(|l| aylis_project::symbols::extensions(*l).iter().any(|e| file.extension().is_some_and(|x| x.eq_ignore_ascii_case(e))));
@@ -1237,7 +1237,7 @@ fn save_memo(ui: &mut Ui, memo: ComponentId) -> Saved {
         return Saved::Done;
     };
     let status = with_editor(ui, |ed| ed.status);
-    let text = ui.get::<Memo>(memo).map(|m| m.text.clone()).unwrap_or_default();
+    let text = ui.get::<Memo>(memo).map(|m| m.text.to_string()).unwrap_or_default();
     let now = aylis_project::FileStamp::read(&file);
     if now.is_some() && now != stamp {
         if let Ok(disk) = std::fs::read_to_string(&file) {
@@ -1473,9 +1473,9 @@ fn event_index(args: &aylis_core::EventArgs) -> Option<usize> {
 fn with_active_memo(ui: &mut Ui, f: impl FnOnce(&mut Memo, f64) -> bool) {
     let Some((_, memo)) = active(ui) else { return };
     let now = ui.time();
-    let before = ui.get::<Memo>(memo).map(|m| m.text.clone()).unwrap_or_default();
+    let before = ui.get::<Memo>(memo).map(|m| m.text.to_string()).unwrap_or_default();
     let changed = ui.get_mut::<Memo>(memo).is_some_and(|m| f(m, now));
-    let text = ui.get::<Memo>(memo).map(|m| m.text.clone()).unwrap_or_default();
+    let text = ui.get::<Memo>(memo).map(|m| m.text.to_string()).unwrap_or_default();
     if changed && text != before {
         ui.fire(memo, "on_change", &aylis_core::EventArgs::Value(text.into()));
     }
@@ -1660,18 +1660,31 @@ fn create_menus(ui: &mut Ui, menu: ComponentId, embedded: bool) {
         m.unfold_at_caret();
         false
     }));
-    add_menu_item(ui, view, "Dobrar tudo", "Ctrl+Shift+-", |ui| with_active_memo(ui, |m, _| {
+    // Os acordes Ctrl+K são do editor (o `Memo` trata as duas teclas); o menu só os mostra.
+    add_menu_item(ui, view, "Alternar a dobra", "Ctrl+K Ctrl+L", |ui| with_active_memo(ui, |m, _| {
+        m.toggle_fold_at_caret();
+        false
+    }));
+    add_menu_item(ui, view, "Dobrar com os de dentro", "Ctrl+K Ctrl+[", |ui| with_active_memo(ui, |m, _| {
+        m.fold_recursively_at_caret();
+        false
+    }));
+    add_menu_item(ui, view, "Desdobrar com os de dentro", "Ctrl+K Ctrl+]", |ui| with_active_memo(ui, |m, _| {
+        m.unfold_recursively_at_caret();
+        false
+    }));
+    add_menu_item(ui, view, "Dobrar tudo", "Ctrl+K Ctrl+0", |ui| with_active_memo(ui, |m, _| {
         m.fold_all();
         false
     }));
-    add_menu_item(ui, view, "Desdobrar tudo", "Ctrl+Shift+=", |ui| with_active_memo(ui, |m, _| {
+    add_menu_item(ui, view, "Desdobrar tudo", "Ctrl+K Ctrl+J", |ui| with_active_memo(ui, |m, _| {
         m.unfold_all();
         false
     }));
     // Até o nível N: 1 deixa à vista só as funções (e as regions) do arquivo, 2 os blocos de
-    // dentro delas...
+    // dentro delas... (no editor, Ctrl+K Ctrl+1 a Ctrl+7).
     for level in 1..=3 {
-        add_menu_item(ui, view, &format!("Dobrar o nível {level}"), "", move |ui| with_active_memo(ui, |m, _| {
+        add_menu_item(ui, view, &format!("Dobrar o nível {level}"), &format!("Ctrl+K Ctrl+{level}"), move |ui| with_active_memo(ui, |m, _| {
             m.fold_level(level);
             false
         }));
@@ -2131,7 +2144,7 @@ pub fn show_references(ui: &mut Ui, word: &str, rows: Vec<(PathBuf, Pos, String)
 /// O texto do arquivo, se ele está aberto numa aba.
 pub fn text_of(ui: &Ui, file: &Path) -> Option<String> {
     let memo = memo_of(ui, file)?;
-    ui.get::<Memo>(memo).map(|m| m.text.clone())
+    ui.get::<Memo>(memo).map(|m| m.text.to_string())
 }
 
 /// Liga ou desliga o `sensitive` (gravações mascaradas) em todos os editores abertos.
@@ -2145,7 +2158,7 @@ pub fn set_sensitive(ui: &mut Ui, on: bool) {
 /// Os arquivos abertos e o texto de cada um (o servidor recebe ao abrir).
 pub fn open_files(ui: &Ui) -> Vec<(PathBuf, String)> {
     let tabs: Vec<(PathBuf, ComponentId)> = with_editors(ui, |list| list.iter().flat_map(|ed| ed.tabs.iter().map(|t| (t.file.clone(), t.memo))).collect()).unwrap_or_default();
-    tabs.into_iter().filter_map(|(f, m)| ui.get::<Memo>(m).map(|m| (f, m.text.clone()))).collect()
+    tabs.into_iter().filter_map(|(f, m)| ui.get::<Memo>(m).map(|m| (f, m.text.to_string()))).collect()
 }
 
 /// O editor da aba do arquivo.
@@ -2233,7 +2246,7 @@ pub fn apply_file_edits(ui: &mut Ui, file: &Path, edits: &[(Pos, Pos, String)]) 
         m.apply_edits(list, now)
     });
     if changed {
-        let text = ui.get::<Memo>(memo).map(|m| m.text.clone()).unwrap_or_default();
+        let text = ui.get::<Memo>(memo).map(|m| m.text.to_string()).unwrap_or_default();
         ui.fire(memo, "on_change", &aylis_core::EventArgs::Value(text.into()));
     }
     true
@@ -2280,15 +2293,16 @@ pub fn edit_text(ui: &mut Ui, file: &Path, old: &str, new: &str, all: bool) -> R
         if m.read_only && !agent_lock {
             return Err(format!("{} é somente leitura (código gerado pela IDE: mude o form, e o Gerar código refaz)", file.display()));
         }
-        let starts: Vec<usize> = m.text.match_indices(old).map(|(i, _)| i).collect();
+        let whole = m.text.contents().into_owned();
+        let starts: Vec<usize> = whole.match_indices(old).map(|(i, _)| i).collect();
         match (starts.len(), all) {
             (0, _) => return Err("`old` não aparece no arquivo (o texto do editor, com o que ainda não foi salvo; leia com read_code)".into()),
             (n, false) if n > 1 => return Err(format!("`old` aparece {n} vezes: ponha mais linhas em volta para ser único, ou use `all`")),
             _ => {}
         }
-        let chars = |byte: usize| m.text[..byte].chars().count();
+        let chars = |byte: usize| whole[..byte].chars().count();
         let old_chars = old.chars().count();
-        let line = m.text[..starts[0]].matches('\n').count() + 1;
+        let line = whole[..starts[0]].matches('\n').count() + 1;
         let edits: Vec<(usize, usize, String)> = starts.iter().map(|&b| (chars(b), chars(b) + old_chars, new.to_string())).collect();
         let count = edits.len();
         let read_only = std::mem::replace(&mut m.read_only, false);
@@ -2296,7 +2310,7 @@ pub fn edit_text(ui: &mut Ui, file: &Path, old: &str, new: &str, all: bool) -> R
         m.read_only = read_only;
         (count, line)
     };
-    let text = ui.get::<Memo>(memo).map(|m| m.text.clone()).unwrap_or_default();
+    let text = ui.get::<Memo>(memo).map(|m| m.text.to_string()).unwrap_or_default();
     ui.fire(memo, "on_change", &aylis_core::EventArgs::Value(text.into()));
     ui.request_repaint();
     Ok(result)
@@ -2415,7 +2429,7 @@ fn project_symbols_dialog(ui: &mut Ui) {
 fn go_to_line_dialog(ui: &mut Ui) {
     use crate::dialogs::{edit, field, new_dialog, run, text_of as dialog_text};
     let Some((file, memo)) = active(ui) else { return };
-    let total = ui.get::<Memo>(memo).map_or(1, |m| m.text.split('\n').count());
+    let total = ui.get::<Memo>(memo).map_or(1, |m| m.line_count());
     let d = new_dialog(ui, "Ir para a linha", 360.0, 170.0);
     let line = field(ui, d.body, &format!("Linha (1 a {total})"));
     let number = edit(ui, line, "");
@@ -2485,7 +2499,7 @@ pub fn editor_state(ui: &Ui) -> serde_json::Value {
     let bottom = with_editor(ui, |ed| ui.get::<Label>(ed.bottom_title).map(|l| l.text.clone()).unwrap_or_default()).unwrap_or_default();
     let bottom_open = with_editor(ui, |ed| ui.control(ed.bottom).is_some_and(|c| c.visible())).unwrap_or(false);
     let server = with_editor(ui, |ed| ui.get::<Label>(ed.server).map(|l| l.text.clone()).unwrap_or_default()).unwrap_or_default();
-    let line_text = m.text.split('\n').nth(line).unwrap_or_default().to_string();
+    let line_text = m.line_text(line).into_owned();
     json!({
         "open": true,
         "file": file.display().to_string(),
@@ -2611,7 +2625,8 @@ fn bookmarks_list(ui: &mut Ui) {
     let mut entries: Vec<(PathBuf, usize, String)> = Vec::new();
     for (memo, file, names) in savers {
         let Some(m) = ui.get::<Memo>(memo) else { continue };
-        let lines: Vec<&str> = m.text.split('\n').collect();
+        let whole = m.text.contents();
+        let lines: Vec<&str> = whole.split('\n').collect();
         for (i, b) in m.bookmarks().iter().enumerate() {
             let name = names.borrow().get(i).cloned().unwrap_or_default();
             let number = b.number.map(|n| format!("[{n}] ")).unwrap_or_default();
@@ -2726,7 +2741,7 @@ pub fn apply_to_open_file(ui: &mut Ui, file: &Path, disk: &str, edits: &[(usize,
         m.apply_edits(edits.iter().map(|(a, b, t)| (chars(*a), chars(*b), t.clone())).collect(), now)
     });
     if changed {
-        let text = ui.get::<Memo>(memo).map(|m| m.text.clone()).unwrap_or_default();
+        let text = ui.get::<Memo>(memo).map(|m| m.text.to_string()).unwrap_or_default();
         ui.fire(memo, "on_change", &aylis_core::EventArgs::Value(text.into()));
         ui.request_repaint();
     }
@@ -2743,7 +2758,7 @@ pub fn disk_changes(ui: &Ui) -> Vec<(PathBuf, bool, String)> {
             let now = aylis_project::FileStamp::read(file);
             now.is_some() && now != *disk
         })
-        .filter_map(|(file, memo, modified, _)| Some((file, modified, ui.get::<Memo>(memo)?.text.clone())))
+        .filter_map(|(file, memo, modified, _)| Some((file, modified, ui.get::<Memo>(memo)?.text.to_string())))
         .collect()
 }
 
@@ -2929,7 +2944,7 @@ pub fn follow_generation(ui: &mut Ui, before: Snapshot) -> Vec<PathBuf> {
         }
         let Some((form, i)) = find_file(ui, &file) else { continue };
         let Some((memo, modified, stamp_before)) = with_editor_at(ui, form, |ed| ed.tabs.get(i).map(|t| (t.memo, t.modified, t.disk))).flatten() else { continue };
-        let Some(text) = ui.get::<Memo>(memo).map(|m| m.text.clone()) else { continue };
+        let Some(text) = ui.get::<Memo>(memo).map(|m| m.text.to_string()) else { continue };
         // O editor conhecia o disco de antes da geração (a marca dele era a do disco).
         let current = stamp_before.is_some() && stamp_before == old_stamp;
         let edit = if !modified && text != old {
@@ -2954,7 +2969,7 @@ pub fn follow_generation(ui: &mut Ui, before: Snapshot) -> Vec<PathBuf> {
             failed.push(file);
             continue;
         }
-        let text = ui.get::<Memo>(memo).map(|m| m.text.clone()).unwrap_or_default();
+        let text = ui.get::<Memo>(memo).map(|m| m.text.to_string()).unwrap_or_default();
         ui.fire(memo, "on_change", &aylis_core::EventArgs::Value(text.into()));
         // O editor já tem o que a geração gravou: a marca do disco é a nova (senão parecia
         // mudado por fora). Igual ao disco, continua salvo. Com alteração e atrás do disco, a

@@ -91,6 +91,18 @@ impl ImageCache {
                 let info = rgba_info(*width, *height).with_alpha_type(sk::AlphaType::Unpremul);
                 self.pixels(image, &info, pixels, *width)
             }
+            ImageSource::Rgba16 { width, height, pixels } => {
+                // 16 bits por canal: na imagem guardada de meia precisão (a saída de 10 bits, a
+                // HDR), sem perder os tons; numa de 8 bits, o Skia arredonda.
+                if let Some(cached) = self.pixels.get(image) {
+                    return cached.clone();
+                }
+                let info = sk::ImageInfo::new((*width as i32, *height as i32), sk::ColorType::R16G16B16A16UNorm, sk::AlphaType::Unpremul, None);
+                let bytes: Vec<u8> = pixels.iter().flat_map(|v| v.to_ne_bytes()).collect();
+                let made = sk::images::raster_from_data(&info, sk::Data::new_copy(&bytes), *width as usize * 8);
+                self.pixels.insert(image, made.clone(), bytes.len(), usize::MAX, aylis_core::image_cache::limits().pixels_bytes());
+                made
+            }
             ImageSource::Bgra { width, height, pixels } => {
                 // O contrato do tipo: opaco ou já pré-multiplicado, como o Direct2D usa (antes o
                 // Skia tratava como não pré-multiplicado, e o semitransparente saía diferente; o
@@ -371,6 +383,9 @@ thread_local! {
     /// O contexto OpenGL do quadro sendo pintado (função das funções e identificação),
     /// para quem desenha por fora, como o 3D, usar o mesmo.
     static GL_FRAME: std::cell::Cell<Option<(usize, usize)>> = const { std::cell::Cell::new(None) };
+    /// Quantas vezes a tela da janela sendo pintada passa do branco (o EDR do macOS; 1,0 sem
+    /// HDR): o `hdr_headroom` do canvas.
+    static HDR_HEADROOM: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
 }
 
 /// Canvas do aylis sobre um canvas do Skia.
@@ -425,6 +440,11 @@ impl<'a> Canvas for SkiaCanvas<'a> {
     fn device_scale(&self) -> f32 {
         let m = self.canvas.local_to_device_as_3x3();
         (m.scale_x() * m.scale_y() - m.skew_x() * m.skew_y()).abs().sqrt()
+    }
+
+    #[cfg(feature = "gl")]
+    fn hdr_headroom(&self) -> f32 {
+        HDR_HEADROOM.try_with(|h| h.get()).unwrap_or(1.0)
     }
 
     #[cfg(feature = "gl")]
@@ -1043,6 +1063,14 @@ pub mod gl {
         stencil: usize,
         /// Função que acha as funções do OpenGL (veja [`GlBackend::set_gl_loader`]).
         loader: usize,
+        /// O framebuffer da janela é de 10 bits por cor (`color_output = deep`): a imagem
+        /// guardada é de 16 bits e vai para ele sem perder os tons ([`GlBackend::set_deep`]).
+        deep: bool,
+        /// O framebuffer é de ponto flutuante com o EDR do macOS (`color_output = hdr`): os
+        /// valores são os do sRGB e podem passar de 1 (mais claro que o branco).
+        edr: bool,
+        /// Quantas vezes a tela passa do branco agora ([`GlBackend::set_headroom`]).
+        headroom: f32,
     }
 
     impl GlBackend {
@@ -1051,7 +1079,44 @@ pub mod gl {
         pub fn new(load: impl FnMut(&str) -> *const c_void, samples: usize, stencil: usize) -> Option<Self> {
             let interface = gpu::gl::Interface::new_load_with(load)?;
             let context = gpu::direct_contexts::make_gl(interface, None)?;
-            Some(Self { context, target: None, layer: None, samples, stencil, loader: 0 })
+            Some(Self { context, target: None, layer: None, samples, stencil, loader: 0, deep: false, edr: false, headroom: 1.0 })
+        }
+
+        /// O framebuffer da janela é de 10 bits por cor (a plataforma conseguiu a configuração de
+        /// 10 bits do OpenGL): a imagem guardada passa a 16 bits e o alvo, a `RGB10_A2`.
+        pub fn set_deep(&mut self, deep: bool) {
+            if deep != self.deep {
+                self.deep = deep;
+                self.target = None;
+                self.layer = None;
+            }
+        }
+
+        /// O framebuffer da janela é de ponto flutuante com o EDR (macOS): a imagem guardada e o
+        /// alvo passam a meia precisão, e os valores acima de 1 aparecem mais claros que o
+        /// branco.
+        pub fn set_edr(&mut self, edr: bool) {
+            if edr != self.edr {
+                self.edr = edr;
+                self.target = None;
+                self.layer = None;
+            }
+        }
+
+        /// Quantas vezes a tela passa do branco (a plataforma lê do sistema a cada quadro).
+        pub fn set_headroom(&mut self, headroom: f32) {
+            self.headroom = headroom.max(1.0);
+        }
+
+        /// Quantos bits por cor vão para a janela.
+        pub fn bits(&self) -> u32 {
+            if self.edr {
+                16
+            } else if self.deep {
+                10
+            } else {
+                8
+            }
         }
 
         /// Endereço de uma `unsafe extern "C" fn(*const c_char) -> *const c_void` que acha
@@ -1115,17 +1180,20 @@ pub mod gl {
         ) -> Option<bool> {
             let size = (width as i32, height as i32);
             if self.target.as_ref().is_none_or(|(_, s)| *s != size) {
-                let info = gpu::gl::FramebufferInfo {
-                    fboid: 0,
-                    format: gpu::gl::Format::RGBA8.into(),
-                    ..Default::default()
+                let (format, color) = if self.edr {
+                    (gpu::gl::Format::RGBA16F, sk::ColorType::RGBAF16)
+                } else if self.deep {
+                    (gpu::gl::Format::RGB10_A2, sk::ColorType::RGBA1010102)
+                } else {
+                    (gpu::gl::Format::RGBA8, sk::ColorType::RGBA8888)
                 };
+                let info = gpu::gl::FramebufferInfo { fboid: 0, format: format.into(), ..Default::default() };
                 let target = gpu::backend_render_targets::make_gl(size, self.samples, self.stencil, info);
                 self.target = gpu::surfaces::wrap_backend_render_target(
                     &mut self.context,
                     &target,
                     gpu::SurfaceOrigin::BottomLeft,
-                    sk::ColorType::RGBA8888,
+                    color,
                     None,
                     None,
                 )
@@ -1137,7 +1205,9 @@ pub mod gl {
             // O subpixel (o ClearType do projeto, com o fundo opaco) é da imagem em que se pinta.
             let props = crate::surface_props(background).unwrap_or_default();
             if self.layer.as_ref().is_none_or(|(l, s)| *s != size || *l.props() != props) {
-                let info = sk::ImageInfo::new(size, sk::ColorType::RGBA8888, sk::AlphaType::Premul, None);
+                // Na saída de 10 bits, a imagem guardada é de meia precisão (16 bits por cor).
+                let color = if self.deep || self.edr { sk::ColorType::RGBAF16 } else { sk::ColorType::RGBA8888 };
+                let info = sk::ImageInfo::new(size, color, sk::AlphaType::Premul, None);
                 self.layer = gpu::surfaces::render_target(&mut self.context, gpu::Budgeted::Yes, &info, None, gpu::SurfaceOrigin::TopLeft, Some(&props), false, None)
                     .map(|surface| (surface, size));
                 parts = None;
@@ -1146,6 +1216,8 @@ pub mod gl {
             if self.loader != 0 {
                 super::GL_FRAME.with(|g| g.set(Some((self.loader, id))));
             }
+            let headroom = if self.edr { self.headroom } else { 1.0 };
+            super::HDR_HEADROOM.with(|h| h.set(headroom));
             let (target, _) = self.target.as_mut()?;
             let partial = match self.layer.as_mut() {
                 Some((layer, _)) => {

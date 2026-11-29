@@ -4,7 +4,7 @@
 
 use aylis_core::{Brush, Canvas, EventCtx, Key, KeyEvent, PaintCtx, PointF, RectF, Stroke};
 
-use super::{Memo, Row};
+use super::Memo;
 
 /// A largura do minimapa (com a barra de rolagem na beirada direita dele).
 pub(super) const MINIMAP_WIDTH: f32 = 84.0;
@@ -44,14 +44,59 @@ pub fn region_mark(line: &str) -> Option<bool> {
     crate::textmate::region_mark(line)
 }
 
+/// As linhas de um texto, lidas uma a uma: uma lista ou o texto do `Memo` pela tabela das
+/// linhas (sem montar o texto inteiro: com o texto em pedaços, isso era uma cópia do documento
+/// a cada operação de dobra).
+pub(super) trait LineAccess {
+    fn count(&self) -> usize;
+    fn line(&self, i: usize) -> Option<std::borrow::Cow<'_, str>>;
+}
+
+impl LineAccess for [&str] {
+    fn count(&self) -> usize {
+        self.len()
+    }
+    fn line(&self, i: usize) -> Option<std::borrow::Cow<'_, str>> {
+        self.get(i).map(|s| std::borrow::Cow::Borrowed(*s))
+    }
+}
+
+/// As linhas do texto de um `Memo`, pela tabela das linhas.
+pub(super) struct MemoLines<'a> {
+    memo: &'a Memo,
+    table: std::rc::Rc<super::Lines>,
+}
+
+impl<'a> MemoLines<'a> {
+    pub(super) fn new(memo: &'a Memo) -> Self {
+        Self { memo, table: memo.lines_of(memo.text_key()) }
+    }
+}
+
+impl LineAccess for MemoLines<'_> {
+    fn count(&self) -> usize {
+        self.table.len()
+    }
+    fn line(&self, i: usize) -> Option<std::borrow::Cow<'_, str>> {
+        let (_, a) = self.table.get(i)?;
+        let b = self.table.get(i + 1).map_or(self.memo.text.len(), |next| next.1 - 1);
+        Some(self.memo.text.slice(a, b))
+    }
+}
+
 /// A última linha do bloco que a linha `line` abre (as de baixo com mais recuo), se ela
 /// abre um. A linha que fecha (`}`, `end`) fica de fora: continua à vista, como no VS Code.
 pub fn fold_end(lines: &[&str], line: usize) -> Option<usize> {
+    fold_end_in(lines, line)
+}
+
+/// O [`fold_end`] sobre qualquer [`LineAccess`]: lê só as linhas do bloco.
+pub(super) fn fold_end_in<L: LineAccess + ?Sized>(lines: &L, line: usize) -> Option<usize> {
     // Region: até o fim dela (com a linha do fim), contando as de dentro.
-    if region_mark(lines.get(line)?) == Some(true) {
+    if region_mark(&lines.line(line)?) == Some(true) {
         let mut depth = 0;
-        for (j, l) in lines.iter().enumerate().skip(line + 1) {
-            match region_mark(l) {
+        for j in line + 1..lines.count() {
+            match region_mark(&lines.line(j)?) {
                 Some(true) => depth += 1,
                 Some(false) if depth == 0 => return Some(j),
                 Some(false) => depth -= 1,
@@ -60,10 +105,10 @@ pub fn fold_end(lines: &[&str], line: usize) -> Option<usize> {
         }
         return None;
     }
-    let base = indent_of(lines.get(line)?)?;
+    let base = indent_of(&lines.line(line)?)?;
     let mut end = None;
-    for (j, l) in lines.iter().enumerate().skip(line + 1) {
-        match indent_of(l) {
+    for j in line + 1..lines.count() {
+        match indent_of(&lines.line(j)?) {
             None => continue,
             Some(i) if i > base => end = Some(j),
             Some(_) => break,
@@ -79,26 +124,26 @@ impl Memo {
     /// As linhas escondidas (uma posição por linha do texto; vazio: nada dobrado). Acerta as
     /// dobras antes: a que perdeu a linha (o texto acima mudou) é achada pelo texto dela
     /// por perto; a que não abre mais um bloco sai.
-    pub(super) fn hidden_lines(&self, lines: &[&str]) -> Vec<bool> {
+    pub(super) fn hidden_lines<L: LineAccess + ?Sized>(&self, lines: &L) -> Vec<bool> {
         let mut folds = self.folds.borrow_mut();
         if folds.is_empty() {
             return Vec::new();
         }
         folds.retain_mut(|(line, text)| {
-            if lines.get(*line).is_none_or(|l| l.trim() != text) {
-                let near = (0..400).flat_map(|d| [line.checked_sub(d), Some(*line + d)]).flatten().find(|&j| lines.get(j).is_some_and(|l| l.trim() == text));
+            if lines.line(*line).is_none_or(|l| l.trim() != text) {
+                let near = (0..400).flat_map(|d| [line.checked_sub(d), Some(*line + d)]).flatten().find(|&j| lines.line(j).is_some_and(|l| l.trim() == text));
                 match near {
                     Some(j) => *line = j,
                     None => return false,
                 }
             }
-            fold_end(lines, *line).is_some()
+            fold_end_in(lines, *line).is_some()
         });
         folds.sort();
         folds.dedup_by_key(|(l, _)| *l);
-        let mut hidden = vec![false; lines.len()];
+        let mut hidden = vec![false; lines.count()];
         for (line, _) in folds.iter() {
-            if let Some(end) = fold_end(lines, *line) {
+            if let Some(end) = fold_end_in(lines, *line) {
                 for h in hidden.iter_mut().take(end + 1).skip(line + 1) {
                     *h = true;
                 }
@@ -109,8 +154,10 @@ impl Memo {
 
     /// Acerta as dobras com o texto de agora (a linha de cada uma pode ter andado).
     fn sync_folds(&self) {
-        let lines = self.lines();
-        let _ = self.hidden_lines(&lines);
+        if self.folds.borrow().is_empty() {
+            return;
+        }
+        let _ = self.hidden_lines(&MemoLines::new(self));
     }
 
     /// As linhas dobradas (a partir de 0), já acertadas com o texto de agora.
@@ -121,8 +168,7 @@ impl Memo {
 
     /// A linha (a partir de 0) abre um bloco que dá para dobrar?
     pub fn can_fold(&self, line: usize) -> bool {
-        let lines = self.lines();
-        fold_end(&lines, line).is_some()
+        fold_end_in(&MemoLines::new(self), line).is_some()
     }
 
     /// Dobra ou desdobra o bloco que a linha abre. `false`: ela não abre um bloco.
@@ -137,13 +183,13 @@ impl Memo {
 
     /// Dobra o bloco que a linha abre; o cursor que estava dentro vai para o fim dela.
     pub fn fold(&mut self, line: usize) -> bool {
-        let lines = self.lines();
-        let Some(end) = fold_end(&lines, line) else { return false };
-        let text = lines[line].trim().to_string();
-        let start: usize = lines.iter().take(line).map(|l| l.chars().count() + 1).sum();
-        let line_end = start + lines[line].chars().count();
-        let block_end: usize = lines.iter().take(end + 1).map(|l| l.chars().count() + 1).sum::<usize>() - 1;
-        drop(lines);
+        let src = MemoLines::new(self);
+        let Some(end) = fold_end_in(&src, line) else { return false };
+        let text = src.line(line).unwrap_or_default().trim().to_string();
+        // Pela tabela das linhas: o começo de cada linha, sem contar o texto desde o início.
+        let line_end = self.line_index(line) + src.line(line).map_or(0, |l| l.chars().count());
+        let block_end = self.line_index(end) + src.line(end).map_or(0, |l| l.chars().count());
+        drop(src);
         let inside = |i: usize| i > line_end && i <= block_end;
         if inside(self.caret) || inside(self.anchor) {
             self.caret = line_end;
@@ -161,9 +207,9 @@ impl Memo {
     pub fn fold_at_caret(&mut self) -> bool {
         self.sync_folds();
         let (caret_line, _) = self.caret_position();
-        let lines = self.lines();
-        let target = (0..=caret_line).rev().find(|&k| !self.folds.borrow().iter().any(|(l, _)| *l == k) && fold_end(&lines, k).is_some_and(|e| k == caret_line || e >= caret_line));
-        drop(lines);
+        let src = MemoLines::new(self);
+        let target = (0..=caret_line).rev().find(|&k| !self.folds.borrow().iter().any(|(l, _)| *l == k) && fold_end_in(&src, k).is_some_and(|e| k == caret_line || e >= caret_line));
+        drop(src);
         target.is_some_and(|k| self.fold(k))
     }
 
@@ -176,13 +222,50 @@ impl Memo {
         before != self.folds.borrow().len()
     }
 
+    /// Dobra ou desdobra o bloco do cursor (o Ctrl+K Ctrl+L do VS Code): o dobrado na linha
+    /// dele sai; senão, dobra o mais de dentro onde ele está.
+    pub fn toggle_fold_at_caret(&mut self) -> bool {
+        self.unfold_at_caret() || self.fold_at_caret()
+    }
+
+    /// O bloco onde o cursor está (o que a linha dele abre, ou o mais de dentro que a contém)
+    /// e a última linha dele.
+    fn block_at_caret(&self) -> Option<(usize, usize)> {
+        let (caret_line, _) = self.caret_position();
+        let src = MemoLines::new(self);
+        (0..=caret_line).rev().find_map(|k| fold_end_in(&src, k).filter(|&e| k == caret_line || e >= caret_line).map(|e| (k, e)))
+    }
+
+    /// Dobra o bloco do cursor e todos os de dentro dele (Ctrl+K Ctrl+[).
+    pub fn fold_recursively_at_caret(&mut self) -> bool {
+        self.sync_folds();
+        let Some((start, end)) = self.block_at_caret() else { return false };
+        let src = MemoLines::new(self);
+        let inner: Vec<usize> = (start + 1..=end).filter(|&l| fold_end_in(&src, l).is_some()).collect();
+        drop(src);
+        // Os de dentro antes: o de fora por último leva o cursor para a linha dele.
+        for l in inner.into_iter().rev() {
+            self.fold(l);
+        }
+        self.fold(start)
+    }
+
+    /// Desdobra o bloco do cursor e todos os de dentro dele (Ctrl+K Ctrl+]).
+    pub fn unfold_recursively_at_caret(&mut self) -> bool {
+        self.sync_folds();
+        let Some((start, end)) = self.block_at_caret() else { return false };
+        let before = self.folds.borrow().len();
+        self.folds.borrow_mut().retain(|(l, _)| !(start..=end).contains(l));
+        before != self.folds.borrow().len()
+    }
+
     /// Dobra todos os blocos de fora (os que não estão dentro de outro).
     pub fn fold_all(&mut self) {
-        let lines = self.lines();
+        let src = MemoLines::new(self);
         let mut line = 0;
         let mut list = Vec::new();
-        while line < lines.len() {
-            match fold_end(&lines, line) {
+        while line < src.count() {
+            match fold_end_in(&src, line) {
                 Some(end) => {
                     list.push(line);
                     line = end + 1;
@@ -190,7 +273,7 @@ impl Memo {
                 None => line += 1,
             }
         }
-        drop(lines);
+        drop(src);
         for l in list {
             self.fold(l);
         }
@@ -204,19 +287,19 @@ impl Memo {
     /// de dentro deles...) e desdobra o resto. As regions contam como nível 1.
     pub fn fold_level(&mut self, level: usize) {
         self.unfold_all();
-        let lines = self.lines();
+        let src = MemoLines::new(self);
         let mut open: Vec<usize> = Vec::new();
         let mut list = Vec::new();
-        for line in 0..lines.len() {
+        for line in 0..src.count() {
             open.retain(|&end| end >= line);
-            if let Some(end) = fold_end(&lines, line) {
+            if let Some(end) = fold_end_in(&src, line) {
                 if open.len() + 1 == level.max(1) {
                     list.push(line);
                 }
                 open.push(end);
             }
         }
-        drop(lines);
+        drop(src);
         for l in list {
             self.fold(l);
         }
@@ -229,10 +312,10 @@ impl Memo {
             return;
         }
         self.sync_folds();
-        let lines = self.lines();
+        let src = MemoLines::new(self);
         let line = self.line_of(index);
-        let hiding: Vec<usize> = self.folds.borrow().iter().filter(|(l, _)| fold_end(&lines, *l).is_some_and(|e| line > *l && line <= e)).map(|(l, _)| *l).collect();
-        drop(lines);
+        let hiding: Vec<usize> = self.folds.borrow().iter().filter(|(l, _)| fold_end_in(&src, *l).is_some_and(|e| line > *l && line <= e)).map(|(l, _)| *l).collect();
+        drop(src);
         if !hiding.is_empty() {
             self.folds.borrow_mut().retain(|(l, _)| !hiding.contains(l));
         }
@@ -366,17 +449,18 @@ impl Memo {
 
     /// Um cursor a mais na linha de cima ou de baixo, na mesma coluna (Ctrl+Alt+↑/↓).
     pub fn add_cursor_vertical(&mut self, down: bool) -> bool {
-        let lines = self.lines();
         // Parte do cursor mais acima (subindo) ou mais abaixo (descendo).
         let pick = self.cursors().into_iter().map(|(_, c)| c).fold(None, |best: Option<usize>, c| match best {
             Some(b) if (down && b >= c) || (!down && b <= c) => Some(b),
             _ => Some(c),
         });
         let Some(from) = pick else { return false };
-        let line = self.text.chars().take(from).filter(|ch| *ch == '\n').count();
-        let col = from - lines.iter().take(line).map(|l| l.chars().count() + 1).sum::<usize>();
+        // Pela tabela das linhas (contar o texto até o cursor pesava num fonte enorme).
+        let line = self.line_of(from);
+        let col = from - self.line_index(line);
+        let src = MemoLines::new(self);
         // A próxima linha à vista (as de dentro de um bloco dobrado são puladas).
-        let hidden = self.hidden_lines(&lines);
+        let hidden = self.hidden_lines(&src);
         let mut target = line;
         loop {
             target = if down { target + 1 } else { target.wrapping_sub(1) };
@@ -384,9 +468,9 @@ impl Memo {
                 break;
             }
         }
-        let Some(text) = lines.get(target) else { return false };
-        let index = lines.iter().take(target).map(|l| l.chars().count() + 1).sum::<usize>() + col.min(text.chars().count());
-        drop(lines);
+        let Some(text) = src.line(target).map(|t| t.chars().count()) else { return false };
+        drop(src);
+        let index = self.line_index(target) + col.min(text);
         self.add_cursor(index, index);
         true
     }
@@ -447,7 +531,7 @@ impl Memo {
             .filter(|(a, c)| a != c)
             .map(|&(a, c)| {
                 let (a, b) = (a.min(c), a.max(c));
-                self.text[self.byte_at(a)..self.byte_at(b)].to_string()
+                self.text.slice(self.byte_at(a), self.byte_at(b)).into_owned()
             })
             .collect::<Vec<_>>()
             .join("\n")
@@ -602,10 +686,10 @@ impl Memo {
         // Pela tabela das linhas: não percorre o texto (num fonte enorme, a cada seta).
         let table = self.lines_of(self.text_key());
         let line = self.line_of(self.caret);
-        let col = self.caret - table[line].0;
+        let col = self.caret - table.at(line).0;
         let target = (line as isize + lines).clamp(0, table.len() as isize - 1) as usize;
-        let length = table.get(target + 1).map_or_else(|| self.len(), |next| next.0 - 1) - table[target].0;
-        let index = table[target].0 + col.min(length);
+        let length = table.get(target + 1).map_or_else(|| self.len(), |next| next.0 - 1) - table.at(target).0;
+        let index = table.at(target).0 + col.min(length);
         self.move_to(index, extend);
     }
 
@@ -620,8 +704,8 @@ impl Memo {
         canvas: &mut dyn Canvas,
         ctx: &PaintCtx<'_>,
         area: RectF,
-        rows: &[Row],
-        spans: Option<&[Vec<super::Span>]>,
+        rows: &super::Rows,
+        spans: Option<&super::SpanLines>,
         lh: f32,
         scroll_y: f32,
         view_h: f32,
@@ -683,7 +767,7 @@ impl Memo {
     }
 
     /// Os traços do minimapa (relativos ao canto da faixa) e as cores.
-    fn minimap_strokes_of(&self, ctx: &PaintCtx<'_>, area: RectF, rows: &[Row], spans: Option<&[Vec<super::Span>]>, scale: f32, text: aylis_core::Color) -> Vec<(RectF, aylis_core::Color)> {
+    fn minimap_strokes_of(&self, ctx: &PaintCtx<'_>, area: RectF, rows: &super::Rows, spans: Option<&super::SpanLines>, scale: f32, text: aylis_core::Color) -> Vec<(RectF, aylis_core::Color)> {
         let dark = ctx.theme.dark;
         let mut out = Vec::new();
         let cw = 1.0f32;
@@ -697,7 +781,7 @@ impl Memo {
             }
             // Só a linha (pela tabela das linhas) e só o que cabe na faixa: copiar o texto
             // inteiro a cada vez pesava num fonte enorme.
-            let line: Vec<char> = self.text[self.byte_at(row.start)..self.byte_at(row.end)].chars().take(max_cols + 1).collect();
+            let line: Vec<char> = self.text.chars_from(self.byte_at(row.start)).take((row.end - row.start).min(max_cols + 1)).collect();
             let line = &line[..];
             let h = scale.max(1.0) * 0.8;
             let mut paint_run = |a: usize, b: usize, color: aylis_core::Color| {
@@ -757,6 +841,29 @@ impl Memo {
 #[cfg(test)]
 mod region_tests {
     use super::*;
+
+    /// As dobras pela tabela das linhas (o texto em pedaços, depois de editar) dão o mesmo que
+    /// pela lista das linhas.
+    #[test]
+    fn folds_read_the_lines_from_the_table() {
+        let mut m = Memo::default();
+        m.text = "fn a() {\n    if x {\n        y();\n    }\n}\nfn b() {\n    z();\n}".into();
+        m.folding = true;
+        m.select(9, 9);
+        m.splice(9, 9, "    w();\n");
+        m.splice(0, 0, "// topo\n");
+        assert!(m.text.piece_count() > 1, "o texto em pedaços");
+        let whole = m.text.to_string();
+        let lines: Vec<&str> = whole.split('\n').collect();
+        for i in 0..lines.len() {
+            assert_eq!(fold_end_in(&MemoLines::new(&m), i), fold_end(&lines, i), "linha {i}");
+            assert_eq!(m.can_fold(i), fold_end(&lines, i).is_some());
+        }
+        assert!(m.fold(1));
+        assert_eq!(m.folded_lines(), vec![1]);
+        let rows = m.rows(0.0, &mut |_| 0.0);
+        assert!(rows.len() < lines.len(), "as linhas do bloco dobrado não aparecem");
+    }
 
     #[test]
     fn region_marks_follow_each_language() {

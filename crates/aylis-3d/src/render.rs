@@ -1523,6 +1523,7 @@ impl Engine {
             self.queue.submit([encoder.finish()]);
             t.release_wait = release;
             return Some(Output::Surface(GpuSurface::D3D12 {
+                color: aylis_core::SurfaceColor::Srgb,
                 id: shared.id,
                 texture: shared.handle,
                 width: w,

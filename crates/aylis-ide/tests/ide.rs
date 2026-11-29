@@ -1254,7 +1254,7 @@ fn forms_and_code_share_one_tab_strip() {
     // Alterado, a aba mostra o ponto; o Salvar da IDE grava o código.
     let memo = ide.ui.focused(ide.form).expect("foco no código");
     if let Some(m) = ide.ui.get_mut::<aylis_controls::Memo>(memo) {
-        m.text.insert_str(0, "// novo\n");
+        m.text.replace(0, 0, "// novo\n");
     }
     ide.ui.fire(memo, "on_change", &aylis_core::EventArgs::None);
     app::refresh(&mut ide.ui, &state, &ide.ids);

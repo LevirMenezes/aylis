@@ -1,0 +1,296 @@
+{
+  "antes": [
+    {
+      "grade": true,
+      "nos": 16,
+      "operacoes": 2328,
+      "primeiro_quadro_ms": 15.06,
+      "quadro_ms": 8.01,
+      "renderizador": "skia",
+      "tamanho": "1280x800",
+      "zoom": 0.918367326259613
+    },
+    {
+      "grade": true,
+      "nos": 16,
+      "quadro_ms": 4.0,
+      "renderizador": "d2d",
+      "tamanho": "1280x800",
+      "zoom": 0.918367326259613
+    },
+    {
+      "grade": false,
+      "nos": 16,
+      "operacoes": 240,
+      "primeiro_quadro_ms": 5.82,
+      "quadro_ms": 4.51,
+      "renderizador": "skia",
+      "tamanho": "1280x800",
+      "zoom": 0.918367326259613
+    },
+    {
+      "grade": false,
+      "nos": 16,
+      "quadro_ms": 1.16,
+      "renderizador": "d2d",
+      "tamanho": "1280x800",
+      "zoom": 0.918367326259613
+    },
+    {
+      "grade": true,
+      "nos": 16,
+      "operacoes": 6446,
+      "primeiro_quadro_ms": 25.47,
+      "quadro_ms": 15.6,
+      "renderizador": "skia",
+      "tamanho": "2560x1400",
+      "zoom": 1.0
+    },
+    {
+      "grade": true,
+      "nos": 16,
+      "quadro_ms": 12.72,
+      "renderizador": "d2d",
+      "tamanho": "2560x1400",
+      "zoom": 1.0
+    },
+    {
+      "grade": false,
+      "nos": 16,
+      "operacoes": 240,
+      "primeiro_quadro_ms": 12.55,
+      "quadro_ms": 11.64,
+      "renderizador": "skia",
+      "tamanho": "2560x1400",
+      "zoom": 1.0
+    },
+    {
+      "grade": false,
+      "nos": 16,
+      "quadro_ms": 2.67,
+      "renderizador": "d2d",
+      "tamanho": "2560x1400",
+      "zoom": 1.0
+    },
+    {
+      "grade": true,
+      "nos": 60,
+      "operacoes": 17656,
+      "primeiro_quadro_ms": 53.63,
+      "quadro_ms": 49.04,
+      "renderizador": "skia",
+      "tamanho": "2560x1400",
+      "zoom": 0.6078431606292725
+    },
+    {
+      "grade": true,
+      "nos": 60,
+      "quadro_ms": 41.17,
+      "renderizador": "d2d",
+      "tamanho": "2560x1400",
+      "zoom": 0.6078431606292725
+    },
+    {
+      "grade": false,
+      "nos": 60,
+      "operacoes": 856,
+      "primeiro_quadro_ms": 10.28,
+      "quadro_ms": 8.73,
+      "renderizador": "skia",
+      "tamanho": "2560x1400",
+      "zoom": 0.6078431606292725
+    },
+    {
+      "grade": false,
+      "nos": 60,
+      "quadro_ms": 2.78,
+      "renderizador": "d2d",
+      "tamanho": "2560x1400",
+      "zoom": 0.6078431606292725
+    },
+    {
+      "grade": true,
+      "nos": 100,
+      "operacoes": 51246,
+      "primeiro_quadro_ms": 63.32,
+      "quadro_ms": 59.56,
+      "renderizador": "skia",
+      "tamanho": "2560x1400",
+      "zoom": 0.3532763421535492
+    },
+    {
+      "grade": true,
+      "nos": 100,
+      "quadro_ms": 51.68,
+      "renderizador": "d2d",
+      "tamanho": "2560x1400",
+      "zoom": 0.3532763421535492
+    },
+    {
+      "grade": false,
+      "nos": 100,
+      "operacoes": 1416,
+      "primeiro_quadro_ms": 12.01,
+      "quadro_ms": 9.58,
+      "renderizador": "skia",
+      "tamanho": "2560x1400",
+      "zoom": 0.3532763421535492
+    },
+    {
+      "grade": false,
+      "nos": 100,
+      "quadro_ms": 4.21,
+      "renderizador": "d2d",
+      "tamanho": "2560x1400",
+      "zoom": 0.3532763421535492
+    }
+  ],
+  "depois": [
+    {
+      "grade": true,
+      "nos": 16,
+      "operacoes": 2423,
+      "primeiro_quadro_ms": 9.22,
+      "quadro_ms": 5.67,
+      "renderizador": "skia",
+      "tamanho": "1280x800",
+      "zoom": 0.918367326259613
+    },
+    {
+      "grade": true,
+      "nos": 16,
+      "quadro_ms": 3.71,
+      "renderizador": "d2d",
+      "tamanho": "1280x800",
+      "zoom": 0.918367326259613
+    },
+    {
+      "grade": false,
+      "nos": 16,
+      "operacoes": 240,
+      "primeiro_quadro_ms": 5.23,
+      "quadro_ms": 2.96,
+      "renderizador": "skia",
+      "tamanho": "1280x800",
+      "zoom": 0.918367326259613
+    },
+    {
+      "grade": false,
+      "nos": 16,
+      "quadro_ms": 0.84,
+      "renderizador": "d2d",
+      "tamanho": "1280x800",
+      "zoom": 0.918367326259613
+    },
+    {
+      "grade": true,
+      "nos": 16,
+      "operacoes": 6553,
+      "primeiro_quadro_ms": 13.96,
+      "quadro_ms": 11.93,
+      "renderizador": "skia",
+      "tamanho": "2560x1400",
+      "zoom": 1.0
+    },
+    {
+      "grade": true,
+      "nos": 16,
+      "quadro_ms": 7.32,
+      "renderizador": "d2d",
+      "tamanho": "2560x1400",
+      "zoom": 1.0
+    },
+    {
+      "grade": false,
+      "nos": 16,
+      "operacoes": 240,
+      "primeiro_quadro_ms": 6.3,
+      "quadro_ms": 4.57,
+      "renderizador": "skia",
+      "tamanho": "2560x1400",
+      "zoom": 1.0
+    },
+    {
+      "grade": false,
+      "nos": 16,
+      "quadro_ms": 1.15,
+      "renderizador": "d2d",
+      "tamanho": "2560x1400",
+      "zoom": 1.0
+    },
+    {
+      "grade": true,
+      "nos": 60,
+      "operacoes": 5168,
+      "primeiro_quadro_ms": 16.55,
+      "quadro_ms": 12.98,
+      "renderizador": "skia",
+      "tamanho": "2560x1400",
+      "zoom": 0.6078431606292725
+    },
+    {
+      "grade": true,
+      "nos": 60,
+      "quadro_ms": 7.04,
+      "renderizador": "d2d",
+      "tamanho": "2560x1400",
+      "zoom": 0.6078431606292725
+    },
+    {
+      "grade": false,
+      "nos": 60,
+      "operacoes": 856,
+      "primeiro_quadro_ms": 10.21,
+      "quadro_ms": 7.81,
+      "renderizador": "skia",
+      "tamanho": "2560x1400",
+      "zoom": 0.6078431606292725
+    },
+    {
+      "grade": false,
+      "nos": 60,
+      "quadro_ms": 2.89,
+      "renderizador": "d2d",
+      "tamanho": "2560x1400",
+      "zoom": 0.6078431606292725
+    },
+    {
+      "grade": true,
+      "nos": 100,
+      "operacoes": 14032,
+      "primeiro_quadro_ms": 24.73,
+      "quadro_ms": 21.37,
+      "renderizador": "skia",
+      "tamanho": "2560x1400",
+      "zoom": 0.3532763421535492
+    },
+    {
+      "grade": true,
+      "nos": 100,
+      "quadro_ms": 15.69,
+      "renderizador": "d2d",
+      "tamanho": "2560x1400",
+      "zoom": 0.3532763421535492
+    },
+    {
+      "grade": false,
+      "nos": 100,
+      "operacoes": 1416,
+      "primeiro_quadro_ms": 10.96,
+      "quadro_ms": 9.11,
+      "renderizador": "skia",
+      "tamanho": "2560x1400",
+      "zoom": 0.3532763421535492
+    },
+    {
+      "grade": false,
+      "nos": 100,
+      "quadro_ms": 3.94,
+      "renderizador": "d2d",
+      "tamanho": "2560x1400",
+      "zoom": 0.3532763421535492
+    }
+  ],
+  "descricao": "A grade de pontos do NodeGraph (29/11): o controle com N nós em colunas e fit(), sem janela, em release, na máquina do autor. Skia na CPU: 'quadro_ms' é a mediana de 9 quadros depois do primeiro. Direct2D na placa: 'quadro_ms' é o custo de uma pintura a mais no mesmo desenho (pintar 11 vezes menos 1 vez, dividido por 10; mediana de 5), sem a leitura dos pixels de volta e com as camadas guardadas valendo, como na janela;'operacoes', o que o controle manda ao Canvas. crates/aylis-controls-charts/tests/node_graph_grid.rs.",
+  "camada_na_placa": "Na janela (Direct2D com swap chain, Skia GL, navegador: gpu_device() devolve Some) os pontos vão numa camada guardada que não depende do pan. Medido forçando a camada no Direct2D (29/11, mesma máquina): o quadro a mais com e sem grade ficou igual (2560x1400: 16 nós 2,63 x 2,73 ms; 60 nós 7,69 x 7,94; 100 nós 12,33 x 11,63), ou seja, a grade custa ~0 com a camada valendo. Na CPU (Skia raster, Direct2D no WIC, as medições acima) compor a camada inteira custava ~9 ms a 2560x1400, mais que os pontos, e eles vão direto."
+}

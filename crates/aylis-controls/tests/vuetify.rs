@@ -244,6 +244,12 @@ fn pagination_stepper_and_snackbar() {
     ui.run_timers();
     assert!(!ui.get::<Snackbar>(bar).unwrap().active);
     assert_eq!(closed.borrow().len(), 1);
+    // Inativo, o clique passa para o que está embaixo; ativo, é dele (relatado em 29/11).
+    ui.layout();
+    assert_ne!(ui.hit_test(f, PointF::new(150.0, 120.0)), Some(bar));
+    let _ = ui.set_prop(bar, "active", true);
+    assert_eq!(ui.hit_test(f, PointF::new(150.0, 120.0)), Some(bar));
+    let _ = ui.set_prop(bar, "active", false);
     // A função cria um no form e ele sai ao fechar.
     let before = ui.children(f).len();
     let id = snackbar(&mut ui, "Salvo", "Desfazer", |_| {}).unwrap();

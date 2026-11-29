@@ -12,7 +12,7 @@ fn item(ui: &Ui, form: ComponentId, text: &str) -> ComponentId {
 }
 
 fn text(ui: &Ui, memo: ComponentId) -> String {
-    ui.get::<Memo>(memo).unwrap().text.clone()
+    ui.get::<Memo>(memo).unwrap().text.to_string()
 }
 
 fn file(name: &str, content: &str) -> std::path::PathBuf {

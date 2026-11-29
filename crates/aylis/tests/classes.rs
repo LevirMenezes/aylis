@@ -219,6 +219,7 @@ fn each_class_function_registers_its_class() {
         ("SymphoniaTagsProvider", aylis::classes::SymphoniaTagsProvider),
         ("Playlist", aylis::classes::Playlist),
         ("AudioSpectrum", aylis::classes::AudioSpectrum),
+        ("VideoScope", aylis::classes::VideoScope),
         ("MediaSession", aylis::classes::MediaSession),
         ("LoftyTagsProvider", aylis::classes::LoftyTagsProvider),
         ("DocViewer", aylis::classes::DocViewer),

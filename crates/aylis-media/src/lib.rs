@@ -71,6 +71,7 @@ pub mod avf;
 mod components;
 mod info;
 mod playlist;
+mod scope;
 mod spectrum;
 mod session;
 #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
@@ -81,13 +82,18 @@ pub mod gst;
 pub mod mediacodec;
 #[cfg(windows)]
 pub mod mf;
+#[cfg(windows)]
+mod mf_grade;
 mod video;
+pub mod grade;
 #[cfg(target_arch = "wasm32")]
 mod web;
 
 pub use audio::{AudioOpener, AudioPlayer, AudioSource, SymphoniaSource, open_audio_location};
 pub use components::{MediaPlayer, PlaybackQuality, VideoPlayer};
+pub use grade::{ColorGrade, HdrTransfer, Lut3d, hdr_to_sdr};
 pub use playlist::{Playlist, RepeatMode};
+pub use scope::{ScopeKind, VideoScope};
 pub use session::MediaSession;
 pub use spectrum::{AudioSpectrum, SpectrumStyle, bands_of};
 pub use info::{MEDIA_TAGS_RECORD, MediaInfo, MediaTagsInfo, SymphoniaTagsProvider, read_tags};
@@ -113,6 +119,7 @@ pub fn register(ui: &mut Ui) {
     ui.register_class::<SymphoniaTagsProvider>("Media");
     ui.register_class::<Playlist>("Media");
     ui.register_class::<AudioSpectrum>("Media");
+    ui.register_class::<VideoScope>("Media");
     ui.register_class::<MediaSession>("Media");
 }
 

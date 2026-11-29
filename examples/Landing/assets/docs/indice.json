@@ -1024,6 +1024,10 @@
           "arquivo": "componentes/VideoPlayer.md"
         },
         {
+          "titulo": "VideoScope",
+          "arquivo": "componentes/VideoScope.md"
+        },
+        {
           "titulo": "Waveform",
           "arquivo": "componentes/Waveform.md"
         }

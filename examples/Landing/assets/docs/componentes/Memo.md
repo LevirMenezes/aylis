@@ -45,7 +45,7 @@ Campo de texto de várias linhas: observações, descrições, código. Rola, qu
 
 | Propriedade | No Object Inspector | Tipo | O que faz |
 |---|---|---|---|
-| `text` | Texto | texto | O texto todo, com as linhas separadas por quebra de linha. |
+| `text` | Texto | texto | O texto todo, com as linhas separadas por quebra de linha. Digitar custa o mesmo num texto de 1 KB ou de 2 GB (em Rust, o campo é um `TextBuffer`). |
 
 ### Teclado
 

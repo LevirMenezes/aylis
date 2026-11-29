@@ -233,6 +233,46 @@ impl crate::PropEnum for FormBlendCompositor {
     }
 }
 
+/// A profundidade da saída da janela (a propriedade `color_output` do form): o desenho é o
+/// mesmo; muda quantos tons de cada cor chegam ao monitor.
+///
+/// - `standard`: 8 bits por cor, como sempre;
+/// - `deep`: 10 bits por cor, para os monitores de diagnóstico e de edição de imagem (1024
+///   tons de cinza em vez de 256: o degradê sem degraus). No Windows com o Direct2D (a swap
+///   chain de 10 bits) e no macOS; nos outros, e no navegador, sai em 8 bits, sem erro;
+/// - `hdr`: a janela em ponto flutuante (scRGB no Windows): os controles no branco do SDR do
+///   sistema (iguais aos dos outros programas) e o que vem em HDR (o vídeo PQ ou HLG) acima
+///   dele, até o brilho do monitor. Com o HDR desligado no Windows, sai como o `deep`; nas
+///   plataformas sem HDR, como o `standard`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ColorOutput {
+    #[default]
+    Standard,
+    Deep,
+    Hdr,
+}
+
+impl ColorOutput {
+    /// Quantos bits por cor a saída pede.
+    pub fn bits(self) -> u32 {
+        match self {
+            Self::Standard => 8,
+            Self::Deep => 10,
+            Self::Hdr => 16,
+        }
+    }
+}
+
+impl crate::PropEnum for ColorOutput {
+    const NAMES: &'static [&'static str] = &["standard", "deep", "hdr"];
+    fn from_index(index: usize) -> Option<Self> {
+        [Self::Standard, Self::Deep, Self::Hdr].get(index).copied()
+    }
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
 static CHOICE: Mutex<GpuChoice> = Mutex::new(GpuChoice::Auto);
 
 /// Grava a escolha (a plataforma faz isso ao abrir, com a do projeto).

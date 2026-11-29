@@ -37,6 +37,7 @@ pub fn rgba(image: &Image) -> Option<(u32, u32, Cow<'_, [u8]>)> {
             out.chunks_exact_mut(4).for_each(|px| px.swap(0, 2));
             Some((*width, *height, Cow::Owned(out)))
         }
+        ImageSource::Rgba16 { width, height, pixels } => Some((*width, *height, Cow::Owned(crate::image::rgba16_to_rgba8(pixels)))),
         ImageSource::Encoded(_) => None,
     }
 }

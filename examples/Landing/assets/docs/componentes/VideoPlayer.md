@@ -30,6 +30,26 @@ Mostra vídeo: **ele mesmo desenha cada quadro**, então dá para ter cantos arr
 | `frames_ahead` | Quadros à frente | inteiro | Quantos quadros o decodificador prepara à frente do relógio (0: o padrão, 6; W13). |
 | `decoder` | Decodificador | um de: `auto`, `gpu`, `cpu` | Onde decodificar: `auto` (o padrão) na CPU até 480p e na placa os maiores, `gpu` ou `cpu`. Cada vídeo na placa é uma sessão do decodificador, que pesa (~16 MB no Windows): numa parede de câmeras pequenas, a CPU sai mais leve. Só o Windows escolhe; nas outras plataformas o sistema decide. Vale ao abrir o arquivo (o próximo `file`). |
 
+### Color
+
+| Propriedade | No Object Inspector | Tipo | O que faz |
+|---|---|---|---|
+| `color_lut` | LUT de cor (.cube) | texto | A correção de cor, uma etapa fixa do player (na placa no Windows; na CPU nas outras plataformas, com a mesma conta): o LUT 3D, um arquivo `.cube` do app (do Resolve, do Premiere); vazio, nenhum. |
+| `color_lut_amount` | Intensidade do LUT | número | Quanto do LUT entra, de 0 (nada) a 1 (todo). |
+| `color_lift` | Lift (sombras) | número | Clareia os escuros sem mexer no branco (0: nada; de -1 a 1). |
+| `color_gamma` | Gamma (meios-tons) | número | Curva os meios-tons (1: nada; acima de 1 clareia, abaixo escurece). |
+| `color_gain` | Ganho (luzes) | número | Escala o brilho todo (1: nada). |
+| `color_saturation` | Saturação | número | A saturação (1: nada; 0: preto e branco; 2: o dobro). |
+| `color_lift_red` | Lift (vermelho) | número | A roda de cor: o lift do vermelho, que soma ao `color_lift` só nesse canal (0: nada). |
+| `color_lift_green` | Lift (verde) | número | A roda de cor: o lift do verde, que soma ao `color_lift` só nesse canal (0: nada). |
+| `color_lift_blue` | Lift (azul) | número | A roda de cor: o lift do azul, que soma ao `color_lift` só nesse canal (0: nada). |
+| `color_gamma_red` | Gamma (vermelho) | número | A roda de cor: o gamma do vermelho, que multiplica o `color_gamma` só nesse canal (1: nada). |
+| `color_gamma_green` | Gamma (verde) | número | A roda de cor: o gamma do verde, que multiplica o `color_gamma` só nesse canal (1: nada). |
+| `color_gamma_blue` | Gamma (azul) | número | A roda de cor: o gamma do azul, que multiplica o `color_gamma` só nesse canal (1: nada). |
+| `color_gain_red` | Ganho (vermelho) | número | A roda de cor: o gain do vermelho, que multiplica o `color_gain` só nesse canal (1: nada). |
+| `color_gain_green` | Ganho (verde) | número | A roda de cor: o gain do verde, que multiplica o `color_gain` só nesse canal (1: nada). |
+| `color_gain_blue` | Ganho (azul) | número | A roda de cor: o gain do azul, que multiplica o `color_gain` só nesse canal (1: nada). |
+
 ## Eventos
 
 | Evento | Quando | No Object Inspector | Pergunta |

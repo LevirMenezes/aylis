@@ -11,7 +11,7 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use aylis_core::{Canvas, GpuDevice, GpuSurface, Image, Poster, RectF, SizeF};
 
@@ -244,6 +244,20 @@ pub trait VideoDecoder {
     fn set_gpu_device(&mut self, device: Option<GpuDevice>) {
         let _ = device;
     }
+    /// A correção de cor do player ([`crate::ColorGrade`]; `None`: nenhuma). O decodificador que
+    /// corrige as texturas na placa (o do Windows) aplica nelas e devolve `true`; o que não
+    /// corrige devolve `false`, e o player passa a receber os pixels e corrige na CPU (a mesma
+    /// conta). Padrão: `false`.
+    fn set_grade(&mut self, grade: Option<std::sync::Arc<crate::ColorGrade>>) -> bool {
+        let _ = grade;
+        false
+    }
+    /// A janela que mostra o vídeo está em HDR (`color_output = hdr`, com o HDR ligado no
+    /// sistema): o decodificador pode entregar o vídeo HDR (PQ, HLG) acima do branco
+    /// ([`aylis_core::SurfaceColor::LinearScrgb`]). Padrão: nada (o vídeo sai em SDR).
+    fn set_hdr(&mut self, hdr: bool) {
+        let _ = hdr;
+    }
     /// Onde decodificar ([`VideoDecode`], a propriedade `decoder` do player): chega antes de
     /// o arquivo abrir (antes do [`info`](Self::info)). Padrão: nada (o decodificador escolhe).
     fn set_decode(&mut self, decode: VideoDecode) {
@@ -378,6 +392,26 @@ pub fn open_video(source: &MediaSource) -> Result<Box<dyn VideoDecoder>, String>
 // ---------------------------------------------------------------------------
 // Quadros compartilhados entre a thread de decodificação (ou quem empurra) e a tela
 
+/// O que identifica um quadro (a imagem, ou a textura e o número do quadro na placa): o
+/// escopo e o player sabem se ele mudou, mesmo com o mesmo tempo (a correção refeita pausada).
+pub(crate) fn frame_key(frame: &Frame) -> (u64, u64) {
+    let gpu = frame.gpu.as_ref().map_or(0, |g| match g.surface {
+        GpuSurface::D3D12 { id, ready_value, .. } => id.wrapping_mul(1_000_003) ^ ready_value,
+        GpuSurface::GlTexture { id, .. } => id,
+        GpuSurface::WebCanvas { element, .. } => element as u64,
+    });
+    (frame.image.id(), gpu)
+}
+
+/// A mesma correção (o mesmo `Arc`, sem comparar o LUT inteiro).
+pub(crate) fn same_grade(a: &Option<std::sync::Arc<crate::ColorGrade>>, b: &Option<std::sync::Arc<crate::ColorGrade>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Frames {
     pub(crate) queue: VecDeque<Frame>,
@@ -398,6 +432,10 @@ pub(crate) struct Frames {
     /// A placa do canvas que mostra o vídeo (a pintura atualiza): o decodificador entrega
     /// texturas para ela (W15).
     pub(crate) gpu: Option<GpuDevice>,
+    /// A janela que mostra o vídeo está em HDR (a pintura atualiza: `hdr_headroom` acima de 1).
+    pub(crate) hdr: bool,
+    /// A correção de cor (as propriedades `color_*` do player; `None`: nenhuma).
+    pub(crate) grade: Option<std::sync::Arc<crate::ColorGrade>>,
     /// O app pediu os pixels ([`VideoPlayer::current_frame`](crate::VideoPlayer::current_frame))
     /// ou o canvas recusou a textura: quadros na CPU daqui em diante.
     pub(crate) cpu_only: bool,
@@ -494,8 +532,16 @@ impl DecodeThread {
                 let mut last = f64::NEG_INFINITY;
                 // O tamanho já pedido ao decodificador.
                 let mut applied = (0u32, 0u32);
-                // A placa já avisada ao decodificador (W15).
+                // A placa já avisada ao decodificador (W15), e o HDR.
                 let mut applied_gpu: Option<GpuDevice> = None;
+                let mut applied_hdr = false;
+                // A correção de cor já avisada, e se o decodificador corrige na placa.
+                let mut applied_grade: Option<std::sync::Arc<crate::ColorGrade>> = None;
+                let mut grades_on_gpu = false;
+                // A correção mudou com quadros já prontos (na fila, ou o da tela com o vídeo
+                // pausado): quando ela para de mudar (100 ms, o fim de um arraste), o vídeo volta
+                // ao ponto da tela e decodifica de novo com a nova.
+                let mut regrade_at: Option<Instant> = None;
                 loop {
                     let (quit, seek) = match thread_control.lock() {
                         Ok(mut c) => (c.quit, c.seek.take()),
@@ -537,12 +583,40 @@ impl DecodeThread {
                         decoder.set_output_size(want.0, want.1);
                         applied = want;
                     }
+                    // A correção de cor mudou: o decodificador diz se corrige na placa; se não, os
+                    // quadros vêm em pixels e são corrigidos aqui.
+                    let grade = frames.lock().ok().and_then(|f| f.grade.clone());
+                    if !same_grade(&grade, &applied_grade) {
+                        grades_on_gpu = decoder.set_grade(grade.clone());
+                        applied_grade = grade;
+                        if last.is_finite() {
+                            regrade_at = Some(Instant::now() + Duration::from_millis(100));
+                        }
+                    }
+                    if regrade_at.is_some_and(|at| Instant::now() >= at) {
+                        regrade_at = None;
+                        if let Ok(mut f) = frames.lock() {
+                            if !f.live {
+                                let t = f.target;
+                                decoder.seek(t);
+                                last = t;
+                                f.queue.clear();
+                                f.eof = false;
+                            }
+                        }
+                    }
                     // A placa do canvas mudou (ou o app quer os pixels): o decodificador troca
-                    // entre texturas e pixels.
-                    let gpu = frames.lock().ok().and_then(|f| f.gpu.filter(|_| !f.cpu_only));
+                    // entre texturas e pixels. Com uma correção que a placa não faz, pixels.
+                    let cpu_grade = applied_grade.is_some() && !grades_on_gpu;
+                    let gpu = frames.lock().ok().and_then(|f| f.gpu.filter(|_| !f.cpu_only && !cpu_grade));
                     if gpu != applied_gpu {
                         decoder.set_gpu_device(gpu);
                         applied_gpu = gpu;
+                    }
+                    let hdr = frames.lock().is_ok_and(|f| f.hdr);
+                    if hdr != applied_hdr {
+                        decoder.set_hdr(hdr);
+                        applied_hdr = hdr;
                     }
                     let limit = decoder.max_queued().unwrap_or(usize::MAX).max(1);
                     let (full, eof) = frames.lock().map_or((true, true), |f| (f.queue.len() >= ahead_of(&f).min(limit), f.eof));
@@ -552,7 +626,13 @@ impl DecodeThread {
                         std::thread::sleep(Duration::from_millis(if eof { 50 } else { 12 }));
                         continue;
                     }
-                    let frame = decoder.next_frame();
+                    let mut frame = decoder.next_frame();
+                    // A correção na CPU (a reserva): nos pixels, fora da trava da fila.
+                    if let (Some(g), Some(fr)) = (&applied_grade, frame.as_mut()) {
+                        if fr.gpu.is_none() {
+                            fr.image = g.apply_image(&fr.image);
+                        }
+                    }
                     let first = if let Ok(mut f) = frames.lock() {
                         let first = f.queue.is_empty();
                         // O decodificador abre o arquivo aqui (na thread dele): as medidas chegam agora.

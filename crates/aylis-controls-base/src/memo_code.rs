@@ -247,7 +247,7 @@ impl Memo {
     /// Troca o texto todo por `text`, mudando só o trecho do meio que difere (o desfazer guarda
     /// só ele; o realce e a tabela das linhas são acertados dali em diante).
     pub(super) fn splice_whole(&mut self, text: &str) {
-        let (start, new_end) = changed_region(&self.text, text);
+        let (start, new_end) = changed_region(&self.text.contents(), text);
         let old_end = self.len() - (text.chars().count() - new_end);
         let middle: String = text.chars().skip(start).take(new_end - start).collect();
         self.splice(start, old_end.max(start), &middle);
@@ -261,23 +261,24 @@ impl Memo {
         // Pela tabela das linhas: só a linha é contada (o servidor de linguagem manda uma
         // posição por erro; andar o texto até cada uma pesava num fonte enorme).
         let table = self.lines_of(self.text_key());
-        let Some(&(index, byte)) = table.get(line) else { return self.len() };
+        let Some((index, byte)) = table.get(line) else { return self.len() };
         let end = table.get(line + 1).map_or(self.text.len(), |next| next.1 - 1);
         let mut units = 0;
-        for (n, c) in self.text[byte..end].chars().enumerate() {
+        let line = self.text.slice(byte, end);
+        for (n, c) in line.chars().enumerate() {
             if units >= column_utf16 {
                 return index + n;
             }
             units += c.len_utf16();
         }
-        index + self.text[byte..end].chars().count()
+        index + line.chars().count()
     }
 
     /// A linha (a partir de 0) e a coluna em UTF-16 de um índice (em caracteres).
     pub fn position_of_index(&self, index: usize) -> (usize, usize) {
         let index = index.min(self.len());
         let line = self.line_of(index);
-        let start = self.lines_of(self.text_key())[line].0;
+        let start = self.lines_of(self.text_key()).at(line).0;
         (line, self.slice(start, index).chars().map(char::len_utf16).sum())
     }
 
@@ -311,7 +312,7 @@ impl Memo {
 
     /// Troca o texto todo mantendo o cursor (o arquivo mudou fora), num passo do desfazer.
     pub fn replace_text(&mut self, text: &str, now: f64) {
-        if text == self.text {
+        if self.text == text {
             return;
         }
         self.begin_edit(EditKind::Other, now);
@@ -331,7 +332,7 @@ impl Memo {
         }
         let fold = |s: &str| if case { s.to_string() } else { s.to_lowercase() };
         let chars: Vec<char> = self.text.chars().collect();
-        let hay: Vec<char> = fold(&self.text).chars().collect();
+        let hay: Vec<char> = fold(&self.text.contents()).chars().collect();
         let needle: Vec<char> = fold(query).chars().collect();
         // Com o minúsculo mudando o tamanho (raro), cai no exato.
         let (hay, needle) = if hay.len() == chars.len() { (hay, needle) } else { (chars.clone(), query.chars().collect()) };
@@ -395,7 +396,7 @@ impl Memo {
     /// e o resto, veja [`SearchOptions`](crate::search::SearchOptions)); `within` limita a um
     /// trecho (o "Na seleção"). Erro: a expressão não é válida.
     pub fn find_with(&self, options: &crate::search::SearchOptions, within: Option<(usize, usize)>) -> Result<Vec<(usize, usize)>, String> {
-        let found = options.find_all(&self.text)?;
+        let found = options.find_all(&self.text.contents())?;
         Ok(found.into_iter().map(|f| (f.start, f.end)).filter(|&(a, b)| within.is_none_or(|(s, e)| a >= s && b <= e)).collect())
     }
 
@@ -418,10 +419,11 @@ impl Memo {
     /// caixa) e vai para a próxima.
     pub fn replace_with(&mut self, options: &crate::search::SearchOptions, within: Option<(usize, usize)>, template: &str, now: f64) -> bool {
         let sel = self.selection();
-        let found = options.find_all(&self.text).unwrap_or_default();
+        let text = self.text.contents().into_owned();
+        let found = options.find_all(&text).unwrap_or_default();
         let hit = found.iter().find(|f| (f.start, f.end) == sel && f.start != f.end).copied();
         if let Some(f) = hit {
-            let with = options.replacement(&self.text, &f, template);
+            let with = options.replacement(&text, &f, template);
             self.begin_edit(EditKind::Other, now);
             self.insert(&with);
             self.end_edit();
@@ -431,8 +433,9 @@ impl Memo {
 
     /// Substituir todos com as opções (um passo do desfazer). Devolve quantos.
     pub fn replace_all_with(&mut self, options: &crate::search::SearchOptions, within: Option<(usize, usize)>, template: &str, now: f64) -> usize {
-        let found: Vec<crate::search::Found> = options.find_all(&self.text).unwrap_or_default().into_iter().filter(|f| within.is_none_or(|(s, e)| f.start >= s && f.end <= e)).collect();
-        let edits = found.iter().map(|f| (f.start, f.end, options.replacement(&self.text, f, template))).collect::<Vec<_>>();
+        let text = self.text.contents().into_owned();
+        let found: Vec<crate::search::Found> = options.find_all(&text).unwrap_or_default().into_iter().filter(|f| within.is_none_or(|(s, e)| f.start >= s && f.end <= e)).collect();
+        let edits = found.iter().map(|f| (f.start, f.end, options.replacement(&text, f, template))).collect::<Vec<_>>();
         let n = edits.len();
         self.apply_edits(edits, now);
         n
@@ -541,11 +544,11 @@ impl Memo {
         let style = self.text_style.borrow().clone();
         let mut measure = |s: &str| ui.measure_text(s, &style).width;
         let rows = self.rows(self.text_width.get(), &mut measure);
-        let row = *rows.get(Self::row_of(&rows, index))?;
+        let row = rows.get(Self::row_of(&rows, index))?;
         let r = Self::row_of(&rows, index);
         let at = index.clamp(row.start, row.end);
-        let row_width = ui.measure_text(&expand_tabs(self.slice(row.start, row.end)), &style).width;
-        let x = ui.measure_text(&expand_tabs(self.slice(row.start, at)), &style).width + self.shift(row_width);
+        let row_width = ui.measure_text(&expand_tabs(&self.slice(row.start, row.end)), &style).width;
+        let x = ui.measure_text(&expand_tabs(&self.slice(row.start, at)), &style).width + self.shift(row_width);
         let (origin, scroll) = (self.origin.get(), self.scroll.get());
         Some(RectF::new(origin.x - scroll.x + x, origin.y + r as f32 * lh - scroll.y, 0.0, lh))
     }
@@ -588,12 +591,21 @@ impl Memo {
     }
 
     /// O começo da linha `line` (a partir de 0), em caracteres.
-    fn line_index(&self, line: usize) -> usize {
-        self.lines_of(self.text_key()).get(line).map_or(self.len(), |&(c, _)| c)
+    pub(super) fn line_index(&self, line: usize) -> usize {
+        self.lines_of(self.text_key()).get(line).map_or(self.len(), |(c, _)| c)
     }
 
-    fn line_count(&self) -> usize {
+    /// Quantas linhas o texto tem (pela tabela das linhas, sem ler o texto).
+    pub fn line_count(&self) -> usize {
         self.lines_of(self.text_key()).len()
+    }
+
+    /// O texto da linha `line` (a partir de 0), sem a quebra; vazio além do fim.
+    pub fn line_text(&self, line: usize) -> std::borrow::Cow<'_, str> {
+        let table = self.lines_of(self.text_key());
+        let Some((_, a)) = table.get(line) else { return std::borrow::Cow::Borrowed("") };
+        let b = table.get(line + 1).map_or(self.text.len(), |next| next.1 - 1);
+        self.text.slice(a, b)
     }
 
     /// O comentário de linha da linguagem (o do `language-configuration.json` registrado, se
@@ -618,8 +630,8 @@ impl Memo {
             return false;
         }
         let (first, last) = self.selected_lines();
-        let lines: Vec<String> = self.text.split('\n').map(str::to_string).collect();
-        let span = &lines[first..=last.min(lines.len() - 1)];
+        let lines: Vec<String> = (first..=last.min(self.line_count() - 1)).map(|l| self.line_text(l).into_owned()).collect();
+        let span = &lines[..];
         let filled: Vec<&String> = span.iter().filter(|l| !l.trim().is_empty()).collect();
         let all_commented = !filled.is_empty() && filled.iter().all(|l| l.trim_start().starts_with(prefix));
         let indent = filled.iter().map(|l| l.chars().take_while(|c| *c == ' ' || *c == '\t').count()).min().unwrap_or(0);
@@ -638,7 +650,7 @@ impl Memo {
         let (a, b) = (self.anchor, self.caret);
         let changed = self.apply_edits(edits, now);
         // A seleção continua nas mesmas linhas.
-        let (fa, lb) = (self.line_index(first), self.line_index(last) + self.text.split('\n').nth(last).map_or(0, |l| l.chars().count()));
+        let (fa, lb) = (self.line_index(first), self.line_index(last) + self.line_text(last).chars().count());
         if a != b {
             self.anchor = fa;
             self.caret = lb;
@@ -652,7 +664,7 @@ impl Memo {
         if (up && first == 0) || (!up && last + 1 >= self.line_count()) || self.read_only {
             return false;
         }
-        let mut lines: Vec<String> = self.text.split('\n').map(str::to_string).collect();
+        let mut lines: Vec<String> = self.text.contents().split('\n').map(str::to_string).collect();
         let (caret_pos, anchor_pos) = (self.position_of_index(self.caret), self.position_of_index(self.anchor));
         self.begin_edit(EditKind::Other, now);
         if up {
@@ -682,10 +694,10 @@ impl Memo {
             return false;
         }
         let (first, last) = self.selected_lines();
-        let lines: Vec<&str> = self.text.split('\n').collect();
-        let block = lines[first..=last].join("\n");
+        let lines: Vec<String> = (first..=last).map(|l| self.line_text(l).into_owned()).collect();
+        let block = lines.join("\n");
         let n = block.chars().count() + 1;
-        let end = self.line_index(last) + lines[last].chars().count();
+        let end = self.line_index(last) + lines[last - first].chars().count();
         let (caret, anchor) = (self.caret, self.anchor);
         self.apply_edits(vec![(end, end, format!("\n{block}"))], now);
         if down {
@@ -717,7 +729,7 @@ impl Memo {
     /// Ctrl+Enter (abaixo) e Ctrl+Shift+Enter (acima): uma linha nova com o mesmo recuo.
     pub fn insert_line(&mut self, below: bool, now: f64) -> bool {
         let line = self.position_of_index(self.caret).0;
-        let text = self.text.split('\n').nth(line).unwrap_or_default().to_string();
+        let text = self.line_text(line).into_owned();
         let indent: String = text.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
         let at = if below { self.line_index(line) + text.chars().count() } else { self.line_index(line) };
         let piece = if below { format!("\n{indent}") } else { format!("{indent}\n") };
@@ -731,17 +743,17 @@ impl Memo {
     /// Tab / Shift+Tab numa seleção de várias linhas, Ctrl+] e Ctrl+[: recua as linhas.
     pub fn indent_lines(&mut self, outdent: bool, now: f64) -> bool {
         let (first, last) = self.selected_lines();
-        let lines: Vec<String> = self.text.split('\n').map(str::to_string).collect();
         let mut edits = Vec::new();
         for line in first..=last {
             let start = self.line_index(line);
+            let text = self.line_text(line);
             if outdent {
-                let n = lines[line].chars().take(4).take_while(|c| *c == ' ').count();
-                let n = if n == 0 && lines[line].starts_with('\t') { 1 } else { n };
+                let n = text.chars().take(4).take_while(|c| *c == ' ').count();
+                let n = if n == 0 && text.starts_with('\t') { 1 } else { n };
                 if n > 0 {
                     edits.push((start, start + n, String::new()));
                 }
-            } else if !lines[line].is_empty() {
+            } else if !text.is_empty() {
                 edits.push((start, start, "    ".into()));
             }
         }
@@ -749,7 +761,7 @@ impl Memo {
         let changed = self.apply_edits(edits, now);
         if had_selection {
             self.anchor = self.line_index(first);
-            self.caret = self.line_index(last) + self.text.split('\n').nth(last).map_or(0, |l| l.chars().count());
+            self.caret = self.line_index(last) + self.line_text(last).chars().count();
         }
         changed
     }
@@ -783,7 +795,7 @@ impl Memo {
     /// Home esperto: o primeiro caractere da linha que não é espaço; de novo, a coluna 0.
     pub(super) fn smart_home(&mut self, extend: bool) {
         let start = self.line_start(self.caret);
-        let lead = self.text[self.byte_at(start)..].chars().take_while(|c| *c == ' ' || *c == '\t').count();
+        let lead = self.text.chars_from(self.byte_at(start)).take_while(|c| *c == ' ' || *c == '\t').count();
         let to = if self.caret == start + lead { start } else { start + lead };
         self.move_to(to, extend);
     }
@@ -794,7 +806,7 @@ impl Memo {
         // do colchete até o par.
         let check = |i: usize| -> Option<(usize, usize)> {
             let at = self.byte_at(i);
-            let c = self.text[at..].chars().next()?;
+            let c = self.text.chars_from(at).next()?;
             let (open, close, forward) = match c {
                 '(' => ('(', ')', true),
                 '[' => ('[', ']', true),
@@ -806,14 +818,14 @@ impl Memo {
             };
             let mut depth = 0i32;
             if forward {
-                for (k, d) in self.text[at..].chars().enumerate() {
+                for (k, d) in self.text.chars_from(at).enumerate() {
                     depth += i32::from(d == open) - i32::from(d == close);
                     if depth == 0 {
                         return Some((i, i + k));
                     }
                 }
             } else {
-                for (k, d) in self.text[..at + c.len_utf8()].chars().rev().enumerate() {
+                for (k, d) in self.text.chars_before(at + c.len_utf8()).enumerate() {
                     depth += i32::from(d == close) - i32::from(d == open);
                     if depth == 0 {
                         return Some((i, i - k));
@@ -847,6 +859,57 @@ impl Memo {
     }
 
     // ---------------------------------------------------------------- teclas
+
+    /// Os acordes de dobrar do VS Code: Ctrl+K e depois Ctrl+0 (dobrar tudo), Ctrl+J
+    /// (desdobrar tudo), Ctrl+L (alternar), Ctrl+[ / Ctrl+] (com os de dentro) e Ctrl+1..7
+    /// (o nível). Outra tecla desfaz o acorde e segue o caminho normal. `true`: tratada.
+    pub(super) fn fold_chord_key(&mut self, ctx: &mut EventCtx<'_>, event: &KeyEvent) -> bool {
+        let shift = event.modifiers.shift;
+        let ctrl = event.modifiers.ctrl || event.modifiers.meta;
+        let alt = event.modifiers.alt;
+        if self.code_editing && self.folding && !matches!(event.key, Key::Shift | Key::Control | Key::Alt | Key::Meta) {
+            if std::mem::take(&mut self.chord_k) && ctrl && !alt && !shift {
+                let done = match event.key {
+                    Key::Char('0') => {
+                        self.fold_all();
+                        true
+                    }
+                    Key::Char('j') => {
+                        self.unfold_all();
+                        true
+                    }
+                    Key::Char('l') => {
+                        self.toggle_fold_at_caret();
+                        true
+                    }
+                    Key::Char('[') => {
+                        self.fold_recursively_at_caret();
+                        true
+                    }
+                    Key::Char(']') => {
+                        self.unfold_recursively_at_caret();
+                        true
+                    }
+                    Key::Char(c @ '1'..='7') => {
+                        self.fold_level(c as usize - '0' as usize);
+                        true
+                    }
+                    _ => false,
+                };
+                if done {
+                    ctx.set_handled();
+                    self.goal_x = None;
+                    self.activity(ctx);
+                    return true;
+                }
+            } else if event.key == Key::Char('k') && ctrl && !alt && !shift {
+                self.chord_k = true;
+                ctx.set_handled();
+                return true;
+            }
+        }
+        false
+    }
 
     /// As teclas do editor de código. `true`: tratada (o resto do `key_down` não roda).
     pub(super) fn code_key(&mut self, ctx: &mut EventCtx<'_>, event: &KeyEvent) -> bool {
@@ -949,7 +1012,7 @@ impl Memo {
             }
             Key::Backspace if !ctrl && !alt && !self.has_selection() && !self.read_only => {
                 // Entre um par vazio ("(|)"), apaga os dois.
-                let chars: Vec<char> = self.text[self.byte_at(self.caret.saturating_sub(1))..].chars().take(2).collect();
+                let chars: Vec<char> = self.text.chars_from(self.byte_at(self.caret.saturating_sub(1))).take(2).collect();
                 if self.caret > 0 && chars.len() == 2 && self.pairs().iter().any(|&(o, c)| chars[0] == o && chars[1] == c) {
                     self.begin_edit(EditKind::Deleting, now);
                     let at = self.caret - 1;
@@ -1135,7 +1198,7 @@ impl Memo {
         // colchete no fim de um JSON de 20 MB levava 11 s por quadro).
         let width_of = |canvas: &mut dyn Canvas, a: usize, b: usize| match long {
             Some((blocks, line)) if a == rs => super::x_of_char(blocks, line, b - rs, &mut |s: &str| canvas.measure_text(&expand_tabs(s), style).width),
-            _ => canvas.measure_text(&expand_tabs(self.slice(a, b)), style).width,
+            _ => canvas.measure_text(&expand_tabs(&self.slice(a, b)), style).width,
         };
         let mark = |canvas: &mut dyn Canvas, a: usize, b: usize, fill: Option<aylis_core::Color>, border: Option<aylis_core::Color>| {
             if b <= rs || a >= re.max(rs + 1) || a > re {
@@ -1200,10 +1263,12 @@ impl Memo {
             return Vec::new();
         }
         // Só no trecho à vista, sem copiar o texto (a pintura chama a cada quadro).
-        let word = &self.text[self.byte_at(a)..self.byte_at(b)];
+        let word = self.text.slice(self.byte_at(a), self.byte_at(b));
+        let word = word.as_ref();
         let n = b - a;
         let (start, end) = (self.byte_at(from), self.byte_at(to.max(from)));
-        let view = &self.text[start..end];
+        let view = self.text.slice(start, end);
+        let view = view.as_ref();
         let mut out = Vec::new();
         // O índice (em caracteres) de cada achado, contado a partir do anterior.
         let (mut chars, mut last) = (from, 0);
@@ -1213,8 +1278,8 @@ impl Memo {
             }
             chars += view[last..pos].chars().count();
             last = pos;
-            let before = self.text[..start + pos].chars().next_back();
-            let after = self.text[start + pos + word.len()..].chars().next();
+            let before = self.text.chars_before(start + pos).next();
+            let after = self.text.chars_from(start + pos + word.len()).next();
             if !before.is_some_and(is_word) && !after.is_some_and(is_word) {
                 out.push((chars, chars + n));
             }
@@ -1353,10 +1418,10 @@ mod undo_tests {
     #[test]
     fn undo_puts_the_caret_on_what_was_undone() {
         let mut m = Memo::default();
-        m.text = "linha 1\nlinha 2\nlinha 3\n".to_string();
+        m.text = "linha 1\nlinha 2\nlinha 3\n".into();
         m.select(2, 2);
         m.apply_edits(vec![(16, 23, "trocada".to_string())], 0.0);
-        assert!(m.text.contains("trocada"));
+        assert!(m.text.to_string().contains("trocada"));
         m.select(2, 2);
         assert!(m.undo());
         assert_eq!(m.text, "linha 1\nlinha 2\nlinha 3\n");

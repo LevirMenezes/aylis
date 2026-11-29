@@ -83,7 +83,7 @@ fn memo_marks_words_on_any_line_and_completes_mid_text() {
     ui.text_input(f, "compu");
     assert_eq!(ui.get::<Memo>(m).unwrap().completion(), "tador");
     ui.key_down(f, KeyEvent { key: Key::Tab, ..Default::default() });
-    assert!(ui.get::<Memo>(m).unwrap().text.ends_with("computador"));
+    assert!(ui.get::<Memo>(m).unwrap().text.to_string().ends_with("computador"));
 }
 
 #[test]

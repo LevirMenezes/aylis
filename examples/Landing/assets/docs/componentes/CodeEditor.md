@@ -20,6 +20,7 @@ Editor de código com realce de sintaxe, números de linha, minimapa e dobra de 
 
 | Propriedade | No Object Inspector | Tipo | O que faz |
 |---|---|---|---|
+| `highlight_line_budget_ms` | Prazo do realce por linha (ms) | número | O prazo, em ms, para colorir cada linha longa (mais de 1024 bytes); passou, a linha fica na cor do texto e não é tentada de novo até mudar bastante (como no VS Code). A máquina lenta para antes da rápida. 0: sem prazo (o mesmo resultado em qualquer máquina, como nos testes de imagem). |
 | `overscroll` | Fim da rolagem | um de: `auto`, `glow`, `stretch`, `bounce`, `none` | O efeito de fim da rolagem no toque (`auto`: o do sistema; veja `aylis_core::overscroll`). |
 | `read_only` | Somente leitura | lógico | Só leitura: dá para selecionar e copiar, mas não editar. |
 | `sensitive` | Dado pessoal (LGPD: mascarado nas gravações) | lógico | Dado pessoal (LGPD): as gravações do `EventRecorder` mascaram o que é digitado aqui, a não ser com o `record_sensitive` dele ligado. Liga e desliga em tempo de execução. |
@@ -45,7 +46,7 @@ Editor de código com realce de sintaxe, números de linha, minimapa e dobra de 
 
 | Propriedade | No Object Inspector | Tipo | O que faz |
 |---|---|---|---|
-| `text` | Texto | texto | O texto todo, com as linhas separadas por quebra de linha. |
+| `text` | Texto | texto | O texto todo, com as linhas separadas por quebra de linha. Digitar custa o mesmo num texto de 1 KB ou de 2 GB (em Rust, o campo é um `TextBuffer`). |
 
 ### Teclado
 
@@ -101,8 +102,8 @@ E o handler, um método do form (`self.CodeEditor1` já é um `CodeEditor`):
 ```rust
 impl FrmPrincipal {
     pub fn code_editor1_word_click(&mut self, ui: &mut Ui, _sender: ComponentId, _args: &EventArgs) {
-        let atual = self.CodeEditor1.text(ui);
-        self.CodeEditor1.set_text(ui, format!("{atual}!"));
+        let atual = self.CodeEditor1.highlight_line_budget_ms(ui);
+        self.CodeEditor1.set_highlight_line_budget_ms(ui, atual + 10.0);
     }
 }
 ```

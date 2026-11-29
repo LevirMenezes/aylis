@@ -19,6 +19,8 @@
 #![cfg(windows)]
 
 mod compositor;
+mod deep;
+mod hdr;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -177,6 +179,9 @@ struct Text {
 const LAYOUT_CACHE: usize = 4096;
 /// As larguras guardadas (texto + número: alguns MB no máximo).
 const WIDTH_CACHE: usize = 65_536;
+
+/// A partir de quantos bytes a largura de um texto é medida em blocos (de um quarto disto).
+const LONG_TEXT: usize = 4096;
 
 impl Text {
     /// Fontes novas no registro: monta a coleção (sistema + registradas) e limpa os caches.
@@ -382,6 +387,24 @@ impl Text {
     fn width(&self, text: &str, key: &FontKey) -> f32 {
         if text.is_empty() {
             return 0.0;
+        }
+        // O texto longo, em blocos somados (como no Skia e no navegador): o layout de uma linha
+        // de 2 MB levava 0,74 s, e cada prefixo medido (o cursor andando) ficava no cache, uma
+        // cópia de cada um. A diferença é só o kerning entre o fim de um bloco e o começo do
+        // outro.
+        if text.len() > LONG_TEXT {
+            let (mut width, mut start, mut blocks) = (0.0f32, 0usize, 0usize);
+            while start < text.len() {
+                let mut end = (start + LONG_TEXT / 4).min(text.len());
+                while !text.is_char_boundary(end) {
+                    end += 1;
+                }
+                width += self.width(&text[start..end], key);
+                blocks += 1;
+                start = end;
+            }
+            // Cada bloco não conta o espaço depois da última letra dele.
+            return width + key.letter_spacing() * (blocks - 1) as f32;
         }
         self.sync_fonts();
         let cache_key = (key.clone(), text.to_string());
@@ -774,6 +797,8 @@ impl D2dRenderer {
             // Já pré-multiplicado (o contrato do tipo): multiplicar de novo escurecia o
             // semitransparente (T08 do Tabernáculo).
             ImageSource::Bgra { width, height, pixels } => Some((*width, *height, pixels.clone())),
+            // A de 16 bits arredondada (o caminho de 8 bits; a de 16 vai à placa pelo `bitmap`).
+            ImageSource::Rgba16 { width, height, pixels } => Some((*width, *height, premultiply_rgba_to_bgra(&aylis_core::rgba16_to_rgba8(pixels)))),
         }
         .map(Rc::new);
         if !raw {
@@ -795,27 +820,71 @@ impl D2dRenderer {
     /// [`aylis_core::gpu::choice_for`]). Com `FollowMonitor`, [`HwndTarget::follow_monitor`]
     /// troca de placa quando a janela muda de monitor.
     pub fn hwnd_target_for(&self, hwnd: isize, width: u32, height: u32, vsync: bool, choice: aylis_core::gpu::GpuChoice) -> Result<HwndTarget, Error> {
-        self.hwnd_target_on(hwnd, width, height, vsync, choice, aylis_core::gpu::present(), None)
+        self.hwnd_target_on(hwnd, width, height, vsync, choice, aylis_core::gpu::present(), aylis_core::gpu::ColorOutput::Standard, None)
     }
 
     /// Como [`D2dRenderer::hwnd_target_for`], com o modo de apresentar do form (a propriedade
     /// `present`; veja [`aylis_core::gpu::present_for`]).
     pub fn hwnd_target_with(&self, hwnd: isize, width: u32, height: u32, vsync: bool, choice: aylis_core::gpu::GpuChoice, present: aylis_core::gpu::PresentMode) -> Result<HwndTarget, Error> {
-        self.hwnd_target_on(hwnd, width, height, vsync, choice, present, None)
+        self.hwnd_target_on(hwnd, width, height, vsync, choice, present, aylis_core::gpu::ColorOutput::Standard, None)
+    }
+
+    /// Como [`D2dRenderer::hwnd_target_with`], com a profundidade da saída do form (a
+    /// propriedade `color_output`): `deep` pede a swap chain de 10 bits ([`HwndTarget::bits`]
+    /// diz se conseguiu).
+    #[allow(clippy::too_many_arguments)]
+    pub fn hwnd_target_colored(
+        &self,
+        hwnd: isize,
+        width: u32,
+        height: u32,
+        vsync: bool,
+        choice: aylis_core::gpu::GpuChoice,
+        present: aylis_core::gpu::PresentMode,
+        color: aylis_core::gpu::ColorOutput,
+    ) -> Result<HwndTarget, Error> {
+        self.hwnd_target_on(hwnd, width, height, vsync, choice, present, color, None)
     }
 
     /// O alvo na placa `luid` (a que a janela vai seguir) ou, sem ela, na que `choice` pede.
     #[allow(clippy::too_many_arguments)]
-    fn hwnd_target_on(&self, hwnd: isize, width: u32, height: u32, vsync: bool, choice: aylis_core::gpu::GpuChoice, present: aylis_core::gpu::PresentMode, luid: Option<i64>) -> Result<HwndTarget, Error> {
+    #[allow(clippy::too_many_arguments)]
+    fn hwnd_target_on(
+        &self,
+        hwnd: isize,
+        width: u32,
+        height: u32,
+        vsync: bool,
+        choice: aylis_core::gpu::GpuChoice,
+        present: aylis_core::gpu::PresentMode,
+        color: aylis_core::gpu::ColorOutput,
+        luid: Option<i64>,
+    ) -> Result<HwndTarget, Error> {
         let monitor = monitor_of(hwnd).0 as isize;
         if diagnostic("AYLIS_D2D_TARGET").is_none_or(|v| v != "hwnd") {
             let chosen = luid.and_then(|l| adapter_where(|d| desc_luid(d) == l)).or_else(|| adapter_for(&choice, hwnd));
-            let swap = self.swap_chain(hwnd, width, height, chosen, present);
+            // A HDR, a de 10 bits e a de 8, nesta ordem, até uma dar certo (a placa ou o modo
+            // podem recusar). O form transparente fica na de 8.
+            use aylis_core::gpu::ColorOutput;
+            let tries: &[Option<deep::Kind>] = match color {
+                _ if present == aylis_core::gpu::PresentMode::Transparent => &[None],
+                ColorOutput::Hdr => &[Some(deep::Kind::Hdr), Some(deep::Kind::Deep), None],
+                ColorOutput::Deep => &[Some(deep::Kind::Deep), None],
+                ColorOutput::Standard => &[None],
+            };
+            let mut swap = Err(Error::from(windows::Win32::Foundation::E_FAIL));
+            for kind in tries {
+                swap = self.swap_chain(hwnd, width, height, chosen.clone(), present, *kind);
+                if swap.is_ok() {
+                    break;
+                }
+            }
             if diagnostic("AYLIS_D2D_DEBUG").is_some() {
-                aylis_core::stderr_line!("aylis-d2d: alvo {}", match &swap { Ok(_) => "swap chain".to_string(), Err(e) => format!("da janela ({e})") });
+                aylis_core::stderr_line!("aylis-d2d: alvo {}", match &swap { Ok(s) => format!("swap chain de {} bits", s.wants.map_or(8, deep::Kind::bits)), Err(e) => format!("da janela ({e})") });
             }
             if let Ok(swap) = swap {
-                return Ok(HwndTarget { kind: Kind::Swap(Box::new(swap)), hwnd, size: (width, height), vsync, cache: DeviceCache::default(), choice, present, monitor });
+                let cache = DeviceCache { deep: swap.deep.is_some(), ..DeviceCache::default() };
+                return Ok(HwndTarget { kind: Kind::Swap(Box::new(swap)), hwnd, size: (width, height), vsync, cache, choice, present, color, monitor, hdr_checked: None });
             }
         }
         let props = D2D1_RENDER_TARGET_PROPERTIES {
@@ -832,7 +901,7 @@ impl D2dRenderer {
             presentOptions: if vsync { D2D1_PRESENT_OPTIONS_NONE } else { D2D1_PRESENT_OPTIONS_IMMEDIATELY },
         };
         let target = unsafe { self.factory.CreateHwndRenderTarget(&props, &hwnd_props)? };
-        Ok(HwndTarget { kind: Kind::Hwnd(target), hwnd, size: (width, height), vsync, cache: DeviceCache::default(), choice, present, monitor })
+        Ok(HwndTarget { kind: Kind::Hwnd(target), hwnd, size: (width, height), vsync, cache: DeviceCache::default(), choice, present, color, monitor, hdr_checked: None })
     }
 
     /// O dispositivo da placa `chosen` (`None`: a padrão): o já criado, se ainda vale (não foi
@@ -873,7 +942,7 @@ impl D2dRenderer {
     }
 
     /// Direct3D 11 + swap chain "flip" + contexto do Direct2D numa janela.
-    fn swap_chain(&self, hwnd: isize, width: u32, height: u32, chosen: Option<IDXGIAdapter>, present: aylis_core::gpu::PresentMode) -> Result<Swap, Error> {
+    fn swap_chain(&self, hwnd: isize, width: u32, height: u32, chosen: Option<IDXGIAdapter>, present: aylis_core::gpu::PresentMode, output: Option<deep::Kind>) -> Result<Swap, Error> {
         let (device, context, d2d) = self.shared_device(chosen.as_ref())?;
         unsafe {
             let dxgi: IDXGIDevice = device.cast()?;
@@ -898,7 +967,9 @@ impl D2dRenderer {
             let desc = DXGI_SWAP_CHAIN_DESC1 {
                 Width: width.max(1),
                 Height: height.max(1),
-                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                // A de 10 bits e a HDR (`color_output = deep` e `hdr`): o quadro guardado é de
+                // 16 bits, e o `deep.rs` leva dele para ela.
+                Format: output.map_or(DXGI_FORMAT_B8G8R8A8_UNORM, deep::Kind::swap_format),
                 Stereo: false.into(),
                 SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
                 // Leitura também: o desfoque do fundo (vidro) copia o alvo.
@@ -950,6 +1021,8 @@ impl D2dRenderer {
                 buffers: 1,
                 partial: false,
                 history: std::collections::VecDeque::new(),
+                wants: output,
+                deep: None,
                 link: GpuLink {
                     device: device.cast()?,
                     device5: device.cast().ok(),
@@ -959,11 +1032,18 @@ impl D2dRenderer {
                     surfaces: HashMap::new(),
                     fences: HashMap::new(),
                     signals: Vec::new(),
+                    encoder: None,
+                    encoded: HashMap::new(),
                     frame: 0,
                 },
             };
             // Quantos buffers ela gira e se guarda o que mostrou (o modelo flip `SEQUENTIAL`
             // e o de cópia): só então a cópia e a apresentação vão por parte.
+            // A HDR: o scRGB linear (o padrão da meia precisão, posto às claras).
+            if output == Some(deep::Kind::Hdr) {
+                let swap3: IDXGISwapChain3 = s.swap.cast()?;
+                swap3.SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709)?;
+            }
             if let Ok(d) = s.swap.GetDesc1() {
                 s.buffers = d.BufferCount.max(1) as usize;
                 s.partial = d.SwapEffect == DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL || d.SwapEffect == DXGI_SWAP_EFFECT_SEQUENTIAL;
@@ -1020,6 +1100,109 @@ impl D2dRenderer {
             let _ = readable.Unmap();
             dc.SetTarget(None);
             Some(unpremultiply_bgra_to_rgba(&bgra))
+        }
+    }
+
+    /// Como [`render_rgba_on_gpu`](Self::render_rgba_on_gpu), pelo caminho da saída de 10 bits
+    /// (`color_output = deep`): o quadro de 16 bits, a cópia pelo shader para uma textura de
+    /// 10 bits e a leitura dela. Devolve os valores de 0 a 1023 de cada pixel, em RGBA. `None`
+    /// sem placa.
+    #[doc(hidden)]
+    pub fn render_deep_on_gpu(&self, width: u32, height: u32, scale: f32, background: Color, paint: impl FnOnce(&mut D2dCanvas<'_>)) -> Option<Vec<[u16; 4]>> {
+        let raw = self.render_output_on_gpu(deep::Kind::Deep, width, height, scale, background, 1.0, None, paint)?;
+        Some(
+            raw.chunks_exact(4)
+                .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                .map(|p| [(p & 0x3FF) as u16, ((p >> 10) & 0x3FF) as u16, ((p >> 20) & 0x3FF) as u16, ((p >> 30) * 341) as u16])
+                .collect(),
+        )
+    }
+
+    /// Como [`render_deep_on_gpu`](Self::render_deep_on_gpu), pelo caminho da HDR
+    /// (`color_output = hdr`) com o branco do SDR em `white` (múltiplos de 80 nits): devolve o
+    /// buffer de trás em scRGB linear (RGBA). `linear`: um retângulo pintado por cima com uma
+    /// textura linear (como o vídeo HDR) de cor `[r, g, b, a]` em scRGB. `None` sem placa.
+    #[doc(hidden)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_hdr_on_gpu(
+        &self,
+        width: u32,
+        height: u32,
+        scale: f32,
+        background: Color,
+        white: f32,
+        linear: Option<(RectF, [f32; 4])>,
+        paint: impl FnOnce(&mut D2dCanvas<'_>),
+    ) -> Option<Vec<[f32; 4]>> {
+        let raw = self.render_output_on_gpu(deep::Kind::Hdr, width, height, scale, background, white, linear, paint)?;
+        Some(deep::half_pixels(&raw))
+    }
+
+    /// O caminho comum da saída de 10 bits e da HDR sem janela: os bytes do "buffer de trás".
+    #[allow(clippy::too_many_arguments)]
+    fn render_output_on_gpu(
+        &self,
+        kind: deep::Kind,
+        width: u32,
+        height: u32,
+        scale: f32,
+        background: Color,
+        white: f32,
+        linear: Option<(RectF, [f32; 4])>,
+        paint: impl FnOnce(&mut D2dCanvas<'_>),
+    ) -> Option<Vec<u8>> {
+        let (device, _, d2d) = self.shared_device(None).ok()?;
+        let size = (width.max(1), height.max(1));
+        // SAFETY: chamadas COM do Direct3D e do Direct2D com descrições e dados locais.
+        unsafe {
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: size.0,
+                Height: size.1,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: kind.swap_format(),
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+                CPUAccessFlags: 0,
+                MiscFlags: 0,
+            };
+            let mut back = None;
+            device.CreateTexture2D(&desc, None, Some(&mut back)).ok()?;
+            let back = back?;
+            let mut d = deep::Deep::new(&device, &back, size, kind).ok()?;
+            d.white = white;
+            let dc = d2d.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE).ok()?;
+            let props = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT { format: kind.frame_format(), alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
+                colorContext: std::mem::ManuallyDrop::new(None),
+            };
+            let frame = dc.CreateBitmapFromDxgiSurface(&deep::surface(&d.frame).ok()?, Some(&props)).ok()?;
+            dc.SetTarget(&frame);
+            let target: ID2D1RenderTarget = dc.cast().ok()?;
+            let mut cache = DeviceCache { deep: true, white, ..DeviceCache::default() };
+            self.draw_on_areas(&target, &mut cache, None, scale, background, &[], paint);
+            // A textura linear (o vídeo HDR): pelo mesmo caminho do `draw_gpu`.
+            if let Some((rect_at, rgba)) = linear {
+                let halves: Vec<u16> = (0..4).map(|k| f32_to_half(rgba[k])).collect();
+                let data: Vec<u16> = halves.iter().copied().cycle().take(16 * 16 * 4).collect();
+                let src_desc = D3D11_TEXTURE2D_DESC { Width: 16, Height: 16, Format: DXGI_FORMAT_R16G16B16A16_FLOAT, BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32, ..desc };
+                let init = D3D11_SUBRESOURCE_DATA { pSysMem: data.as_ptr().cast(), SysMemPitch: 16 * 8, SysMemSlicePitch: 0 };
+                let mut src = None;
+                device.CreateTexture2D(&src_desc, Some(&init), Some(&mut src)).ok()?;
+                let encoder = deep::Encoder::new(&device).ok()?;
+                let encoded = deep::Encoder::prepare(&device, &src?).ok()?;
+                encoder.encode(&encoded, white);
+                let bitmap = linear_bitmap(&dc, &encoded)?;
+                dc.DrawBitmap(&bitmap, Some(&rect(rect_at)), 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None);
+            }
+            target.EndDraw(None, None).ok()?;
+            dc.SetTarget(None);
+            d.copy(None);
+            deep::read_raw(&device, &back).map(|(_, raw)| raw)
         }
     }
 
@@ -1244,6 +1427,10 @@ pub struct GpuLink {
     fences: HashMap<isize, ID3D11Fence>,
     /// Cercas a marcar quando o quadro terminar (a textura foi lida).
     signals: Vec<(ID3D11Fence, u64)>,
+    /// O vídeo HDR (texturas lineares): o shader que as leva aos valores do quadro e a cópia de
+    /// cada uma, com a hora em que foi usada pela última vez.
+    encoder: Option<deep::Encoder>,
+    encoded: HashMap<(u64, isize), (deep::Encoded, ID2D1Bitmap1, std::time::Instant)>,
     frame: u64,
 }
 
@@ -1278,6 +1465,7 @@ impl GpuLink {
         // da interface num app com várias câmeras, 13/11). O teto limita a memória presa.
         let now = std::time::Instant::now();
         self.surfaces.retain(|_, (_, used)| now.duration_since(*used) < SURFACE_KEEP);
+        self.encoded.retain(|_, (_, _, used)| now.duration_since(*used) < SURFACE_KEEP);
         if self.surfaces.len() > SURFACE_MAX {
             let mut ages: Vec<((u64, isize), std::time::Instant)> = self.surfaces.iter().map(|(k, (_, used))| (*k, *used)).collect();
             ages.sort_by_key(|(_, used)| *used);
@@ -1314,6 +1502,10 @@ struct Swap {
     /// As áreas (pixels) que mudaram nos últimos `buffers - 1` quadros apresentados, o mais
     /// novo primeiro; `None`: o quadro inteiro (ou o buffer sem conteúdo conhecido).
     history: std::collections::VecDeque<Option<Vec<D2D_RECT_U>>>,
+    /// A swap chain é de 10 bits ou HDR: o quadro guardado é de 16 bits e vai ao buffer de trás
+    /// pelo shader (`deep`, refeito a cada `attach`).
+    wants: Option<deep::Kind>,
+    deep: Option<deep::Deep>,
     link: GpuLink,
 }
 
@@ -1349,6 +1541,9 @@ unsafe fn compose_into(
 impl Swap {
     /// Liga o buffer de trás da swap chain como alvo do contexto.
     fn attach(&mut self) -> Result<(), Error> {
+        if let Some(kind) = self.wants {
+            return self.attach_deep(kind);
+        }
         unsafe {
             let surface: IDXGISurface = self.swap.GetBuffer(0)?;
             let props = D2D1_BITMAP_PROPERTIES1 {
@@ -1369,6 +1564,36 @@ impl Swap {
         Ok(())
     }
 
+    /// Na swap chain de 10 bits: o quadro guardado de 16 bits (uma textura do Direct3D, para o
+    /// shader ler) como alvo do Direct2D; o buffer de trás só recebe a cópia.
+    fn attach_deep(&mut self, kind: deep::Kind) -> Result<(), Error> {
+        let back = deep::back_buffer(&self.swap)?;
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        // SAFETY: lê a descrição da textura viva.
+        unsafe { back.GetDesc(&mut desc) };
+        let device: ID3D11Device = self.link.device.cast()?;
+        let mut d = deep::Deep::new(&device, &back, (desc.Width, desc.Height), kind)?;
+        d.white = self.deep.as_ref().map_or(1.0, |old| old.white);
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT { format: kind.frame_format(), alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
+            colorContext: std::mem::ManuallyDrop::new(None),
+        };
+        // SAFETY: chamadas COM do Direct2D com a superfície da textura viva.
+        unsafe {
+            let frame = self.dc.CreateBitmapFromDxgiSurface(&deep::surface(&d.frame)?, Some(&props))?;
+            self.dc.SetTarget(&frame);
+            self.frame = Some(frame);
+        }
+        self.target = None;
+        self.deep = Some(d);
+        self.fresh = true;
+        self.forget_buffers();
+        Ok(())
+    }
+
     /// Os buffers de trás sem conteúdo conhecido (criados, redimensionados, ou depois de uma
     /// apresentação que não girou): os próximos `buffers` quadros vão inteiros.
     fn forget_buffers(&mut self) {
@@ -1385,7 +1610,10 @@ impl Swap {
     /// retângulos sujos com o quadro anterior: a união com os quadros de antes é a garantia de
     /// que o buffer está inteiro sem depender disso, e custa só as áreas do quadro anterior.
     fn present(&mut self, dirty: Option<Vec<D2D_RECT_U>>, interval: u32, flags: DXGI_PRESENT) -> windows::core::Result<()> {
-        let (Some(back), Some(frame)) = (&self.target, &self.frame) else { return Ok(()) };
+        let Some(frame) = &self.frame else { return Ok(()) };
+        if self.deep.is_none() && self.target.is_none() {
+            return Ok(());
+        }
         let dirty = dirty.filter(|_| self.partial);
         let copy: Option<Vec<D2D_RECT_U>> = dirty.as_ref().and_then(|d| {
             let mut all = d.clone();
@@ -1398,13 +1626,22 @@ impl Swap {
         // locais dentro do quadro (o `changed_pixels` recorta); `rects` vive até a volta do
         // `Present1`.
         let hr = unsafe {
-            match &copy {
-                Some(rects) => {
-                    for r in rects {
-                        back.CopyFromBitmap(Some(&D2D_POINT_2U { x: r.left, y: r.top }), frame, Some(r))?;
-                    }
+            match (&self.deep, &self.target) {
+                (Some(d), _) => {
+                    let rects: Option<Vec<windows::Win32::Foundation::RECT>> = copy.as_ref().map(|c| {
+                        c.iter().map(|r| windows::Win32::Foundation::RECT { left: r.left as i32, top: r.top as i32, right: r.right as i32, bottom: r.bottom as i32 }).collect()
+                    });
+                    d.copy(rects.as_deref());
                 }
-                None => back.CopyFromBitmap(None, frame, None)?,
+                (None, Some(back)) => match &copy {
+                    Some(rects) => {
+                        for r in rects {
+                            back.CopyFromBitmap(Some(&D2D_POINT_2U { x: r.left, y: r.top }), frame, Some(r))?;
+                        }
+                    }
+                    None => back.CopyFromBitmap(None, frame, None)?,
+                },
+                (None, None) => {}
             }
             match &dirty {
                 Some(d) => {
@@ -1454,7 +1691,8 @@ impl Swap {
             }
             let (w, h) = ((right - l) as u32, (bottom - t) as u32);
             let props = D2D1_BITMAP_PROPERTIES1 {
-                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+                // O formato do quadro (o de 16 bits na saída de 10).
+                pixelFormat: unsafe { frame.GetPixelFormat() },
                 dpiX: 96.0,
                 dpiY: 96.0,
                 bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
@@ -1476,6 +1714,7 @@ impl Swap {
             self.dc.SetTarget(None);
             self.target = None;
             self.frame = None;
+            self.deep = None;
             self.swap.ResizeBuffers(0, width.max(1), height.max(1), DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(self.flags as i32))?;
         }
         self.attach()
@@ -1553,6 +1792,13 @@ pub struct DeviceCache {
     /// O `blend_compositor` próprio do form desta janela ([`HwndTarget::set_blend_compositor`]);
     /// `None`: o do projeto.
     blend_compositor: Option<aylis_core::gpu::BlendCompositor>,
+    /// O alvo é o quadro de 16 bits (`color_output = deep`): os degradês saem de uma tabela de
+    /// 16 bits (a padrão do Direct2D é de 8, e o degradê teria os degraus de 8 bits).
+    deep: bool,
+    /// Na HDR, o branco do SDR (múltiplos de 80 nits, para levar o vídeo linear aos valores do
+    /// quadro) e quantas vezes o monitor passa dele; 1,0 fora da HDR.
+    white: f32,
+    headroom: f32,
 }
 
 /// O compositor da mistura de uma janela, em três níveis: no diagnóstico,
@@ -1649,6 +1895,9 @@ impl Default for DeviceCache {
             frame_reuse: None,
             blend_pool: BlendPool::default(),
             blend_compositor: None,
+            deep: false,
+            white: 1.0,
+            headroom: 1.0,
         }
     }
 }
@@ -1700,6 +1949,11 @@ pub struct HwndTarget {
     choice: aylis_core::gpu::GpuChoice,
     /// O modo de apresentar (o do form ou o do projeto), para recriar no mesmo.
     present: aylis_core::gpu::PresentMode,
+    /// A profundidade pedida (o `color_output` do form), para recriar na mesma.
+    color: aylis_core::gpu::ColorOutput,
+    /// Na HDR: o monitor e a hora em que o branco do SDR e o brilho máximo foram lidos (de
+    /// novo a cada 2 s, ou ao trocar de monitor: o usuário pode mudar o brilho do SDR).
+    hdr_checked: Option<(isize, std::time::Instant)>,
     /// O monitor (`HMONITOR`) em que a janela estava ao conferir a placa pela última vez.
     monitor: isize,
 }
@@ -1754,7 +2008,7 @@ impl HwndTarget {
     fn rebuild(&mut self, renderer: &D2dRenderer, luid: Option<i64>) -> Result<(), Error> {
         self.release();
         let (width, height) = self.size;
-        *self = renderer.hwnd_target_on(self.hwnd, width, height, self.vsync, self.choice.clone(), self.present, luid)?;
+        *self = renderer.hwnd_target_on(self.hwnd, width, height, self.vsync, self.choice.clone(), self.present, self.color, luid)?;
         Ok(())
     }
 
@@ -1834,6 +2088,68 @@ impl HwndTarget {
         Ok(true)
     }
 
+    /// Na HDR, o branco do SDR e o brilho máximo do monitor da janela (lidos de novo a cada 2 s
+    /// ou ao trocar de monitor), para a cópia e para o `hdr_headroom` do canvas.
+    fn check_hdr(&mut self) {
+        let Kind::Swap(s) = &mut self.kind else { return };
+        let Some(d) = s.deep.as_mut().filter(|d| d.kind == deep::Kind::Hdr) else { return };
+        let monitor = monitor_of(self.hwnd);
+        let now = std::time::Instant::now();
+        let fresh = self.hdr_checked.is_some_and(|(m, at)| m == monitor.0 as isize && now.duration_since(at) < std::time::Duration::from_secs(2));
+        if fresh {
+            return;
+        }
+        self.hdr_checked = Some((monitor.0 as isize, now));
+        let info = hdr::info(monitor);
+        let changed = (d.white - info.white).abs() > f32::EPSILON;
+        d.white = info.white;
+        if changed {
+            // O branco mudou: a próxima cópia é inteira.
+            s.forget_buffers();
+        }
+        self.cache.white = info.white;
+        self.cache.headroom = info.headroom;
+    }
+
+    /// Relê o HDR do monitor agora (o sistema avisou de uma mudança de vídeo ou de
+    /// configuração): `true` se o branco do SDR ou o brilho mudou (a janela repinta inteira).
+    pub fn recheck_hdr(&mut self) -> bool {
+        let before = (self.cache.white, self.cache.headroom);
+        self.hdr_checked = None;
+        self.check_hdr();
+        before != (self.cache.white, self.cache.headroom)
+    }
+
+    /// Quantas vezes o monitor passa do branco do SDR (1,0 sem HDR): o `hdr_headroom` do
+    /// canvas desta janela.
+    pub fn hdr_headroom(&self) -> f32 {
+        self.cache.headroom
+    }
+
+    /// A profundidade da saída do form mudou (a propriedade `color_output`): recria o alvo
+    /// (`Ok(true)`: recriou).
+    pub fn set_color_output(&mut self, renderer: &D2dRenderer, color: aylis_core::gpu::ColorOutput) -> Result<bool, Error> {
+        if color == self.color {
+            return Ok(false);
+        }
+        self.color = color;
+        let luid = match &self.kind {
+            Kind::Swap(s) => Some(s.link.luid),
+            Kind::Hwnd(_) | Kind::Released => None,
+        };
+        self.rebuild(renderer, luid)?;
+        Ok(true)
+    }
+
+    /// Quantos bits por cor a janela manda ao monitor: 10 com a swap chain de 10 bits, 8 nos
+    /// outros casos (o pedido foi `standard`, a placa recusou, o form é transparente).
+    pub fn bits(&self) -> u32 {
+        match &self.kind {
+            Kind::Swap(s) => s.deep.as_ref().map_or(8, |d| d.kind.bits()),
+            _ => 8,
+        }
+    }
+
     /// Como o último quadro chegou ao monitor, pelo DXGI (`GetFrameStatisticsMedia`):
     /// `composed` (pelo DWM), `overlay` (num plano de overlay, o MPO), `none` (direto, o
     /// independent flip) ou `failed`. `None`: ainda sem quadro, ou o sistema não diz.
@@ -1857,6 +2173,10 @@ impl HwndTarget {
     #[doc(hidden)]
     pub fn back_buffer_rgba(&self) -> Option<Vec<u8>> {
         let Kind::Swap(s) = &self.kind else { return None };
+        if s.deep.is_some() {
+            let white = s.deep.as_ref().map_or(1.0, |d| d.white);
+            return deep::read_rgba8(&s.link.device.cast().ok()?, &deep::back_buffer(&s.swap).ok()?, white);
+        }
         let back = s.target.as_ref()?;
         // SAFETY: chamadas COM do Direct2D; o mapa da cópia para a CPU é lido pelo passo que
         // ele informa e solto antes da volta.
@@ -1923,6 +2243,7 @@ impl HwndTarget {
     ) -> Result<bool, Error> {
         let resized = self.size != (width, height);
         self.size = (width, height);
+        self.check_hdr();
         let blends = blend_stats();
         let result = self.draw_kind(renderer, width, height, scale, background, parts, paint, resized);
         // O que as camadas com mistura custaram nesta pintura, no perfil do app (`profile`):
@@ -2551,7 +2872,27 @@ impl D2dCanvas<'_> {
                 None => {
                     let list: Vec<D2D1_GRADIENT_STOP> =
                         stops.iter().map(|s| D2D1_GRADIENT_STOP { position: s.offset.clamp(0.0, 1.0), color: color(s.color) }).collect();
-                    let c = self.target.CreateGradientStopCollection(&list, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP).ok()?;
+                    let c = match self.cache.deep {
+                        // A mesma interpolação (no espaço sRGB, como o `GAMMA_2_2`), numa tabela
+                        // de 16 bits.
+                        true => self.target.cast::<ID2D1DeviceContext>().ok().and_then(|dc| {
+                            dc.CreateGradientStopCollection(
+                                &list,
+                                D2D1_COLOR_SPACE_SRGB,
+                                D2D1_COLOR_SPACE_SRGB,
+                                D2D1_BUFFER_PRECISION_16BPC_FLOAT,
+                                D2D1_EXTEND_MODE_CLAMP,
+                                D2D1_COLOR_INTERPOLATION_MODE_STRAIGHT,
+                            )
+                            .ok()
+                            .and_then(|c| c.cast::<ID2D1GradientStopCollection>().ok())
+                        }),
+                        false => None,
+                    };
+                    let c = match c {
+                        Some(c) => c,
+                        None => self.target.CreateGradientStopCollection(&list, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP).ok()?,
+                    };
                     let mut cache = self.cache.gradients.borrow_mut();
                     // Gradientes que mudam sempre (animações de cor) não enchem a memória.
                     if cache.len() >= 512 {
@@ -2699,6 +3040,29 @@ impl D2dCanvas<'_> {
                     .CreateBitmap(D2D_SIZE_U { width: w, height: h }, Some(pixels.as_ptr() as *const _), w * 4, &props)
                     .ok()?
             };
+            PIXEL_BITMAPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.remember_frame(image, &bitmap, w, h);
+            return Some((bitmap, w, h));
+        }
+        // 16 bits por canal: um bitmap de 16 bits na placa (no quadro de 16 bits da saída de 10
+        // bits e da HDR, sem perder os tons). Pré-multiplicado, como o Direct2D pede.
+        if let ImageSource::Rgba16 { width, height, pixels } = image.source() {
+            let (w, h) = (*width, *height);
+            let premul: Vec<u16> = pixels
+                .chunks_exact(4)
+                .flat_map(|p| {
+                    let a = p[3] as u32;
+                    let m = |v: u16| ((v as u32 * a + 32767) / 65535) as u16;
+                    [m(p[0]), m(p[1]), m(p[2]), p[3]]
+                })
+                .collect();
+            let props = D2D1_BITMAP_PROPERTIES {
+                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_R16G16B16A16_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+                dpiX: 96.0,
+                dpiY: 96.0,
+            };
+            // SAFETY: `premul` tem `w * h * 4` valores de 16 bits, o passo informado (`w * 8`).
+            let bitmap = unsafe { self.target.CreateBitmap(D2D_SIZE_U { width: w, height: h }, Some(premul.as_ptr() as *const _), w * 8, &props).ok()? };
             PIXEL_BITMAPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             self.remember_frame(image, &bitmap, w, h);
             return Some((bitmap, w, h));
@@ -2879,7 +3243,10 @@ impl D2dCanvas<'_> {
     }
 
     fn draw_gpu(&mut self, dest: RectF, surface: &GpuSurface) -> Option<()> {
-        let GpuSurface::D3D12 { id, texture, ready, ready_value, release, release_value, .. } = *surface else { return None };
+        let GpuSurface::D3D12 { id, texture, ready, ready_value, release, release_value, color, .. } = *surface else { return None };
+        if color == aylis_core::SurfaceColor::LinearScrgb {
+            return self.draw_linear_gpu(dest, surface);
+        }
         let dc: ID2D1DeviceContext = self.target.cast().ok()?;
         let link = self.gpu.as_deref_mut()?;
         let now = std::time::Instant::now();
@@ -2922,7 +3289,78 @@ impl D2dCanvas<'_> {
     }
 }
 
+impl D2dCanvas<'_> {
+    /// O vídeo HDR: a textura linear (scRGB de meia precisão) passa pelo caminho inverso do
+    /// quadro (`deep::Encoder`, com o branco do SDR desta janela) e a cópia é desenhada. Numa
+    /// janela sem HDR, o que passa do branco é cortado no branco.
+    fn draw_linear_gpu(&mut self, dest: RectF, surface: &GpuSurface) -> Option<()> {
+        let GpuSurface::D3D12 { id, texture, ready, ready_value, release, release_value, .. } = *surface else { return None };
+        let dc: ID2D1DeviceContext = self.target.cast().ok()?;
+        let white = self.cache.white;
+        let link = self.gpu.as_deref_mut()?;
+        let device: ID3D11Device = link.device.cast().ok()?;
+        if link.encoder.is_none() {
+            link.encoder = Some(deep::Encoder::new(&device).ok()?);
+        }
+        let key = (id, texture);
+        let now = std::time::Instant::now();
+        if !link.encoded.contains_key(&key) {
+            // SAFETY: o handle NT da textura compartilhada, aberto no dispositivo da janela.
+            let shared: ID3D11Texture2D = unsafe { link.device.OpenSharedResource1(HANDLE(texture as *mut _)) }.ok()?;
+            let encoded = deep::Encoder::prepare(&device, &shared).ok()?;
+            let bitmap = linear_bitmap(&dc, &encoded)?;
+            link.encoded.insert(key, (encoded, bitmap, now));
+        }
+        let ready = link.fence(ready)?;
+        let release = link.fence(release)?;
+        // SAFETY: chamadas COM do Direct3D e do Direct2D com a cerca e as texturas abertas acima.
+        unsafe {
+            if ready.GetCompletedValue() < ready_value {
+                link.context4.as_ref()?.Wait(&ready, ready_value).ok()?;
+            }
+            let (encoded, bitmap, used) = link.encoded.get_mut(&key)?;
+            *used = now;
+            link.encoder.as_ref()?.encode(encoded, white);
+            dc.DrawBitmap(&*bitmap, Some(&rect(dest)), 1.0, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
+        }
+        link.signals.push((release, release_value));
+        Some(())
+    }
+}
+
+/// A cópia nos valores do quadro de uma textura linear, como bitmap do Direct2D.
+fn linear_bitmap(dc: &ID2D1DeviceContext, encoded: &deep::Encoded) -> Option<ID2D1Bitmap1> {
+    let props = D2D1_BITMAP_PROPERTIES1 {
+        pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_R16G16B16A16_FLOAT, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+        dpiX: 96.0,
+        dpiY: 96.0,
+        bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+        colorContext: std::mem::ManuallyDrop::new(None),
+    };
+    // SAFETY: a superfície da textura viva.
+    unsafe { dc.CreateBitmapFromDxgiSurface(&deep::surface(&encoded.texture).ok()?, Some(&props)) }.ok()
+}
+
+/// Um `f32` em meia precisão (IEEE 754 binary16, arredondado para baixo; para os testes).
+fn f32_to_half(v: f32) -> u16 {
+    let bits = v.to_bits();
+    let sign = ((bits >> 16) & 0x8000) as u16;
+    let exp = ((bits >> 23) & 0xFF) as i32 - 127 + 15;
+    let frac = bits & 0x7F_FFFF;
+    if exp <= 0 {
+        return sign;
+    }
+    if exp >= 31 {
+        return sign | 0x7C00;
+    }
+    sign | ((exp as u16) << 10) | ((frac >> 13) as u16)
+}
+
 impl Canvas for D2dCanvas<'_> {
+    fn hdr_headroom(&self) -> f32 {
+        self.cache.headroom
+    }
+
     fn device_scale(&self) -> f32 {
         let m = &self.transform;
         (m.M11 * m.M22 - m.M12 * m.M21).abs().sqrt()

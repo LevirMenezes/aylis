@@ -648,6 +648,13 @@ pub trait Canvas {
         None
     }
 
+    /// Quantas vezes o monitor passa do branco do SDR nesta janela (`color_output = hdr`, com
+    /// o HDR ligado no sistema): 1,0 sem HDR. O vídeo pede os quadros em HDR só quando passa
+    /// de 1 ([`SurfaceColor::LinearScrgb`]).
+    fn hdr_headroom(&self) -> f32 {
+        1.0
+    }
+
     /// Compõe no retângulo `dest` uma imagem que já está na GPU (veja [`GpuSurface`]), sem
     /// copiar para a CPU. Devolve `false` se o canvas não sabe (quem chama copia os pixels
     /// e usa [`draw_image`](Canvas::draw_image)).
@@ -701,12 +708,26 @@ pub enum GpuSurface {
         ready_value: u64,
         release: isize,
         release_value: u64,
+        /// Em que cor vêm os pixels: BGRA de 8 bits (`Srgb`, o de sempre) ou meia precisão
+        /// linear em scRGB (`LinearScrgb`, o vídeo HDR; 1,0 é o branco de 80 nits).
+        color: SurfaceColor,
     },
     /// Textura do OpenGL (RGBA, alfa pré-multiplicado), no mesmo contexto do canvas: os
     /// comandos já estão em ordem, sem cercas.
     GlTexture { id: u64, texture: u32, width: u32, height: u32 },
     /// Um `<canvas>` da página com `id="aylis-3d-<element>"`, já desenhado neste quadro.
     WebCanvas { element: u32, width: u32, height: u32 },
+}
+
+/// Em que cor vêm os pixels de uma [`GpuSurface`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SurfaceColor {
+    /// BGRA de 8 bits no espaço sRGB (alfa pré-multiplicado).
+    #[default]
+    Srgb,
+    /// RGBA de meia precisão, linear, em scRGB: 1,0 é o branco de 80 nits, e o que passa de
+    /// 1,0 é mais claro que ele (o vídeo HDR convertido pelo processador de vídeo).
+    LinearScrgb,
 }
 
 /// Medição de texto, usada fora da pintura (layout, auto-size).

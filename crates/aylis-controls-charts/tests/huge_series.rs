@@ -147,3 +147,113 @@ fn huge_series_cost() {
     merged[label] = report["depois"].clone();
     std::fs::write(out, serde_json::to_string_pretty(&merged).unwrap() + "\n").unwrap();
 }
+
+/// Uma data por minuto a partir de 01/01/2026, como os rótulos de um log de sensor.
+fn minute_labels(n: usize) -> Vec<String> {
+    (0..n)
+        .map(|i| {
+            let day = i / 1440;
+            let (h, m) = ((i % 1440) / 60, i % 60);
+            // Meses de 28 dias (só para variar a data), sempre em ordem.
+            format!("{}-{:02}-{:02} {h:02}:{m:02}", 2026 + day / 336, 1 + (day / 28) % 12, 1 + day % 28)
+        })
+        .collect()
+}
+
+/// O gráfico de linha no eixo de datas (`time_axis`) ou a dispersão, com `n` pontos.
+fn other_chart(case: &str, n: usize) -> (Ui, ComponentId) {
+    let mut ui = Ui::new();
+    let kind = if case == "dispersao" { ChartKind::Scatter } else { ChartKind::Line };
+    let c = ui.add_root(Chart::new(kind));
+    ui.control_mut(c).unwrap().set_rect(0.0, 0.0, WIDTH, HEIGHT);
+    ui.set_prop(c, "animate", false).unwrap();
+    ui.set_prop(c, "legend", false).unwrap();
+    let values = signal(n);
+    if case == "dispersao" {
+        let points: Vec<(f64, f64)> = values.iter().enumerate().map(|(i, &y)| (((i as u64).wrapping_mul(2_654_435_761) % 100_000) as f64, y)).collect();
+        ui.get_mut::<Chart>(c).unwrap().set_data(Vec::new(), vec![Series::points("pontos", &points)]);
+    } else {
+        ui.set_prop(c, "time_axis", true).unwrap();
+        let mut series = Series::new("sensor", values);
+        series.point = aylis_controls_charts::PointStyle::None;
+        ui.get_mut::<Chart>(c).unwrap().set_data(minute_labels(n), vec![series]);
+    }
+    ui.layout();
+    (ui, c)
+}
+
+/// A linha no eixo de datas e a dispersão (29/11). Grava em `medicoes/grafico_milhoes.json`,
+/// com o rótulo de `AYLIS_CHART_LABEL` (padrão `depois`) antes do nome do caso.
+#[test]
+#[ignore = "medição: rode em release (veja o cabeçalho)"]
+fn dated_and_scatter_cost() {
+    let sizes: Vec<usize> = std::env::var("AYLIS_CHART_POINTS")
+        .ok()
+        .map(|v| v.split(',').filter_map(|s| s.trim().parse().ok()).collect())
+        .unwrap_or_else(|| vec![10_000, 100_000, 1_000_000]);
+    let renderer = aylis_skia::SkiaRenderer::new();
+    let (w, h) = (WIDTH as u32, HEIGHT as u32);
+    let mut pixels = vec![0u32; (w * h) as usize];
+    let label = std::env::var("AYLIS_CHART_LABEL").unwrap_or_else(|_| "depois".into());
+    let out = concat!(env!("CARGO_MANIFEST_DIR"), "/../../medicoes/grafico_milhoes.json");
+    for case in ["datas", "dispersao"] {
+        let mut rows = Vec::new();
+        for &n in &sizes {
+            let started = Instant::now();
+            let (mut ui, c) = other_chart(case, n);
+            let set_ms = ms(started);
+            ui.services_mut().text = Some(Box::new(renderer.text_service()));
+            let mut frames = Vec::new();
+            for _ in 0..4 {
+                let started = Instant::now();
+                renderer.render_area_to_pixels(&mut pixels, w, h, 1.0, Color::WHITE, None, |canvas| ui.paint_region(c, canvas, None));
+                frames.push(ms(started));
+            }
+            let first = frames[0];
+            let mut rest = frames[1..].to_vec();
+            rest.sort_by(f64::total_cmp);
+            let ops = record(&mut ui, c).len();
+            // `AYLIS_CHART_PNG=pasta`: a imagem do último quadro de cada caso (para olhar).
+            if let Some(dir) = std::env::var_os("AYLIS_CHART_PNG") {
+                let rgba: Vec<u8> = pixels.iter().flat_map(|p| { let [b, g, r, a] = p.to_le_bytes(); [r, g, b, a.max(255)] }).collect();
+                let png = aylis_skia::encode_png(&rgba, w, h).unwrap();
+                std::fs::write(std::path::Path::new(&dir).join(format!("{case}-{n}.png")), png).unwrap();
+            }
+            println!("{case}, {n} pontos: set_data {set_ms} ms, 1º quadro {first} ms, quadro {} ms, {ops} operações", rest[rest.len() / 2]);
+            rows.push(json!({ "pontos": n, "set_data_ms": set_ms, "primeiro_quadro_ms": first, "quadro_ms": rest[rest.len() / 2], "operacoes": ops }));
+        }
+        let mut merged = std::fs::read_to_string(out).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).unwrap_or(json!({}));
+        merged[format!("{case}_{label}")] = json!(rows);
+        std::fs::write(out, serde_json::to_string_pretty(&merged).unwrap() + "\n").unwrap();
+    }
+}
+
+/// No eixo de datas (29/11): a linha enorme com as datas em ordem também é reduzida por pixel
+/// (as operações não crescem com a série, o pico aparece), e com uma data fora de ordem ela
+/// não é reduzida (desenhada ponto por ponto, como antes).
+#[test]
+fn a_huge_dated_line_is_reduced_when_the_dates_are_in_order() {
+    let (mut ui, c) = other_chart("datas", 300_000);
+    let (points, lo, hi) = path_extremes(&record(&mut ui, c));
+    assert!(points <= 4 * WIDTH as usize + 8, "pontos no caminho: {points}");
+    assert!(hi > lo);
+    // Uma data fora de ordem: sem redução.
+    let mut labels = minute_labels(20_000);
+    labels.swap(10, 11);
+    let mut series = Series::new("sensor", signal(20_000));
+    series.point = aylis_controls_charts::PointStyle::None;
+    ui.get_mut::<Chart>(c).unwrap().set_data(labels, vec![series]);
+    let (points, _, _) = path_extremes(&record(&mut ui, c));
+    assert!(points >= 20_000, "pontos no caminho: {points}");
+}
+
+/// A dispersão enorme (29/11): um marcador por célula de 2 px ocupada (bem menos que os
+/// pontos, mas ainda a nuvem inteira).
+#[test]
+fn a_huge_scatter_draws_one_marker_per_cell() {
+    let (mut ui, c) = other_chart("dispersao", 300_000);
+    let ops = record(&mut ui, c);
+    let markers = ops.iter().filter(|op| matches!(op, Op::FillEllipse { .. })).count();
+    assert!(markers < 120_000, "marcadores: {markers}");
+    assert!(markers > 1000, "marcadores: {markers}");
+}

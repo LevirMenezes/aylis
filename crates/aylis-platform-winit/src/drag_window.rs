@@ -106,6 +106,7 @@ fn render(v: &DragVisual, w: u32, h: u32, scale: f32) -> Option<Vec<u8>> {
             }
             (p, *width, *height)
         }
+        ImageSource::Rgba16 { width, height, pixels } => (aylis_core::rgba16_to_rgba8(pixels), *width, *height),
         ImageSource::Encoded(bytes) => crate::decode_rgba(bytes)?,
     };
     if iw == 0 || ih == 0 || rgba.len() < (iw * ih * 4) as usize {

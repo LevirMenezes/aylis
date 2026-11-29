@@ -1,0 +1,56 @@
+{
+  "descricao": "A saída de 10 bits e a HDR (29/11): crates/aylis-platform-winit/examples/deep_color.rs com AYLIS_RENDERER=d2d AYLIS_BENCH=300, release, 1280 x 520, Direct2D na AMD Radeon RX 9070 XT da máquina do autor. Duas rodadas de cada.",
+  "deep": [
+    {
+      "media_ms": 0.364,
+      "p50_ms": 0.265,
+      "p95_ms": 0.531,
+      "memoria_privada_mb": 52.5
+    },
+    {
+      "media_ms": 0.416,
+      "p50_ms": 0.267,
+      "p95_ms": 0.565,
+      "memoria_privada_mb": 53.0
+    }
+  ],
+  "standard": [
+    {
+      "media_ms": 0.415,
+      "p50_ms": 0.292,
+      "p95_ms": 0.551,
+      "memoria_privada_mb": 46.6
+    },
+    {
+      "media_ms": 0.486,
+      "p50_ms": 0.274,
+      "p95_ms": 0.541,
+      "memoria_privada_mb": 46.2
+    }
+  ],
+  "nota": "o quadro custa o mesmo; a memória sobe ~6 MB (o quadro guardado de 16 bits, 8 bytes por pixel)",
+  "rodada_2": {
+    "nota": "depois da HDR, as três seguidas, com o AYLIS_D2D_DEBUG mostrando o alvo",
+    "hdr": {
+      "alvo": "swap chain de 16 bits",
+      "media_ms": 0.25,
+      "p50_ms": 0.248,
+      "p95_ms": 0.281,
+      "memoria_privada_mb": 63.6
+    },
+    "deep": {
+      "alvo": "swap chain de 10 bits",
+      "media_ms": 0.25,
+      "p50_ms": 0.247,
+      "p95_ms": 0.283,
+      "memoria_privada_mb": 52.6
+    },
+    "standard": {
+      "alvo": "swap chain de 8 bits",
+      "media_ms": 0.256,
+      "p50_ms": 0.253,
+      "p95_ms": 0.287,
+      "memoria_privada_mb": 46.2
+    }
+  }
+}

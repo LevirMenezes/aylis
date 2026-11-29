@@ -1093,6 +1093,112 @@ foram aprovados os itens 38, 41, 48, 59 e 67. Os números dos itens continuam os
 208. **A análise dos apps fora do alcance** (pedido de 26/11). Leia
      [apps-fora-do-alcance.md](apps-fora-do-alcance.md) e responda as perguntas de cada caso
      (a saída de 10 bits, a cor do vídeo na placa, o HDR).
+209. **O limite de cor por tempo** (decisão de 29/11). Na IDE recompilada, abra um JSON minificado
+     grande (alguns MB numa linha) e um arquivo de código comum. *Esperado:* o comum colorido
+     como sempre; a linha enorme sem cor, sem travar ao rolar nem ao digitar. No Inspetor de um
+     `CodeEditor`, a propriedade "Prazo do realce por linha (ms)" em Comportamento: com 0, a linha
+     enorme é colorida (e digitar nela fica lento); de volta a 10, ela fica sem cor de novo.
+210. **A medida em blocos no Direct2D e no navegador** (decisão de 29/11). Na IDE recompilada (o
+     Direct2D, o padrão no Windows), abra um JSON minificado de alguns MB numa linha, vá ao fim
+     (Ctrl+End) e ande com as setas. *Esperado:* o cursor acompanha sem travar, e a memória não
+     sobe a cada passo (o Gerenciador de Tarefas). No navegador, o mesmo na IDE lite (cole o
+     texto num arquivo novo).
+211. **O gráfico com datas e dispersão** (decisão de 29/11). `cargo test -p aylis-controls-charts
+     --release --test huge_series dated_and_scatter_cost -- --ignored --nocapture`, com
+     `AYLIS_CHART_PNG=pasta` para as imagens. *Esperado:* 1 milhão de pontos em poucos ms (as
+     datas) e em ~0,2 s (a dispersão); nas imagens, a linha com os picos e a nuvem de pontos
+     inteira. Num form, um `Chart` com `time_axis` e muitos pontos: o zoom e a dica funcionam.
+212. **A grade do NodeGraph** (pedido de 29/11, via audioroute). No audioroute recompilado, com
+     muitos nós e o enquadrar (o zoom afastado). *Esperado:* os fps quase iguais com e sem grade;
+     afastando o zoom, os pontos ficam mais espaçados (o passo dobra) em vez de se amontoarem, e
+     abaixo do zoom 0,33 a grade continua aparecendo; com zoom 1, a mesma grade de antes.
+213. **O nó encaixa na grade ao arrastar** (pedido de 29/11, via audioroute). No audioroute
+     recompilado, arraste um dispositivo devagar. *Esperado:* ele anda de ponto em ponto da grade
+     enquanto é arrastado (não pula ao soltar) e acompanha movimentos pequenos, sem grudar.
+214. **O nó desliza até o lugar, e as áreas** (pedidos de 29/11). No audioroute recompilado,
+     arraste um dispositivo. *Esperado:* ele desliza de ponto em ponto da grade, sem pulo, com os
+     cabos junto; parado, a CPU fica em repouso. Num form com um `NodeGraph`, no Object
+     Inspector: `glide_duration_ms` (0 pula direto; 400 bem devagar) e `glide_easing` (a curva,
+     com os pontos de controle). Com áreas (`add_zone` e `.zone("id")` no nó, pelo código):
+     soltar o nó fora da área dele faz ele voltar deslizando para dentro, e a área dele fica
+     em destaque enquanto ele é arrastado.
+215. **O Snackbar inativo deixa o clique passar** (relatado em 29/11). Num form com um
+     `Snackbar` inativo por cima de um botão, clique no botão na área do snackbar. *Esperado:*
+     o botão responde; com o snackbar ativo, o clique é do snackbar. No designer, o snackbar
+     continua selecionável.
+216. **O NodeGraph não pula ao abrir um painel** (pedido de 29/11, via audioroute). No
+     audioroute recompilado, clique num nó (abre o painel à direita) e feche o painel.
+     *Esperado:* os nós ficam onde estavam; o que passa da borda é só cortado. O botão de
+     enquadrar continua recentralizando.
+213. **A seta de redimensionar nas bordas** (relatado em 29/11). Num app com `border_style =
+     custom` (a barra própria, `TitleBar`), passe o mouse nas quatro bordas e nos cantos.
+     *Esperado:* a seta de redimensionar aparece (desde 24/11 o cursor do controle a cobria logo
+     em seguida); saindo da borda, volta o cursor do controle (inclusive um cursor de imagem).
+     Nas janelas com a borda do sistema nada muda (o Windows sempre cuidou delas).
+217. **O grid de 1 milhão de linhas** (decisão de 29/11). `cargo run --release -p aylis-dbcontrols
+     --example pathological_text -- grade`. *Esperado:* carregar em ~2,5 s e ~330 MB a mais
+     (antes, 7 a 15 s e 823 MB), e rolar em poucos ms. Num app com um `DBGrid` e muitos
+     registros de texto: os textos aparecem certos, e ordenar e filtrar por uma coluna de texto
+     funcionam como antes.
+218. **A *piece table* no `Memo`** (decisão de 29/11). `cargo run --release -p aylis-dbcontrols
+     --example pathological_text -- log 2048`. *Esperado:* cada tecla em menos de 1 ms (antes,
+     269 ms, e o pior 1,2 s), e menos da metade da memória (antes, 5,5 GB a mais). Na IDE
+     recompilada, o editor de código no dia a dia: digitar, apagar, desfazer e refazer, colar,
+     localizar e substituir (inclusive "Substituir todos"), comentar linhas, subir e descer linhas
+     com Alt+Seta, dobrar blocos, os marcadores e o "Ir para a linha". *Esperado:* tudo como antes.
+219. **A saída de 10 bits** (decisão de 29/11). `cargo run -p aylis-platform-winit --example
+     deep_color --features d2d`, com `AYLIS_RENDERER=d2d` e `AYLIS_D2D_DEBUG=1`: o terminal diz
+     "swap chain de 10 bits"; com `-- --standard`, "de 8 bits". Num monitor de 10 bits (e o
+     Windows com 10 bits nas configurações avançadas de vídeo), olhe os quatro degradês de
+     perto: com `deep`, sem os degraus; com `--standard`, os degraus aparecem. Num monitor de 8
+     bits os dois ficam iguais (o Windows reduz). Num form, a propriedade "Profundidade da cor na
+     tela" (`color_output`) no Object Inspector, em Aparência: trocar com o app aberto recria a
+     janela sem piscar além de um quadro.
+220. **O HDR** (decisão de 29/11). Ligue o HDR do monitor nas configurações de vídeo do Windows.
+     `cargo run -p aylis-platform-winit --example deep_color --features d2d -- --hdr`, com
+     `AYLIS_RENDERER=d2d` e `AYLIS_D2D_DEBUG=1`: o terminal diz "swap chain de 16 bits".
+     *Esperado:* os degradês e o branco no mesmo brilho de uma janela comum ao lado (mude o
+     "Brilho do conteúdo SDR" e veja os dois acompanharem). Com o HDR desligado, a janela fica
+     igual à de 10 bits. Num app com `color_output = hdr` e um `VideoPlayer` tocando um vídeo
+     HDR10 (PQ) ou HLG: o brilho do vídeo passa do branco dos controles (os reflexos e o céu bem
+     mais claros que o fundo branco do form); com `color_output = standard`, o vídeo fica
+     apagado como num player sem HDR.
+221. **A correção de cor do vídeo** (decisão de 29/11). Na IDE recompilada, um form com um
+     `VideoPlayer` tocando um MP4: no Object Inspector, a categoria Color. *Esperado:* a
+     `color_saturation` em 0 deixa o vídeo em preto e branco; o `color_lift` clareia os escuros;
+     o `color_gain` abaixo de 1 escurece tudo; um `.cube` qualquer (os do Resolve servem) no
+     `color_lut` muda o visual, e o `color_lut_amount` em 0,5 fica no meio do caminho. Tudo com
+     o vídeo tocando, sem engasgar. Com `decoder = cpu` (a reserva), a mesma imagem.
+222. **O Enter num código enorme** (29/11). `cargo run --release -p aylis-dbcontrols --example
+     pathological_text -- codigo 1000`. *Esperado:* o Enter em ~0,1 ms no evento (antes, 4 ms).
+     Na IDE, um fonte grande colorido: o Enter, o desfazer e o colar de várias linhas continuam
+     colorindo certo.
+223. **As dobras** (29/11). Na IDE, um fonte com blocos: dobrar e desdobrar pela calha, Ctrl+Shift+[
+     e ], dobrar tudo e por nível, o Ctrl+Alt+↓ (um cursor a mais) pulando um bloco dobrado.
+     *Esperado:* tudo como antes, depois de editar no meio do arquivo também.
+224. **As rodas de cor e a correção pausada** (29/11). Um `VideoPlayer` tocando, pausado: mude o
+     `color_gain_red` para 1,3. *Esperado:* o quadro parado fica avermelhado logo depois (a
+     correção nova aparece sem tocar); tocando, mudar a saturação não deixa 200 ms do jeito antigo.
+225. **Os escopos** (29/11). Um form com um `VideoPlayer` e quatro `VideoScope` (`waveform`,
+     `parade`, `vectorscope`, `histogram`) com o `source` nele. *Esperado:* os quatro
+     acompanham o vídeo; pausado, param (sem gastar); mudando a saturação para 0, o
+     vetorscópio vira um ponto no centro e o parade fica com os três canais iguais.
+226. **As imagens de 16 bits** (29/11). Um `Image` com um PNG de 16 bits (uma imagem médica, um
+     degradê de 16 bits) num form com `color_output = deep`, num monitor de 10 bits. *Esperado:*
+     o degradê sem os degraus de 8 bits; com `standard`, os degraus de perto.
+227. **O vídeo HDR numa tela comum** (29/11). Um MP4 HDR10 (PQ) num `VideoPlayer` com o form em
+     `standard`. *Esperado:* as cores e o brilho parecidos com os de um player de SDR (antes,
+     lavado e apagado). O mesmo no Linux (a VM com o GStreamer) e num Android 12 ou mais novo.
+228. **O brilho do SDR na janela HDR** (29/11). Com o HDR ligado e um form com `color_output = hdr`
+     aberto, mude o "Brilho do conteúdo SDR" nas configurações. *Esperado:* a janela acompanha
+     na hora, como as outras (sem precisar mexer nela). Conferido por medição no monitor HDR
+     desta máquina (29/11); falta só o olho.
+229. **Os atalhos de dobrar do VS Code** (29/11). Na IDE, um fonte com blocos aninhados:
+     Ctrl+K Ctrl+0 (dobrar tudo), Ctrl+K Ctrl+J (desdobrar tudo), Ctrl+K Ctrl+L (alternar o
+     bloco do cursor), Ctrl+K Ctrl+[ e Ctrl+K Ctrl+] (o bloco e os de dentro), Ctrl+K Ctrl+1 a
+     7 (o nível), além do Ctrl+Shift+[ e ]. O menu Exibir mostra esses atalhos. *Esperado:* como
+     no VS Code; o Ctrl+0 sozinho continua indo ao marcador 0, e o Ctrl+L sozinho seleciona a
+     linha.
 
 ## Os ajustes de 08/11 que faltam conferir
 

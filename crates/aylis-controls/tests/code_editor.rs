@@ -31,7 +31,7 @@ fn setup(text: &str) -> (Ui, ComponentId, ComponentId) {
 }
 
 fn text(ui: &Ui, m: ComponentId) -> String {
-    ui.get::<Memo>(m).unwrap().text.clone()
+    ui.get::<Memo>(m).unwrap().text.to_string()
 }
 
 fn caret_to(ui: &mut Ui, m: ComponentId, line: usize, col: usize) {

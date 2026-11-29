@@ -282,6 +282,7 @@ pub const CLASSES: &[(&str, &str)] = &[
     ("SymphoniaTagsProvider", "media"),
     ("Playlist", "media"),
     ("AudioSpectrum", "media"),
+    ("VideoScope", "media"),
     ("MediaSession", "media"),
     ("LoftyTagsProvider", "media-tags"),
     ("Lottie", "vector"),

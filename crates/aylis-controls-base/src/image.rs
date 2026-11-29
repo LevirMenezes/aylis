@@ -79,7 +79,7 @@ impl ImageView {
     /// baixada) no lugar do `image`. Vazio: volta ao `image`.
     pub fn set_image_bytes(ui: &mut Ui, id: ComponentId, bytes: Vec<u8>) {
         if let Some(v) = ui.get_mut::<ImageView>(id) {
-            v.picture = (!bytes.is_empty()).then(|| Image::encoded(bytes));
+            v.picture = (!bytes.is_empty()).then(|| deep_png(&bytes).unwrap_or_else(|| Image::encoded(bytes)));
         }
         ui.request_repaint();
     }
@@ -110,7 +110,9 @@ impl ImageView {
         }
         let mut loaded = self.loaded.borrow_mut();
         if loaded.as_ref().is_none_or(|(path, _)| *path != self.image) {
-            let image = ctx.resource_image(&self.image);
+            // O PNG de 16 bits (a imagem médica, a fotografia) é lido com os 16 bits: com a saída
+            // de 10 bits ou a HDR (`color_output` do form), os tons chegam à tela.
+            let image = ctx.resource(&self.image).map(|bytes| deep_png(&bytes).unwrap_or_else(|| Image::shared_file(&self.image, bytes)));
             // Não achou: o aviso, uma vez por caminho, no app compilado para depurar (o que a
             // IDE roda). Antes ficava vazio sem dizer nada (o relatório do player de música).
             if image.is_none() && !ctx.design && cfg!(debug_assertions) {
@@ -248,4 +250,44 @@ fn dominant_of(image: &Image) -> Option<Color> {
     let aylis_core::ImageSource::Encoded(bytes) = image.source() else { return None };
     let decoded = ::image::load_from_memory(bytes).ok()?.thumbnail(128, 128).to_rgba8();
     aylis_core::image::dominant_color(decoded.width(), decoded.height(), decoded.as_raw())
+}
+
+/// Um PNG de 16 bits por canal (a profundidade no cabeçalho IHDR) como imagem de 16 bits
+/// ([`aylis_core::ImageSource::Rgba16`]); `None` nos outros (o renderizador decodifica, em 8).
+pub(crate) fn deep_png(bytes: &[u8]) -> Option<Image> {
+    // A assinatura (8), o tamanho e o "IHDR" (8), a largura e a altura (8): a profundidade.
+    const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    if bytes.len() < 25 || !bytes.starts_with(&SIGNATURE) || &bytes[12..16] != b"IHDR" || bytes[24] != 16 {
+        return None;
+    }
+    let (w, h) = (u32::from_be_bytes(bytes[16..20].try_into().ok()?), u32::from_be_bytes(bytes[20..24].try_into().ok()?));
+    aylis_core::image::checked_size(w, h).ok()?;
+    let decoded = image::load_from_memory_with_format(bytes, image::ImageFormat::Png).ok()?.to_rgba16();
+    Some(Image::rgba16(decoded.width(), decoded.height(), decoded.into_raw()))
+}
+
+#[cfg(test)]
+mod deep_png_tests {
+    #[test]
+    fn a_16_bit_png_keeps_its_16_bits() {
+        let mut bytes = Vec::new();
+        let ramp: Vec<u16> = (0..256u32).flat_map(|i| {
+            let v = (i * 257) as u16;
+            [v, v, v, u16::MAX]
+        }).collect();
+        let buf = image::ImageBuffer::<image::Rgba<u16>, Vec<u16>>::from_raw(256, 1, ramp.clone()).unwrap();
+        image::DynamicImage::ImageRgba16(buf).write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png).unwrap();
+        let img = super::deep_png(&bytes).expect("o PNG de 16 bits");
+        match img.source() {
+            aylis_core::ImageSource::Rgba16 { width, height, pixels } => {
+                assert_eq!((*width, *height), (256, 1));
+                assert_eq!(pixels, &ramp);
+            }
+            other => panic!("{other:?}"),
+        }
+        // O de 8 bits fica para o renderizador.
+        let mut eight = Vec::new();
+        image::DynamicImage::ImageRgba8(image::RgbaImage::new(4, 4)).write_to(&mut std::io::Cursor::new(&mut eight), image::ImageFormat::Png).unwrap();
+        assert!(super::deep_png(&eight).is_none());
+    }
 }

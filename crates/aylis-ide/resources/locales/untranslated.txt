@@ -304,3 +304,8 @@ camadas de mistura
 cópias do fundo
 flush da mistura
 sem mistura, sem a chave
+Ctrl+K Ctrl+0
+Ctrl+K Ctrl+J
+Ctrl+K Ctrl+L
+Ctrl+K Ctrl+[
+Ctrl+K Ctrl+]

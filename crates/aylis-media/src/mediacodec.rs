@@ -92,6 +92,9 @@ struct Layout {
     stride: usize,
     slice: usize,
     crop: (usize, usize, usize, usize),
+    /// A saída ainda vem com a curva HDR (o aparelho não fez o mapeamento de tons pedido): o
+    /// Aylis faz ([`crate::hdr_to_sdr`]).
+    hdr: Option<crate::HdrTransfer>,
 }
 
 struct McVideo {
@@ -156,6 +159,11 @@ impl McVideo {
             // Pede YUV 4:2:0 em memória (o padrão sem superfície); o formato de saída diz
             // qual veio.
             sys::AMediaFormat_setInt32(format, key("color-format").as_ptr(), 0x7F42_0888);
+            // O vídeo HDR (PQ, HLG) numa tela comum: pede o mapeamento de tons para o SDR
+            // (`KEY_COLOR_TRANSFER_REQUEST` = `COLOR_TRANSFER_SDR_VIDEO`, Android 12+; os mais
+            // velhos ignoram a chave). Se o aparelho não fizer, o formato de saída diz, e o Aylis
+            // faz.
+            sys::AMediaFormat_setInt32(format, key("color-transfer-request").as_ptr(), 3);
             let mime_c = CString::new(mime.clone()).map_err(|e| e.to_string())?;
             let codec = sys::AMediaCodec_createDecoderByType(mime_c.as_ptr());
             if codec.is_null() {
@@ -188,7 +196,13 @@ impl McVideo {
             let top = get_i32(format, "crop-top").unwrap_or(0).max(0) as usize;
             let right = get_i32(format, "crop-right").map_or(width.saturating_sub(1), |v| v.max(0) as usize);
             let bottom = get_i32(format, "crop-bottom").map_or(height.saturating_sub(1), |v| v.max(0) as usize);
-            self.layout = Layout { color: get_i32(format, "color-format").unwrap_or(21), stride, slice: slice.max(height), crop: (left, top, right, bottom) };
+            // `KEY_COLOR_TRANSFER`: 6 é o SMPTE 2084 (PQ), 7 o HLG.
+            let hdr = match get_i32(format, "color-transfer") {
+                Some(6) => Some(crate::HdrTransfer::Pq),
+                Some(7) => Some(crate::HdrTransfer::Hlg),
+                _ => None,
+            };
+            self.layout = Layout { color: get_i32(format, "color-format").unwrap_or(21), stride, slice: slice.max(height), crop: (left, top, right, bottom), hdr };
             // O formato que o aparelho entrega (cada fabricante tem os seus): no logcat, para quem
             // investigar cores erradas.
             crate::android_camera::log(&format!("vídeo: color-format {:#x}, {width}x{height}, stride {stride}, slice {slice}", self.layout.color));
@@ -320,8 +334,11 @@ impl VideoDecoder for McVideo {
                 };
                 // SAFETY: devolve o buffer ao codec (sem superfície: não renderiza).
                 unsafe { sys::AMediaCodec_releaseOutputBuffer(self.codec, idx, false) };
-                if let Some(pixels) = pixels {
+                if let Some(mut pixels) = pixels {
                     self.skip_until = None;
+                    if let Some(t) = self.layout.hdr {
+                        crate::hdr_to_sdr(&mut pixels, t, true);
+                    }
                     return Some(Frame::rgba(self.info.width, self.info.height, pixels, time));
                 }
                 if eos {

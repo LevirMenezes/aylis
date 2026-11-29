@@ -9,6 +9,9 @@ use aylis_core::{
 };
 
 use crate::leaf_control;
+use crate::text_buffer::TextBuffer;
+use crate::shifted::{Shift, Shifted};
+use highlight::SpanLines;
 use crate::syntax::{self, Span};
 
 /// Texto de várias linhas.
@@ -53,8 +56,9 @@ use crate::syntax::{self, Span};
 /// qualquer cor.
 pub struct Memo {
     pub base: ControlBase,
-    /// O texto todo, com as linhas separadas por quebra de linha.
-    pub text: String,
+    /// O texto todo, com as linhas separadas por quebra de linha. Digitar custa o mesmo num
+    /// texto de 1 KB ou de 2 GB (em Rust, o campo é um [`TextBuffer`]).
+    pub text: TextBuffer,
     /// O texto apagado que aparece com o campo vazio.
     pub placeholder: String,
     /// A borda da caixa (desligada: só o texto, sem o contorno nem o traço do foco; dentro de
@@ -160,17 +164,20 @@ pub struct Memo {
     /// Marcadores (veja `memo_marks.rs`) e o texto da última vez (para eles acompanharem as
     /// linhas).
     bookmarks: Vec<marks::Bookmark>,
-    marks_text: String,
+    marks_text: TextBuffer,
     /// A chave do texto que os marcadores acompanham (cada edição daqui os anda direto; outra
     /// chave: o texto mudou por fora e eles se acertam comparando com `marks_text`).
     marks_key: Cell<u64>,
     /// Largura da calha na última pintura (para o clique).
     gutter_width: Cell<f32>,
     /// Realce já calculado: (hash do texto, linguagem, trechos de cada linha).
-    highlight: RefCell<Option<(u64, String, Rc<Vec<Vec<Span>>>)>>,
+    highlight: RefCell<Option<(u64, String, Rc<SpanLines>)>>,
     /// O realce retomado da linha editada (veja `memo_highlight.rs`), pela chave do texto que
     /// ele acompanha.
     incremental: RefCell<(u64, highlight::Highlight)>,
+    /// O prazo de cada linha longa no realce, em ms (0: sem prazo; o `highlight_line_budget_ms`
+    /// do `CodeEditor`).
+    line_budget_ms: f64,
     /// O realce por gramática ainda não chegou ao fim do texto (pede outro quadro).
     highlight_pending: std::cell::Cell<bool>,
     caret: usize,
@@ -220,11 +227,11 @@ pub struct Memo {
     auto_widths: RefCell<AutoWidths>,
     /// O começo de cada linha do texto (em caracteres e em bytes), pelo hash do texto: a
     /// pintura acha a posição de um caractere sem contar o texto desde o começo.
-    line_table: RefCell<(u64, Rc<Vec<(usize, usize)>>)>,
+    line_table: RefCell<(u64, Rc<Lines>)>,
     /// As linhas visuais já montadas, pela chave do texto e pela das dobras e da largura
     /// (montar as milhares de um fonte a cada quadro e a cada evento da roda pesava). Uma
     /// edição troca só as da linha editada (sem quebra automática nem dobras).
-    rows_cache: RefCell<(u64, u64, Rc<Vec<Row>>)>,
+    rows_cache: RefCell<(u64, u64, Rc<Rows>)>,
     /// Muda a cada edição do texto (a chave dos caches, sem passar o texto inteiro por um
     /// hash a cada quadro: num fonte de um milhão de linhas, isso sozinho levava dezenas de ms).
     text_rev: Cell<u64>,
@@ -232,7 +239,7 @@ pub struct Memo {
     /// andar o arquivo inteiro: uma vez por mudança, não a cada quadro).
     bracket_cache: Cell<Option<(u64, usize, Option<(usize, usize)>)>>,
     /// A tabela do quadro sendo pintado (só durante a pintura: o texto não muda nela).
-    painting: RefCell<Option<Rc<Vec<(usize, usize)>>>>,
+    painting: RefCell<Option<Rc<Lines>>>,
     /// Os traços do minimapa já calculados (relativos ao canto da faixa), pela chave do texto,
     /// da faixa e das cores: só o cursor andando não refaz nada.
     minimap_strokes: RefCell<(u64, Rc<Vec<(RectF, aylis_core::Color)>>)>,
@@ -244,6 +251,8 @@ pub struct Memo {
     /// texto delas (a dobra acompanha a linha quando o texto de cima muda).
     pub(crate) folding: bool,
     folds: RefCell<Vec<(usize, String)>>,
+    /// O Ctrl+K foi apertado e o editor espera a segunda tecla do acorde (Ctrl+K Ctrl+0...).
+    pub(crate) chord_k: bool,
     /// O minimapa à direita (o `CodeEditor` liga) e onde ele ficou na última pintura (a
     /// faixa e os pixels por linha); arrastando nele.
     pub(crate) minimap: bool,
@@ -292,7 +301,7 @@ impl Default for Memo {
         base.set_can_focus(true).set_cursor(CursorShape::Text);
         Self { overscroll: aylis_core::Overscroll::Auto,
             base,
-            text: String::new(),
+            text: TextBuffer::default(),
             placeholder: String::new(),
             border: true,
             plain: false,
@@ -337,10 +346,11 @@ impl Default for Memo {
             handles: Cell::new(None),
             highlight: RefCell::new(None),
             incremental: RefCell::default(),
+            line_budget_ms: crate::code_editor::DEFAULT_LINE_BUDGET_MS,
             highlight_pending: std::cell::Cell::new(false),
             breakpoints: Vec::new(),
             bookmarks: Vec::new(),
-            marks_text: String::new(),
+            marks_text: TextBuffer::default(),
             marks_key: Cell::new(0),
             exec_line: None,
             exec_note: String::new(),
@@ -359,8 +369,8 @@ impl Default for Memo {
             caret_x_cache: Cell::new(None),
             long_blocks: RefCell::new(Vec::new()),
             auto_widths: RefCell::default(),
-            line_table: RefCell::new((0, Rc::new(Vec::new()))),
-            rows_cache: RefCell::new((0, 0, Rc::new(Vec::new()))),
+            line_table: RefCell::new((0, Rc::new(Lines::default()))),
+            rows_cache: RefCell::new((0, 0, Rc::new(Rows::default()))),
             text_rev: Cell::new(0),
             bracket_cache: Cell::new(None),
             painting: RefCell::new(None),
@@ -377,6 +387,7 @@ impl Default for Memo {
             code_editing: false,
             folding: false,
             folds: RefCell::new(Vec::new()),
+            chord_k: false,
             minimap: false,
             color_theme: String::new(),
             minimap_rect: Cell::new(None),
@@ -408,10 +419,10 @@ impl Default for Memo {
 const FOLD_LOOKAHEAD: usize = 20_000;
 
 /// O byte do caractere `chars` pela tabela das linhas: acha a linha e conta só dentro dela.
-fn byte_in(text: &str, table: &[(usize, usize)], chars: usize) -> usize {
+fn byte_in(text: &TextBuffer, table: &Lines, chars: usize) -> usize {
     let i = table.partition_point(|&(c, _)| c <= chars).saturating_sub(1);
-    let (c0, b0) = table.get(i).copied().unwrap_or((0, 0));
-    b0 + text[b0..].char_indices().nth(chars - c0).map_or(text.len() - b0, |(b, _)| b)
+    let (c0, b0) = table.get(i).unwrap_or((0, 0));
+    text.advance_chars(b0, chars - c0)
 }
 
 fn byte_index(text: &str, chars: usize) -> usize {
@@ -494,6 +505,24 @@ struct Row {
     folded: bool,
 }
 
+/// Uma linha visual anda com o texto: o começo e o fim pelos caracteres, a linha pelas linhas.
+impl Shift for Row {
+    type Delta = (isize, isize);
+    fn shift(self, (dc, dl): (isize, isize)) -> Self {
+        let at = |v: usize, d: isize| (v as isize + d) as usize;
+        Row { start: at(self.start, dc), end: at(self.end, dc), line: at(self.line, dl), folded: self.folded }
+    }
+    fn add(a: (isize, isize), b: (isize, isize)) -> (isize, isize) {
+        (a.0 + b.0, a.1 + b.1)
+    }
+}
+
+/// O começo (o caractere e o byte) de cada linha do texto.
+type Lines = Shifted<(usize, usize)>;
+
+/// As linhas visuais.
+type Rows = Shifted<Row>;
+
 /// As larguras das linhas para o `auto_size`, pela chave do texto e da fonte: cada edição
 /// marca só as linhas editadas (medidas na próxima vez), e a mais larga só é procurada de
 /// novo quando a que era a mais larga mudou.
@@ -549,7 +578,7 @@ impl Memo {
     }
 
     pub fn new(text: impl Into<String>) -> Self {
-        Self { text: text.into(), ..Default::default() }
+        Self { text: TextBuffer::from(text.into()), ..Default::default() }
     }
 
     /// Até onde a rolagem vertical vai. No editor de código, até a última
@@ -595,8 +624,8 @@ impl Memo {
     }
 
     /// As linhas do texto (separadas por Enter; sem considerar a quebra automática).
-    pub fn lines(&self) -> Vec<&str> {
-        self.text.split('\n').collect()
+    pub fn lines(&self) -> Vec<String> {
+        self.text.contents().split('\n').map(str::to_string).collect()
     }
 
     /// Acrescenta uma linha no fim (como o `Lines.Add`).
@@ -613,9 +642,9 @@ impl Memo {
         (self.caret.min(self.anchor), self.caret.max(self.anchor))
     }
 
-    pub fn selected_text(&self) -> &str {
+    pub fn selected_text(&self) -> std::borrow::Cow<'_, str> {
         let (a, b) = self.selection();
-        &self.text[self.byte_at(a)..self.byte_at(b)]
+        self.text.slice(self.byte_at(a), self.byte_at(b))
     }
 
     pub fn select_all(&mut self) {
@@ -629,7 +658,7 @@ impl Memo {
         // tecla).
         let line = self.line_of(self.caret);
         let table = self.lines_of(self.text_key());
-        (line, self.caret.min(self.len()) - table[line].0)
+        (line, self.caret.min(self.len()) - table.at(line).0)
     }
 
     /// A linha do texto (a partir de 0) do caractere `index`, pela tabela das linhas.
@@ -642,8 +671,8 @@ impl Memo {
     /// texto inteiro a cada quadro pesava num fonte enorme).
     fn len(&self) -> usize {
         let table = self.lines_of(self.text_key());
-        let (chars, bytes) = table.last().copied().unwrap_or((0, 0));
-        chars + self.text[bytes..].chars().count()
+        let (chars, bytes) = table.last().unwrap_or((0, 0));
+        chars + self.text.count_chars_from(bytes)
     }
 
     fn after_set(&mut self, name: &str) {
@@ -677,11 +706,11 @@ impl Memo {
     }
 
     /// Texto entre duas posições (em caracteres).
-    fn slice(&self, a: usize, b: usize) -> &str {
+    fn slice(&self, a: usize, b: usize) -> std::borrow::Cow<'_, str> {
         if let Some(table) = self.painting.borrow().as_ref() {
-            return &self.text[byte_in(&self.text, table, a)..byte_in(&self.text, table, b)];
+            return self.text.slice(byte_in(&self.text, table, a), byte_in(&self.text, table, b));
         }
-        &self.text[self.byte_at(a)..self.byte_at(b)]
+        self.text.slice(self.byte_at(a), self.byte_at(b))
     }
 
     /// A chave do texto para os caches da pintura, sem ler o texto (o tempo não cresce com o
@@ -691,7 +720,7 @@ impl Memo {
     fn text_key(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (self.text_rev.get(), self.text.len(), self.text.as_ptr() as usize).hash(&mut h);
+        (self.text_rev.get(), self.text.len(), self.text.id(), self.text.version()).hash(&mut h);
         h.finish()
     }
 
@@ -708,20 +737,26 @@ impl Memo {
     }
 
     /// A tabela das linhas do texto de chave `key` (refeita só quando o texto muda).
-    fn lines_of(&self, key: u64) -> Rc<Vec<(usize, usize)>> {
+    fn lines_of(&self, key: u64) -> Rc<Lines> {
         {
             let (k, table) = &*self.line_table.borrow();
             if *k == key && !table.is_empty() {
                 return table.clone();
             }
         }
-        let mut table = vec![(0usize, 0usize)];
-        let mut chars = 0;
-        for (b, c) in self.text.char_indices() {
-            chars += 1;
-            if c == '\n' {
-                table.push((chars, b + 1));
+        // Pelos bytes (o começo de cada caractere é o byte que não é de continuação): bem mais
+        // rápido que andar caractere por caractere num texto de gigabytes.
+        let mut table = Lines::default();
+        table.push((0, 0));
+        let (mut chars, mut at) = (0usize, 0usize);
+        for chunk in self.text.chunks() {
+            for (k, &b) in chunk.as_bytes().iter().enumerate() {
+                chars += usize::from(b & 0xC0 != 0x80);
+                if b == b'\n' {
+                    table.push((chars, at + k + 1));
+                }
             }
+            at += chunk.len();
         }
         let table = Rc::new(table);
         *self.line_table.borrow_mut() = (key, table.clone());
@@ -729,7 +764,7 @@ impl Memo {
     }
 
     /// As linhas visuais, com a quebra automática se `wrap`.
-    fn rows(&self, width: f32, measure: &mut dyn FnMut(&str) -> f32) -> Rc<Vec<Row>> {
+    fn rows(&self, width: f32, measure: &mut dyn FnMut(&str) -> f32) -> Rc<Rows> {
         // Guardadas: só o texto, as dobras e (com a quebra automática) a largura e a fonte
         // mudam as linhas visuais.
         let text = self.text_key();
@@ -759,14 +794,34 @@ impl Memo {
         h.finish()
     }
 
-    fn build_rows(&self, width: f32, measure: &mut dyn FnMut(&str) -> f32) -> Vec<Row> {
-        let mut rows = Vec::new();
+    fn build_rows(&self, width: f32, measure: &mut dyn FnMut(&str) -> f32) -> Rows {
+        let mut rows = Rows::default();
+        // Sem quebra automática e sem dobras, uma linha visual por linha do texto: saem da
+        // tabela das linhas, sem ler o texto de novo (num log de gigabytes, o primeiro quadro).
+        let wraps = self.wrap && self.syntax.is_empty() && width > 0.0;
+        if !wraps && self.folds.borrow().is_empty() {
+            let total = self.len();
+            let mut last: Option<(usize, usize)> = None;
+            for (line, (c, _)) in self.lines_of(self.text_key()).iter().enumerate() {
+                if let Some((l, s)) = last {
+                    rows.push(Row { start: s, end: c - 1, line: l, folded: false });
+                }
+                last = Some((line, c));
+            }
+            if let Some((l, s)) = last {
+                rows.push(Row { start: s, end: total, line: l, folded: false });
+            }
+            return rows;
+        }
         let mut start = 0;
-        let lines: Vec<&str> = self.text.split('\n').collect();
+        // Pela tabela das linhas, uma de cada vez (sem copiar o texto inteiro).
+        let src = editor::MemoLines::new(self);
         // As linhas dentro de um bloco dobrado não aparecem.
-        let hidden = if self.folding { self.hidden_lines(&lines) } else { Vec::new() };
+        let hidden = if self.folding { self.hidden_lines(&src) } else { Vec::new() };
         let folds = self.folds.borrow();
-        for (number, line) in lines.iter().enumerate() {
+        for number in 0..editor::LineAccess::count(&src) {
+            let line = editor::LineAccess::line(&src, number).unwrap_or_default();
+            let line: &str = &line;
             let n = line.chars().count();
             if hidden.get(number).copied().unwrap_or(false) {
                 start += n + 1;
@@ -793,9 +848,20 @@ impl Memo {
     /// um fonte de 15 mil linhas leva poucos ms).
     const PROGRESSIVE_FROM: usize = 1 << 20;
 
+    /// O prazo de cada linha longa no realce (`highlight_line_budget_ms` do `CodeEditor`; 0: sem
+    /// prazo). Mudou: o realce recomeça, e as linhas marcadas como lentas são tentadas de novo.
+    pub fn set_line_budget_ms(&mut self, ms: f64) {
+        let ms = if ms.is_finite() { ms.max(0.0) } else { 0.0 };
+        if ms != self.line_budget_ms {
+            self.line_budget_ms = ms;
+            *self.highlight.borrow_mut() = None;
+            *self.incremental.borrow_mut() = Default::default();
+        }
+    }
+
     /// Os trechos coloridos de cada linha do texto de chave `key` (recalculados só quando o
     /// texto muda; a pintura já tem a chave).
-    fn spans_keyed(&self, key: u64) -> Rc<Vec<Vec<Span>>> {
+    fn spans_keyed(&self, key: u64) -> Rc<SpanLines> {
         if let Some((k, lang, spans)) = &*self.highlight.borrow() {
             if *k == key && *lang == self.syntax {
                 return spans.clone();
@@ -814,13 +880,14 @@ impl Memo {
         // milhão de linhas travava mais de um segundo ao abrir); o resto vem nos próximos.
         let grammar = matches!(slot.1, highlight::Highlight::Grammar { .. });
         let budget = (grammar || self.text.len() > Self::PROGRESSIVE_FROM).then(|| std::time::Duration::from_millis(Self::HIGHLIGHT_BUDGET_MS));
-        let text = self.text.as_str();
+        let text = &self.text;
         let line = |i: usize| {
-            let a = table[i].1;
+            let a = table.at(i).1;
             let b = table.get(i + 1).map_or(text.len(), |next| next.1 - 1);
-            &text[a..b]
+            text.slice(a, b)
         };
-        let (spans, done) = slot.1.resume(line, budget);
+        let line_budget = (self.line_budget_ms > 0.0).then(|| std::time::Duration::from_secs_f64(self.line_budget_ms / 1000.0));
+        let (spans, done) = slot.1.resume(line, budget, line_budget);
         self.highlight_pending.set(!done);
         if done {
             *self.highlight.borrow_mut() = Some((key, self.syntax.clone(), spans.clone()));
@@ -831,7 +898,7 @@ impl Memo {
     /// Início da linha (do texto) onde está o índice `index`.
     fn line_start(&self, index: usize) -> usize {
         let table = self.lines_of(self.text_key());
-        table[self.line_of(index)].0
+        table.at(self.line_of(index)).0
     }
 
     /// Enter num código: a quebra e o recuo da linha (mais um nível depois de abrir um
@@ -853,7 +920,7 @@ impl Memo {
     /// Shift+Tab: tira até 4 espaços do começo da linha do cursor.
     fn unindent(&mut self) -> bool {
         let start = self.line_start(self.caret);
-        let spaces = self.text[self.byte_at(start)..].chars().take(4).take_while(|c| *c == ' ').count();
+        let spaces = self.text.chars_from(self.byte_at(start)).take(4).take_while(|c| *c == ' ').count();
         if spaces == 0 {
             return false;
         }
@@ -865,7 +932,7 @@ impl Memo {
     }
 
     /// As linhas visuais medidas com o `Ui` (nos eventos).
-    fn rows_ui(&self, ctx: &EventCtx<'_>) -> Rc<Vec<Row>> {
+    fn rows_ui(&self, ctx: &EventCtx<'_>) -> Rc<Rows> {
         let style = self.text_style.borrow().clone();
         let mut measure = |s: &str| ctx.ui.measure_text(s, &style).width;
         self.rows(self.text_width.get(), &mut measure)
@@ -899,22 +966,22 @@ impl Memo {
     fn auto_widest(&self, font: u64, measure: &mut dyn FnMut(&str) -> f32) -> f32 {
         let key = self.text_key();
         let table = self.lines_of(key);
-        let text = self.text.as_str();
+        let text = &self.text;
         let line = |i: usize| {
-            let a = table[i].1;
+            let a = table.at(i).1;
             let b = table.get(i + 1).map_or(text.len(), |next| next.1 - 1);
-            &text[a..b]
+            text.slice(a, b)
         };
         let mut aw = self.auto_widths.borrow_mut();
         if aw.text != key || aw.font != font || aw.widths.len() != table.len() {
-            let widths: Vec<f32> = (0..table.len()).map(|i| measure(&expand_tabs(line(i)))).collect();
+            let widths: Vec<f32> = (0..table.len()).map(|i| measure(&expand_tabs(&line(i)))).collect();
             let widest = widths.iter().copied().fold(0.0f32, f32::max);
             *aw = AutoWidths { text: key, font, widths, pending: Vec::new(), widest: Some(widest) };
             return widest;
         }
         let mut fresh = 0.0f32;
         for i in std::mem::take(&mut aw.pending).into_iter().filter(|&i| i < table.len()) {
-            let w = measure(&expand_tabs(line(i)));
+            let w = measure(&expand_tabs(&line(i)));
             aw.widths[i] = w;
             fresh = fresh.max(w);
         }
@@ -944,7 +1011,7 @@ impl Memo {
 
     /// A linha visual do índice: a última que começa nele ou antes (numa quebra
     /// automática, o cursor fica no começo da linha de baixo).
-    fn row_of(rows: &[Row], index: usize) -> usize {
+    fn row_of(rows: &Rows, index: usize) -> usize {
         // Em ordem pelo começo: busca binária (andar a lista toda pesava num fonte enorme).
         rows.partition_point(|r| r.start <= index).saturating_sub(1)
     }
@@ -1056,11 +1123,11 @@ impl Memo {
         let new_nl = new.bytes().filter(|&c| c == b'\n').count();
         // As linhas de antes do trecho (os marcadores comparam com as de depois).
         let marks = !self.bookmarks.is_empty() && self.marks_key.get() == old_key && new_nl != lb - la;
-        let old_local = marks.then(|| self.text[table[la].1..line_end(lb)].to_string());
+        let old_local = marks.then(|| self.text.slice(table.at(la).1, line_end(lb)).into_owned());
         drop(table);
-        let removed = self.text[a..b].to_string();
+        let removed = self.text.slice(a, b).into_owned();
         let removed_chars = end - start;
-        self.text.replace_range(a..b, new);
+        self.text.replace(a, b, new);
         self.text_changed();
         let new_key = self.text_key();
         let dc = new.chars().count() as isize - removed_chars as isize;
@@ -1080,14 +1147,12 @@ impl Memo {
                     breaks.push((c, bytes));
                 }
             }
-            t.splice(la + 1..lb + 1, breaks);
-            for e in &mut t[la + 1 + new_nl..] {
-                *e = (shift(e.0, dc), shift(e.1, db));
-            }
+            t.splice(la + 1, lb + 1, breaks);
+            t.shift_from(la + 1 + new_nl, (dc, db));
             slot.0 = new_key;
             slot.1.clone()
         };
-        let new_len = table.last().map_or(0, |&(c, b)| c + self.text[b..].chars().count());
+        let new_len = table.last().map_or(0, |(c, b)| c + self.text.count_chars_from(b));
         // As linhas visuais (uma por linha do texto: sem quebra automática nem dobras).
         {
             let mut slot = self.rows_cache.borrow_mut();
@@ -1095,16 +1160,12 @@ impl Memo {
             if slot.0 == old_key && plain && slot.2.len() == old_lines {
                 let rows = Rc::make_mut(&mut slot.2);
                 let fresh = (la..=la + new_nl).map(|line| {
-                    let start = table[line].0;
+                    let start = table.at(line).0;
                     let end = table.get(line + 1).map_or(new_len, |next| next.0 - 1);
                     Row { start, end, line, folded: false }
                 });
-                rows.splice(la..=lb, fresh);
-                for r in &mut rows[la + 1 + new_nl..] {
-                    r.start = shift(r.start, dc);
-                    r.end = shift(r.end, dc);
-                    r.line = shift(r.line, dl);
-                }
+                rows.splice(la, lb + 1, fresh);
+                rows.shift_from(la + 1 + new_nl, (dc, dl));
                 slot.0 = new_key;
             }
         }
@@ -1151,7 +1212,7 @@ impl Memo {
         }
         // Os marcadores: comparam só as linhas do trecho, pelas pontas.
         if let Some(old_local) = old_local {
-            let new_local = &self.text[table[la].1..table.get(la + new_nl + 1).map_or(self.text.len(), |next| next.1 - 1)];
+            let new_local = self.text.slice(table.at(la).1, table.get(la + new_nl + 1).map_or(self.text.len(), |next| next.1 - 1));
             let (old_l, new_l): (Vec<&str>, Vec<&str>) = (old_local.split('\n').collect(), new_local.split('\n').collect());
             let prefix = old_l.iter().zip(&new_l).take_while(|(x, y)| x == y).count();
             let max_suffix = old_l.len().min(new_l.len()) - prefix;
@@ -1159,7 +1220,7 @@ impl Memo {
             self.move_marks(la + prefix, lb + 1 - suffix, la + new_l.len() - suffix, table.len());
         }
         if !self.bookmarks.is_empty() && self.marks_key.get() == old_key {
-            self.marks_text.replace_range(a..b, new);
+            self.marks_text.replace(a, b, new);
             self.marks_key.set(new_key);
         }
         (start, removed)
@@ -1206,8 +1267,8 @@ impl Memo {
         let word = |c: char| c.is_alphanumeric() || c == '_';
         let at = self.byte_at(index);
         let index = if at == self.text.len() { self.len() } else { index };
-        let before = self.text[..at].chars().rev().take_while(|c| word(*c)).count();
-        let after = self.text[at..].chars().take_while(|c| word(*c)).count();
+        let before = self.text.chars_before(at).take_while(|c| word(*c)).count();
+        let after = self.text.chars_from(at).take_while(|c| word(*c)).count();
         (index - before, index + after)
     }
 
@@ -1215,7 +1276,7 @@ impl Memo {
     /// isso pesava num fonte enorme).
     fn prev_word(&self, from: usize) -> usize {
         let from = from.min(self.len());
-        let mut back = self.text[..self.byte_at(from)].chars().rev().peekable();
+        let mut back = self.text.chars_before(self.byte_at(from)).peekable();
         let mut n = 0;
         while back.next_if(|c| c.is_whitespace()).is_some() {
             n += 1;
@@ -1228,7 +1289,7 @@ impl Memo {
 
     fn next_word(&self, from: usize) -> usize {
         let from = from.min(self.len());
-        let mut ahead = self.text[self.byte_at(from)..].chars().peekable();
+        let mut ahead = self.text.chars_from(self.byte_at(from)).peekable();
         let mut n = 0;
         while ahead.next_if(|c| !c.is_whitespace()).is_some() {
             n += 1;
@@ -1241,7 +1302,7 @@ impl Memo {
 
     /// O caractere `index` (pela tabela das linhas: sem contar o texto desde o começo).
     fn char_at(&self, index: usize) -> Option<char> {
-        self.text[self.byte_at(index)..].chars().next()
+        self.text.chars_from(self.byte_at(index)).next()
     }
 
     /// O caractere de `row` mais perto de `x` (pixels a partir do começo do texto da linha).
@@ -1274,9 +1335,9 @@ impl Memo {
         let lh = self.line_height.get().max(1.0);
         let rows = self.rows_ui(ctx);
         let r = (((p.y - origin.y + scroll.y) / lh).max(0.0) as usize).min(rows.len().saturating_sub(1));
-        let Some(&row) = rows.get(r) else { return 0 };
+        let Some(row) = rows.get(r) else { return 0 };
         let style = self.text_style.borrow().clone();
-        let row_width = ctx.ui.measure_text(&expand_tabs(self.slice(row.start, row.end)), &style).width;
+        let row_width = ctx.ui.measure_text(&expand_tabs(&self.slice(row.start, row.end)), &style).width;
         let x = p.x - origin.x + scroll.x - self.shift(row_width);
         self.index_in_row(ctx, row, x)
     }
@@ -1286,11 +1347,11 @@ impl Memo {
         let rows = self.rows_ui(ctx);
         let current = Self::row_of(&rows, self.caret);
         let style = self.text_style.borrow().clone();
-        let row = rows[current];
-        let x = ctx.ui.measure_text(&expand_tabs(self.slice(row.start, self.caret)), &style).width;
+        let row = rows.at(current);
+        let x = ctx.ui.measure_text(&expand_tabs(&self.slice(row.start, self.caret)), &style).width;
         let goal = *self.goal_x.get_or_insert(x);
         let target = (current as isize + lines).clamp(0, rows.len() as isize - 1) as usize;
-        let index = self.index_in_row(ctx, rows[target], goal);
+        let index = self.index_in_row(ctx, rows.at(target), goal);
         self.caret = index;
         if !extend {
             self.anchor = index;
@@ -1316,7 +1377,7 @@ impl Memo {
         // O texto inteiro vai como valor: só se alguém recebe (com um texto grande, a cópia era
         // o que mais custava por tecla).
         if ctx.ui.listens(ctx.id, "on_change") {
-            ctx.fire("on_change", EventArgs::Value(self.text.clone().into()));
+            ctx.fire("on_change", EventArgs::Value(self.text.to_string().into()));
         }
     }
 
@@ -1330,7 +1391,8 @@ impl Memo {
         let caret = self.caret;
         let to_chars = |text: &str, byte: usize| text[..byte].chars().count();
         if self.spellcheck {
-            let text = &self.text;
+            let text = self.text.contents();
+            let text = text.as_ref();
             self.misspelled = engine
                 .check(text, &self.language)
                 .into_iter()
@@ -1343,7 +1405,8 @@ impl Memo {
         // No fim de uma palavra (o que vem depois não é letra), sem seleção.
         let next = self.char_at(caret);
         if self.autocomplete && typing && !self.has_selection() && next.is_none_or(|c| !aylis_core::textassist::is_word_char(c)) {
-            let before = &self.text[..self.byte_at(caret)];
+            let before = self.text.slice(0, self.byte_at(caret));
+            let before = before.as_ref();
             let typed = aylis_core::textassist::word_before(before).to_string();
             if typed.chars().count() >= 2 {
                 let lower = typed.to_lowercase();
@@ -1426,7 +1489,7 @@ impl Memo {
         // Pela tabela das linhas (sem andar o texto até a linha).
         let table = self.lines_of(self.text_key());
         let len = self.len();
-        let Some(&(start, _)) = table.get(line.max(1) - 1) else {
+        let Some((start, _)) = table.get(line.max(1) - 1) else {
             self.select(len, len);
             return;
         };
@@ -1466,7 +1529,7 @@ impl Memo {
             let (text, grows) = match ui.get_mut::<Memo>(id) {
                 Some(memo) => {
                     memo.replace_chars(start, end, choice);
-                    (listens.then(|| memo.text.clone()), memo.base.auto_size())
+                    (listens.then(|| memo.text.to_string()), memo.base.auto_size())
                 }
                 None => return,
             };
@@ -1590,7 +1653,7 @@ impl Memo {
     /// Põe o cursor no começo da linha `line` (a partir de 0) do texto; a próxima pintura
     /// rola até ela (mesmo sem o foco).
     pub fn go_to_line(&mut self, line: usize) {
-        let index = self.lines_of(self.text_key()).get(line).map_or(self.len(), |&(c, _)| c);
+        let index = self.lines_of(self.text_key()).get(line).map_or(self.len(), |(c, _)| c);
         self.caret = index;
         self.anchor = index;
         self.goal_x = None;
@@ -1648,7 +1711,7 @@ impl Component for Memo {
 
     properties! {
         overscroll: aylis_core::Overscroll => "Behavior",
-        text: String => "Data",
+        text: TextBuffer => "Data",
         placeholder: String => "Appearance",
         border: bool => "Appearance",
         plain: bool => "Appearance",
@@ -1707,6 +1770,10 @@ impl Component for Memo {
         if !self.suggestions_visible() && matches!(event.key, Key::Up | Key::Down | Key::Home | Key::End | Key::PageUp | Key::PageDown) {
             self.tip = None;
             self.signature = None;
+        }
+        // Antes dos marcadores: a segunda tecla do Ctrl+K pode ser o Ctrl+0 de um deles.
+        if self.fold_chord_key(ctx, event) {
+            return;
         }
         if self.code_editing && self.marks_key(ctx, event) {
             return;
@@ -1786,7 +1853,7 @@ impl Component for Memo {
             Key::Home | Key::End => {
                 // Começo ou fim da linha visual.
                 let rows = self.rows_ui(ctx);
-                let row = rows[Self::row_of(&rows, self.caret)];
+                let row = rows.at(Self::row_of(&rows, self.caret));
                 let to = if event.key == Key::Home {
                     row.start
                 } else {
@@ -1944,7 +2011,7 @@ impl Component for Memo {
         if gutter > 0.0 && event.position.x < self.origin.get().x {
             let lh = self.line_height.get().max(1.0);
             let r = ((event.position.y - self.origin.get().y + self.scroll.get().y) / lh).floor().max(0.0) as usize;
-            if let Some(row) = self.rows_ui(ctx).get(r).copied() {
+            if let Some(row) = self.rows_ui(ctx).get(r) {
                 let fold_column = self.folding && self.code_editing && event.position.x >= self.origin.get().x - editor::FOLD_WIDTH;
                 if fold_column {
                     if self.toggle_fold(row.line) {
@@ -1989,7 +2056,7 @@ impl Component for Memo {
                 // a linha do texto inteira (de Enter a Enter)
                 let table = self.lines_of(self.text_key());
                 let line = self.line_of(index);
-                self.anchor = table[line].0;
+                self.anchor = table.at(line).0;
                 self.caret = table.get(line + 1).map_or(self.len(), |next| next.0 - 1);
             }
             _ => {
@@ -2123,9 +2190,9 @@ impl Component for Memo {
     fn property_changed(&mut self, ctx: &mut EventCtx<'_>, name: &str) {
         // O `char_case` vale também para o texto gravado pelo código (e ao mudar a regra).
         if matches!(name, "text" | "char_case") && self.char_case != aylis_core::CharCase::Normal {
-            let cased = self.char_case.apply(&self.text);
-            if cased != self.text {
-                self.text = cased;
+            let cased = self.char_case.apply(&self.text.contents());
+            if self.text != cased {
+                self.text = TextBuffer::from(cased);
                 self.text_changed();
             }
         }
@@ -2283,11 +2350,11 @@ impl Memo {
             let mut measure = |t: &str| canvas.measure_text(t, &style).width;
             self.rows(inner.width, &mut measure)
         };
-        let width_of = |canvas: &mut dyn Canvas, a: usize, b: usize| canvas.measure_text(&expand_tabs(self.slice(a, b)), &style).width;
+        let width_of = |canvas: &mut dyn Canvas, a: usize, b: usize| canvas.measure_text(&expand_tabs(&self.slice(a, b)), &style).width;
 
         // Rola para manter o cursor visível.
         let crow = Self::row_of(&rows, self.caret);
-        let row = rows[crow];
+        let row = rows.at(crow);
         // Alinhado à esquerda, a largura da linha não muda nada: numa linha enorme (um JSON
         // minificado), medir a linha inteira a cada quadro custava mais que a pintura.
         let leading = matches!(self.h_align, TextAlign::Leading | TextAlign::Justify);
@@ -2300,6 +2367,7 @@ impl Memo {
                 // Na linha enorme, pelos blocos: o bloco do cursor e o pedaço até ele.
                 let x = if leading && row.end - row.start > LONG_ROW {
                     let line = self.slice(row.start, row.end);
+                    let line = line.as_ref();
                     let blocks = self.blocks_of(key, row.start, caret_key.2, line, &mut |s: &str| canvas.measure_text(&expand_tabs(s), &style).width);
                     x_of_char(&blocks, line, self.caret - row.start, &mut |s: &str| canvas.measure_text(&expand_tabs(s), &style).width)
                 } else {
@@ -2346,7 +2414,7 @@ impl Memo {
         // é medido de novo; medir 50 MB de texto a cada tecla levava 16 s).
         let line_width = |canvas: &mut dyn Canvas, a: usize, b: usize| {
             if b - a > LONG_ROW {
-                self.blocks_of(key, a, font_key(&style), self.slice(a, b), &mut |s: &str| canvas.measure_text(&expand_tabs(s), &style).width).last().map_or(0.0, |x| x.2)
+                self.blocks_of(key, a, font_key(&style), &self.slice(a, b), &mut |s: &str| canvas.measure_text(&expand_tabs(s), &style).width).last().map_or(0.0, |x| x.2)
             } else {
                 width_of(canvas, a, b)
             }
@@ -2367,7 +2435,7 @@ impl Memo {
             if cached.0 != font || cached.1 != key {
                 // Mede só as linhas mais compridas em caracteres (medir as milhares de um
                 // fonte a cada tecla era o que mais pesava): a mais larga está entre elas.
-                let mut longest: Vec<&Row> = rows.iter().collect();
+                let mut longest: Vec<Row> = rows.iter().collect();
                 let top = longest.len().min(8);
                 if top > 0 {
                     longest.select_nth_unstable_by_key(top - 1, |r| std::cmp::Reverse(r.end - r.start));
@@ -2381,7 +2449,7 @@ impl Memo {
                 let lines = std::mem::take(&mut cached.3);
                 for line in lines.into_iter().filter(|&l| l < table.len()) {
                     let end = table.get(line + 1).map_or(len, |next| next.0 - 1);
-                    cached.2 = cached.2.max(line_width(canvas, table[line].0, end));
+                    cached.2 = cached.2.max(line_width(canvas, table.at(line).0, end));
                 }
             }
             cached.2
@@ -2429,15 +2497,18 @@ impl Memo {
         let occurrences = if focused { self.occurrences(view.0, view.1) } else { Vec::new() };
         let brackets = if focused && self.code_editing { self.matching_bracket_cached() } else { None };
         // A linha visual de uma linha do texto (com blocos dobrados elas não batem).
-        let row_of_line = |line: usize| rows.iter().position(|r| r.line == line);
+        let row_of_line = |line: usize| Some(rows.partition_point(|r| r.line < line)).filter(|&i| rows.get(i).is_some_and(|r| r.line == line));
         if let Some(r) = self.exec_line.and_then(|line| row_of_line(line.saturating_sub(1))) {
             // Onde o programa parou (amarelo, como nos depuradores).
             let y = inner.y + r as f32 * lh - scroll.y;
             canvas.fill_rect(RectF::new(inner.x, y, inner.width, lh), 0.0, &Brush::Solid(aylis_core::Color::rgb(0xFF, 0xD5, 0x4F).with_opacity(if ctx.theme.dark { 0.28 } else { 0.45 })));
             // A nota do depurador, depois do texto da última linha visual dela.
-            let last = self.exec_line.and_then(|line| rows.iter().rposition(|row| row.line == line.saturating_sub(1)));
+            let last = self.exec_line.and_then(|line| {
+                let line = line.saturating_sub(1);
+                rows.partition_point(|row| row.line <= line).checked_sub(1).filter(|&i| rows.at(i).line == line)
+            });
             if let Some(last) = last.filter(|_| !self.exec_note.is_empty()) {
-                let row = rows[last];
+                let row = rows.at(last);
                 let x = inner.x - scroll.x + width_of(canvas, row.start, row.end) + style.font.size * 2.0;
                 let y = inner.y + last as f32 * lh - scroll.y;
                 let mut note = style.clone();
@@ -2453,14 +2524,14 @@ impl Memo {
             let y = inner.y + caret_y - scroll.y;
             canvas.fill_rect(RectF::new(inner.x, y, inner.width, lh), 0.0, &Brush::Solid(ct.map_or(style.color.with_opacity(0.05), |t| t.line_highlight())));
         }
-        for (i, row) in rows.iter().enumerate().skip(first).take(visible + 1) {
+        for (i, row) in (first..).zip(rows.iter_from(first)).take(visible + 1) {
             let y = inner.y + i as f32 * lh - scroll.y;
             // A linha enorme alinhada à esquerda: sem medir a linha inteira, e o texto só da
             // parte à vista (veja `visible_part`).
             let long = leading && !trim && !row.folded && row.end - row.start > LONG_ROW;
             let row_width = if long { 0.0 } else { width_of(canvas, row.start, row.end) };
             // Os blocos medidos da linha enorme (guardados entre os quadros).
-            let blocks = long.then(|| self.blocks_of(key, row.start, font_key(&text_style), self.slice(row.start, row.end), &mut |s: &str| canvas.measure_text(&expand_tabs(s), &text_style).width));
+            let blocks = long.then(|| self.blocks_of(key, row.start, font_key(&text_style), &self.slice(row.start, row.end), &mut |s: &str| canvas.measure_text(&expand_tabs(s), &text_style).width));
             let x = inner.x - scroll.x + self.shift(row_width);
             let mut selected_rect = None;
             // Com o menu de texto aberto (ele tem o foco), a seleção continua à vista.
@@ -2507,9 +2578,10 @@ impl Memo {
             } else {
                 (row.start, row.end)
             };
-            let marks_line = blocks.as_ref().map(|b| (&b[..], self.slice(row.start, row.end)));
+            let row_text = self.slice(row.start, row.end);
+            let marks_line = blocks.as_ref().map(|b| (&b[..], row_text.as_ref()));
             self.paint_row_marks(canvas, ctx, &text_style, (row.start, row.end), window, marks_line, x, y, lh, &occurrences, brackets);
-            let line = expand_tabs(self.slice(row.start, row.end)).into_owned();
+            let line = expand_tabs(&row_text).into_owned();
             if line.is_empty() {
                 continue;
             }
@@ -2636,7 +2708,7 @@ impl Memo {
                 // Os outros cursores.
                 for &(_, ec) in &self.extra {
                     let r = Self::row_of(&rows, ec);
-                    let row = rows[r];
+                    let row = rows.at(r);
                     let ex = inner.x - scroll.x + width_of(canvas, row.start, ec.max(row.start).min(row.end)) + self.shift(width_of(canvas, row.start, row.end));
                     let ey = inner.y + r as f32 * lh - scroll.y;
                     crate::edit::draw_caret(canvas, self.caret_style, ex, ey + 3.0, lh - 6.0, char_w, self.caret_width, color, halo);
@@ -2653,7 +2725,7 @@ impl Memo {
             .then(|| {
                 let mut at = |i: usize| {
                     let r = Self::row_of(&rows, i);
-                    let row = rows[r];
+                    let row = rows.at(r);
                     let x = inner.x - scroll.x + width_of(canvas, row.start, i.max(row.start).min(row.end)) + self.shift(width_of(canvas, row.start, row.end));
                     let bottom = inner.y + (r + 1) as f32 * lh - scroll.y;
                     let shown = bottom > inner.y && bottom <= inner.bottom() + 1.0 && x >= inner.x - 1.0 && x <= inner.right() + 1.0;
@@ -2687,12 +2759,12 @@ impl Memo {
         let caret_screen = PointF::new(inner.x - scroll.x + caret_x, inner.y + caret_y - scroll.y);
         let tip_at = self.tip.as_ref().map(|&(_, at)| {
             let r = Self::row_of(&rows, at);
-            let row = rows[r];
+            let row = rows.at(r);
             PointF::new(inner.x - scroll.x + width_of(canvas, row.start, at.max(row.start).min(row.end)), inner.y + r as f32 * lh - scroll.y)
         });
         if mini > 0.0 {
             let area = RectF::new(inner.right(), inner.y, mini - BAR_WIDTH - 2.0, inner.height);
-            self.paint_minimap(canvas, ctx, area, &rows, spans.as_ref().map(|s| s.as_slice()), lh, scroll.y, inner.height, key);
+            self.paint_minimap(canvas, ctx, area, &rows, spans.as_deref(), lh, scroll.y, inner.height, key);
         }
         self.paint_popups(canvas, ctx, &style, caret_screen, lh, inner, tip_at);
         if gutter > 0.0 {
@@ -2711,17 +2783,18 @@ impl Memo {
                     let bottom = rows.get((first + visible).min(rows.len().saturating_sub(1))).map_or(top.line, |r| r.line);
                     let end = (bottom + 1 + FOLD_LOOKAHEAD).min(table.len());
                     let line = |i: usize| {
-                        let a = table[i].1;
+                        let a = table.at(i).1;
                         let b = table.get(i + 1).map_or(self.text.len(), |next| next.1 - 1);
-                        &self.text[a..b]
+                        self.text.slice(a, b)
                     };
-                    (top.line, (top.line..end).map(line).collect::<Vec<&str>>())
+                    (top.line, (top.line..end).map(line).collect::<Vec<_>>())
                 }
                 _ => (0, Vec::new()),
             };
+            let window: Vec<&str> = window.iter().map(|l| l.as_ref()).collect();
             for i in first..(first + visible + 1).min(rows.len()) {
                 let y = inner.y + i as f32 * lh - scroll.y;
-                let row = rows[i];
+                let row = rows.at(i);
                 // A seta de dobrar: sempre na dobrada; nas que abrem bloco, de leve.
                 if fold_w > 0.0 && (row.folded || row.line.checked_sub(window_start).is_some_and(|l| editor::fold_end(&window, l).is_some())) {
                     let color = if row.folded { style.color } else { muted.with_opacity(0.55) };
@@ -2828,24 +2901,24 @@ mod splice_tests {
 
     fn memo(text: &str) -> Memo {
         let mut m = Memo::default();
-        m.text = text.to_string();
+        m.text = text.into();
         m
     }
 
     /// A tabela, as linhas visuais e o realce feitos do zero para o texto de agora.
     fn rebuilt(m: &Memo) -> (Vec<(usize, usize)>, Vec<Row>, Vec<Vec<Span>>) {
-        let fresh = Memo { syntax: m.syntax.clone(), ..memo(&m.text) };
-        let table = fresh.lines_of(fresh.text_key()).as_ref().clone();
-        let rows = fresh.rows(0.0, &mut |_| 0.0).as_ref().clone();
-        (table, rows, syntax::highlight(&m.syntax, &m.text))
+        let fresh = Memo { syntax: m.syntax.clone(), ..memo(&m.text.to_string()) };
+        let table = fresh.lines_of(fresh.text_key()).to_vec();
+        let rows = fresh.rows(0.0, &mut |_| 0.0).to_vec();
+        (table, rows, syntax::highlight(&m.syntax, &m.text.contents()))
     }
 
     /// O que a pintura usa, acertado pelas edições (sem refazer do zero).
     fn current(m: &Memo) -> (Vec<(usize, usize)>, Vec<Row>, Vec<Vec<Span>>) {
         let key = m.text_key();
-        let table = m.lines_of(key).as_ref().clone();
-        let rows = m.rows(0.0, &mut |_| 0.0).as_ref().clone();
-        (table, rows, m.spans_keyed(key).as_ref().clone())
+        let table = m.lines_of(key).to_vec();
+        let rows = m.rows(0.0, &mut |_| 0.0).to_vec();
+        (table, rows, m.spans_keyed(key).to_vec())
     }
 
     #[test]
@@ -2975,3 +3048,4 @@ mod splice_tests {
         assert_eq!(m.bookmarks().iter().map(|b| b.line).collect::<Vec<_>>(), vec![2, 2]);
     }
 }
+

@@ -23,6 +23,7 @@ fn the_catalog_enums_are_in_the_prelude() {
     let _: Option<aylis::prelude::CharCase> = None;
     let _: Option<aylis::prelude::ChartKind> = None;
     let _: Option<aylis::prelude::CloseAction> = None;
+    let _: Option<aylis::prelude::ColorOutput> = None;
     let _: Option<aylis::prelude::ColumnKind> = None;
     let _: Option<aylis::prelude::ComboArrow> = None;
     let _: Option<aylis::prelude::CursorConfine> = None;
@@ -61,6 +62,7 @@ fn the_catalog_enums_are_in_the_prelude() {
     let _: Option<aylis::prelude::RepeatMode> = None;
     let _: Option<aylis::prelude::Ringtone> = None;
     let _: Option<aylis::prelude::Rounding> = None;
+    let _: Option<aylis::prelude::ScopeKind> = None;
     let _: Option<aylis::prelude::ScreenOrientation> = None;
     let _: Option<aylis::prelude::ScrollBarMode> = None;
     let _: Option<aylis::prelude::SelectionMode> = None;

@@ -20,6 +20,7 @@ Janela. Pinta o fundo com o estilo `Form` do tema.
 | `shape_path` | Contorno da forma | texto | O contorno com `window_shape = path`, no formato do `d` do SVG (`M 100 0 L 200 100 L 100 200 L 0 100 Z`: um losango). Os limites do contorno viram os do form: as coordenadas podem estar em qualquer escala, e o contorno acompanha quando o form muda de tamanho. Inválido ou vazio: o retângulo. |
 | `window_opacity` | Opacidade da janela | número | A transparência da janela inteira, com a moldura (1 = opaca, 0,5 = metade). Windows; nas outras plataformas, sem efeito. Para o fundo transparente com os controles opacos, use `transparent`. |
 | `zoom` | Zoom | número | O zoom deste form (1 = normal), vezes o do app (`Ui::set_zoom`): tudo nele fica maior ou menor e o layout se refaz no espaço da janela. |
+| `color_output` | Profundidade da cor na tela | um de: `standard`, `deep`, `hdr` | Quantos tons de cada cor a janela manda ao monitor: `standard` (8 bits), `deep` (10 bits, para os monitores de diagnóstico e de edição de imagem) ou `hdr` (com o HDR ligado no sistema, os controles no brilho de sempre e o vídeo HDR acima dele). O desenho é o mesmo; sem suporte na plataforma ou no monitor, sai no que der (10 ou 8 bits). |
 
 ### Comportamento
 

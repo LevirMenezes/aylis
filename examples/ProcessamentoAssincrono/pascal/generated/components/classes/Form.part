@@ -79,6 +79,8 @@
     procedure SetPresent(Value: TFormPresent);
     function GetBlendCompositor: TFormBlendCompositor;
     procedure SetBlendCompositor(Value: TFormBlendCompositor);
+    function GetColorOutput: TColorOutput;
+    procedure SetColorOutput(Value: TColorOutput);
     function GetSpanMonitors: Boolean;
     procedure SetSpanMonitors(Value: Boolean);
     function GetPhysicalPixels: Boolean;
@@ -360,6 +362,7 @@
     property Gpu: string read GetGpu write SetGpu;
     property Present: TFormPresent read GetPresent write SetPresent;
     property BlendCompositor: TFormBlendCompositor read GetBlendCompositor write SetBlendCompositor;
+    property ColorOutput: TColorOutput read GetColorOutput write SetColorOutput;
     property SpanMonitors: Boolean read GetSpanMonitors write SetSpanMonitors;
     property PhysicalPixels: Boolean read GetPhysicalPixels write SetPhysicalPixels;
     property ActivateOnShow: Boolean read GetActivateOnShow write SetActivateOnShow;
@@ -864,6 +867,16 @@ end;
 procedure TForm.SetBlendCompositor(Value: TFormBlendCompositor);
 begin
   SetProp('blend_compositor', TJSONString.Create(FormBlendCompositorNames[Value]));
+end;
+
+function TForm.GetColorOutput: TColorOutput;
+begin
+  Result := ColorOutputOf(GetProp('color_output'));
+end;
+
+procedure TForm.SetColorOutput(Value: TColorOutput);
+begin
+  SetProp('color_output', TJSONString.Create(ColorOutputNames[Value]));
 end;
 
 function TForm.GetSpanMonitors: Boolean;

@@ -74,6 +74,7 @@ fn rgba_of(image: &Image) -> Result<(u32, u32, Vec<u8>), String> {
             p.chunks_exact_mut(4).for_each(|px| px.swap(0, 2));
             Ok((*width, *height, p))
         }
+        ImageSource::Rgba16 { width, height, pixels } => Ok((*width, *height, crate::image::rgba16_to_rgba8(pixels))),
         ImageSource::Encoded(_) => Err("o cursor precisa da imagem em pixels (RGBA ou BGRA), não de um arquivo codificado".into()),
     }
 }

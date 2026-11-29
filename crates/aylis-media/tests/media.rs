@@ -448,3 +448,81 @@ fn the_decoder_choice_reaches_the_decoder_before_it_opens() {
     assert_eq!(*CHOSEN.lock().unwrap(), Some(VideoDecode::Cpu));
     assert!(ui.set_prop(player, "decoder", "placa").is_err(), "só auto, gpu ou cpu");
 }
+
+/// A correção de cor (decisão de 29/11) num decodificador que não corrige na placa: o player
+/// corrige os pixels na CPU, com a mesma conta. O lift de 0,5 leva o preto do primeiro quadro
+/// ao meio; sem correção, ele volta ao preto.
+#[test]
+fn the_player_grades_on_the_cpu_when_the_decoder_does_not() {
+    register_decoder(RampFactory);
+    let mut ui = Ui::new();
+    aylis_controls::register(&mut ui);
+    register(&mut ui);
+    let form = ui.add_root(Form::new("v", 200.0, 120.0));
+    let player = ui.add(VideoPlayer::new("teste.rampa"), form);
+    ui.control_mut(player).unwrap().set_rect(0.0, 0.0, 200.0, 120.0);
+    ui.set_prop(player, "color_lift", 0.5).unwrap();
+    ui.set_time(10.0);
+    // A primeira pintura passa a correção à thread do vídeo, antes do primeiro quadro.
+    shown(&mut ui, form);
+    VideoPlayer::play(&mut ui, player).unwrap();
+    wait_ready(&mut ui, player);
+    settle();
+    assert_eq!(shown(&mut ui, form), Some(128), "o preto com o lift de 0,5");
+    // Pausado, a correção nova aparece no quadro da tela (o vídeo decodifica de novo).
+    VideoPlayer::pause(&mut ui, player);
+    ui.set_prop(player, "color_lift", 0.25).unwrap();
+    shown(&mut ui, form);
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    settle();
+    assert_eq!(shown(&mut ui, form), Some(64), "pausado, com o lift de 0,25");
+    // O LUT que não existe não derruba nada: fica sem ele.
+    ui.set_prop(player, "color_lut", "nao_existe.cube").unwrap();
+    assert!(shown(&mut ui, form).is_some());
+}
+
+/// A imagem que o `VideoScope` desenhou (a última do canvas: ele é pintado depois do player).
+fn scope_image(ui: &mut Ui, form: ComponentId) -> Option<Vec<u8>> {
+    let mut probe = Probe::default();
+    ui.request_repaint();
+    ui.paint(form, &mut probe);
+    probe.last.and_then(|i| match i.source() {
+        ImageSource::Rgba { pixels, .. } => Some(pixels.clone()),
+        _ => None,
+    })
+}
+
+/// O escopo acompanha o quadro do player: muda quando o quadro muda, inclusive pausado com
+/// uma correção nova (o player avisa quem acompanha).
+#[test]
+fn the_scope_follows_the_frame_of_the_player() {
+    register_decoder(RampFactory);
+    let mut ui = Ui::new();
+    aylis_controls::register(&mut ui);
+    register(&mut ui);
+    let form = ui.add_root(Form::new("v", 400.0, 120.0));
+    let player = ui.add(VideoPlayer::new("teste.rampa"), form);
+    ui.control_mut(player).unwrap().set_rect(0.0, 0.0, 200.0, 120.0);
+    let scope = ui.add(VideoScope::new(player, ScopeKind::Histogram), form);
+    ui.control_mut(scope).unwrap().set_rect(200.0, 0.0, 200.0, 120.0);
+    ui.set_time(10.0);
+    VideoPlayer::play(&mut ui, player).unwrap();
+    wait_ready(&mut ui, player);
+    settle();
+    let first = scope_image(&mut ui, form).expect("o escopo desenhou");
+    ui.set_time(10.35);
+    settle();
+    scope_image(&mut ui, form);
+    let later = scope_image(&mut ui, form).expect("o escopo desenhou");
+    assert_ne!(first, later, "outro quadro, outro histograma");
+    // Pausado, com o lift: o quadro é refeito, o player avisa, o escopo muda.
+    VideoPlayer::pause(&mut ui, player);
+    ui.set_prop(player, "color_lift", 0.5).unwrap();
+    scope_image(&mut ui, form);
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    settle();
+    ui.process_posted();
+    scope_image(&mut ui, form);
+    let graded = scope_image(&mut ui, form).expect("o escopo desenhou");
+    assert_ne!(later, graded, "a correção nova aparece no escopo pausado");
+}

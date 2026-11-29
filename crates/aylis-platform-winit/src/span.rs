@@ -445,7 +445,7 @@ impl App {
             }
         }
         #[cfg(not(web))]
-        let (window, backend) = crate::create_backend(event_loop, attributes, self.options.renderer, &self.renderer, self.piece_gpu(form, true), self.present_mode(form))?;
+        let (window, backend) = crate::create_backend(event_loop, attributes, self.options.renderer, &self.renderer, self.piece_gpu(form, true), self.present_mode(form), self.color_output(form))?;
         #[cfg(web)]
         let (window, backend) = crate::create_backend(event_loop, attributes, self.options.renderer)?;
         // O `WindowSettings` do form vale nos pedaços também.

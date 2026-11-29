@@ -30,6 +30,8 @@ mod image;
 mod lists;
 pub mod looks;
 mod memo;
+mod text_buffer;
+mod shifted;
 mod code_editor;
 mod tab_strip;
 pub mod search;
@@ -94,6 +96,7 @@ pub use lists::{LIST_VIEW_ITEM, ListBox, ListItem, ListView, RadioGroup, TREE_NO
 pub use code_editor::CodeEditor;
 pub use tab_strip::{Tab, TabDrop, TabMove, TabStrip};
 pub use memo::{Bookmark, Diagnostic, Memo, Suggestion, block_end};
+pub use text_buffer::TextBuffer;
 pub use navigation::{AvatarGroup, BottomNavigation, BottomSheet, Carousel, NavigationDrawer, SpeedDial};
 pub use number::{NumberBox, TrackBar};
 pub use platform::{

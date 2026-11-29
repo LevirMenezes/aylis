@@ -145,10 +145,27 @@ pub(crate) struct Reduced {
     lo: f64,
     hi: f64,
     min_pos: f64,
-    /// A faixa de índices e as colunas da última redução, e os índices escolhidos.
+    /// A faixa de índices, as colunas e a janela do zoom da última redução, e os índices
+    /// escolhidos.
     range: (usize, usize),
     columns: usize,
+    window: (u64, u64),
     picked: Vec<usize>,
+}
+
+/// O primeiro índice em `0..len` em que `before` deixa de valer (`before` é verdadeiro e depois
+/// falso, como no `partition_point`).
+fn partition(len: usize, before: impl Fn(usize) -> bool) -> usize {
+    let (mut lo, mut hi) = (0, len);
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        if before(mid) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
 }
 
 /// Os extremos da série (guardados por versão dos dados).
@@ -209,7 +226,9 @@ pub(super) fn paint(chart: &Chart, canvas: &mut dyn Canvas, ctx: &PaintCtx<'_>, 
     let n = chart.points();
     // Dispersão antiga: sem X nos pontos, a 1ª série é o X das outras.
     let legacy_x = kind == ChartKind::Scatter && data.len() >= 2 && data.iter().all(|s| s.x.is_empty());
-    let times: Option<Vec<Option<f64>>> = chart.time_axis.then(|| chart.data_labels.iter().map(|l| parse_time(l)).collect());
+    // As datas dos rótulos, lidas uma vez por versão dos dados (`Chart::times`).
+    let times_info = chart.time_axis.then(|| chart.times());
+    let times: Option<&[Option<f64>]> = times_info.as_ref().map(|t| t.values.as_slice());
     let numeric = matches!(kind, ChartKind::Scatter | ChartKind::Bubble) || data.iter().any(|s| !s.hidden && matches!(draw_of(kind, s), Draw::Scatter | Draw::Bubble) && !s.x.is_empty());
     // Os pontos de cada série visível.
     let mut series_pts: Vec<(usize, Draw, Vec<Point>)> = Vec::new();
@@ -217,7 +236,8 @@ pub(super) fn paint(chart: &Chart, canvas: &mut dyn Canvas, ctx: &PaintCtx<'_>, 
     // redução por pixel na janela do zoom; aqui, só os extremos da série inteira. Na animação
     // (os valores mudam a cada quadro), sem guardar.
     let animating = !chart.anim_from.borrow().is_empty();
-    let reducible = !legacy_x && !numeric && times.is_none() && !stacked(kind);
+    // No eixo de datas, só com todas as datas lá e em ordem (o X cresce com o índice).
+    let reducible = !legacy_x && !numeric && !stacked(kind) && times_info.as_ref().is_none_or(|t| t.ordered);
     // (posição em `series_pts`, a série, os extremos)
     let mut pending: Vec<(usize, usize, (f64, f64, f64))> = Vec::new();
     for (si, s) in data.iter().enumerate() {
@@ -225,7 +245,7 @@ pub(super) fn paint(chart: &Chart, canvas: &mut dyn Canvas, ctx: &PaintCtx<'_>, 
             continue;
         }
         let draw = draw_of(kind, s);
-        if reducible && matches!(draw, Draw::Line | Draw::Area) && s.values.len() as f64 > REDUCE_ABOVE * area.width.max(1.0) as f64 {
+        if reducible && matches!(draw, Draw::Line | Draw::Area) && s.values.len() as f64 > REDUCE_ABOVE * area.width.max(1.0) as f64 && times.is_none_or(|t| s.values.len() <= t.len()) {
             let cached = (!animating)
                 .then(|| chart.reduced.borrow().iter().find(|r| r.version == chart.data_version && r.series == si).map(|r| (r.lo, r.hi, r.min_pos)))
                 .flatten();
@@ -335,34 +355,56 @@ pub(super) fn paint(chart: &Chart, canvas: &mut dyn Canvas, ctx: &PaintCtx<'_>, 
         *chart.published_range.borrow_mut() = None;
     }
     // As linhas enormes: os pontos da janela do zoom, reduzidos por coluna de pixel (a área
-    // é mais larga que o desenho: a coluna nunca é mais grossa que um pixel).
+    // é mais larga que o desenho: a coluna nunca é mais grossa que um pixel). No eixo de
+    // categorias o X é o índice; no de datas, a data do rótulo (em ordem: a janela vira uma
+    // busca binária).
     if !pending.is_empty() {
         let (w0, w1) = chart.window.get();
         let span = (w1 - w0).max(1e-6);
         let total = n.max(1) as f64;
         let columns = (area.width.ceil() as usize).max(1);
+        // A fração do eixo X (0 a 1) de cada índice.
+        let frac = |i: usize| -> f64 {
+            match (x_axis, times) {
+                (XAxis::Time(lo, hi), Some(t)) => (t[i].unwrap_or(lo) - lo) / (hi - lo).max(1e-12),
+                _ => (i as f64 + 0.5) / total,
+            }
+        };
+        let window_bits = (w0.to_bits(), w1.to_bits());
         let mut cache = chart.reduced.borrow_mut();
         cache.retain(|r| r.version == chart.data_version);
         for &(at, si, (lo, hi, min_pos)) in &pending {
             let values = &data[si].values;
-            // Um ponto a mais de cada lado: a linha chega até a borda.
-            let first = ((w0 * total - 0.5).floor() as isize - 1).clamp(0, values.len() as isize - 1) as usize;
-            let last = ((w1 * total - 0.5).ceil() as isize + 1).clamp(first as isize, values.len() as isize - 1) as usize;
-            let column = |i: usize| ((((i as f64 + 0.5) / total - w0) / span * columns as f64).floor().max(0.0) as usize).min(columns - 1);
+            let len = values.len();
+            // A faixa à vista, com um ponto a mais de cada lado (a linha chega até a borda).
+            let (first, last) = match (x_axis, times) {
+                (XAxis::Time(..), Some(_)) => {
+                    let first = partition(len, |i| frac(i) < w0).saturating_sub(1);
+                    let last = partition(len, |i| frac(i) <= w1).min(len - 1).max(first);
+                    (first, last)
+                }
+                _ => {
+                    let first = ((w0 * total - 0.5).floor() as isize - 1).clamp(0, len as isize - 1) as usize;
+                    let last = ((w1 * total - 0.5).ceil() as isize + 1).clamp(first as isize, len as isize - 1) as usize;
+                    (first, last)
+                }
+            };
+            let column = |i: usize| (((frac(i) - w0) / span * columns as f64).floor().max(0.0) as usize).min(columns - 1);
             let reuse = if animating {
                 None
             } else {
-                cache.iter().find(|r| r.series == si && r.range == (first, last) && r.columns == columns).map(|r| r.picked.clone())
+                cache.iter().find(|r| r.series == si && r.range == (first, last) && r.columns == columns && r.window == window_bits).map(|r| r.picked.clone())
             };
             let picked = reuse.unwrap_or_else(|| {
                 let picked = reduce(values, first, last, columns, column);
                 if !animating {
                     cache.retain(|r| r.series != si);
-                    cache.push(Reduced { version: chart.data_version, series: si, lo, hi, min_pos, range: (first, last), columns, picked: picked.clone() });
+                    cache.push(Reduced { version: chart.data_version, series: si, lo, hi, min_pos, range: (first, last), columns, window: window_bits, picked: picked.clone() });
                 }
                 picked
             });
-            series_pts[at].2 = picked.into_iter().map(|i| Point { index: i, x: i as f64, y: values[i], base: 0.0 }).collect();
+            let x_of = |i: usize| times.and_then(|t| t[i]).unwrap_or(i as f64);
+            series_pts[at].2 = picked.into_iter().map(|i| Point { index: i, x: x_of(i), y: values[i], base: 0.0 }).collect();
         }
     }
     let reduced_any = !pending.is_empty();
@@ -592,10 +634,33 @@ pub(super) fn paint(chart: &Chart, canvas: &mut dyn Canvas, ctx: &PaintCtx<'_>, 
         }
         let s = &data[*si];
         let color = chart.color(ctx, *si);
-        for p in pts {
+        // Mais pontos que pixels (a dispersão de um milhão): só o de cima de cada célula é
+        // desenhado (o último, o que ficaria por cima), com a dica dele, no lugar dele; os de baixo não
+        // aparecem de qualquer jeito. Antes, 1 milhão de pontos levava 22 s por quadro.
+        // Células de 2 px: o marcador tem 8 px, e a posição anda no máximo 1 px.
+        const CELL: f32 = 2.0;
+        let (gw, gh) = ((plot.width / CELL).ceil().max(1.0) as usize, (plot.height / CELL).ceil().max(1.0) as usize);
+        let top_only = *draw == Draw::Scatter && pts.len() as f64 > REDUCE_ABOVE * plot.width as f64;
+        let cell = |at: PointF| -> Option<usize> {
+            let (cx, cy) = (((at.x - plot.x) / CELL).floor(), ((at.y - plot.y) / CELL).floor());
+            (cx >= 0.0 && cy >= 0.0 && (cx as usize) < gw && (cy as usize) < gh).then(|| cy as usize * gw + cx as usize)
+        };
+        let mut top: Vec<u32> = Vec::new();
+        if top_only {
+            top = vec![0; gw * gh];
+            for (k, p) in pts.iter().enumerate() {
+                if let Some(c) = cell(pixel(*si, p)) {
+                    top[c] = k as u32 + 1;
+                }
+            }
+        }
+        for (k, p) in pts.iter().enumerate() {
             let at = pixel(*si, p);
-            let rad = if *draw == Draw::Bubble { s.radius.get(p.index).copied().unwrap_or(6.0).max(1.0) as f32 } else { 4.0 };
             let lit = hovered.is_some_and(|h| !h.is_column() && h.series == *si && h.index == p.index);
+            if top_only && !lit && cell(at).is_none_or(|c| top[c] != k as u32 + 1) {
+                continue;
+            }
+            let rad = if *draw == Draw::Bubble { s.radius.get(p.index).copied().unwrap_or(6.0).max(1.0) as f32 } else { 4.0 };
             if *draw == Draw::Bubble {
                 let r = RectF::new(at.x - rad, at.y - rad, rad * 2.0, rad * 2.0);
                 canvas.fill_ellipse(r, &Brush::Solid(color.with_opacity(if lit { 0.8 } else { 0.55 })));

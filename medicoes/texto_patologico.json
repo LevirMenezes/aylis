@@ -32,30 +32,82 @@
     }
   },
   "log_200_mb": {
-    "carregar_ms": 248,
-    "primeiro_quadro_ms": 110,
-    "rolar_ms": 1.08,
-    "ctrl_end_ms": 1.75,
-    "digitar_evento_ms": 21.3,
-    "memoria_mb": 491
+    "antes": {
+      "carregar_ms": 248,
+      "primeiro_quadro_ms": 110,
+      "rolar_ms": 1.08,
+      "ctrl_end_ms": 1.75,
+      "digitar_evento_ms": 21.3,
+      "memoria_mb": 491
+    },
+    "antes_mesma_rodada": {
+      "digitar_evento_ms": 22.8,
+      "digitar_pior_ms": 64.5,
+      "primeiro_quadro_ms": 118,
+      "rolar_ms": 1.21,
+      "memoria_mb": 492,
+      "nota": "29/11, antes: mover o texto 15 ms, a tabela das linhas 2 ms e as linhas visuais 4 ms por tecla"
+    },
+    "depois": {
+      "carregar_no_memo_ms": 205,
+      "primeiro_quadro_ms": 63.8,
+      "rolar_ms": 1.35,
+      "ctrl_end_ms": 1.99,
+      "digitar_evento_ms": 0.05,
+      "digitar_pior_ms": 2.04,
+      "memoria_mb": 288,
+      "nota": "a piece table (TextBuffer) e as tabelas das linhas em blocos (Shifted), 29/11"
+    }
   },
   "log_2_gb": {
-    "carregar_ms": 5513,
-    "primeiro_quadro_ms": 2603,
-    "rolar_ms": 4.65,
-    "ctrl_end_ms": 5.25,
-    "digitar_evento_ms": 269,
-    "digitar_pior_ms": 1156,
-    "memoria_mb": 5466
+    "antes": {
+      "carregar_ms": 5513,
+      "primeiro_quadro_ms": 2603,
+      "rolar_ms": 4.65,
+      "ctrl_end_ms": 5.25,
+      "digitar_evento_ms": 269,
+      "digitar_pior_ms": 1156,
+      "memoria_mb": 5466
+    },
+    "depois": {
+      "carregar_no_memo_ms": 2549,
+      "primeiro_quadro_ms": 762,
+      "rolar_ms": 1.59,
+      "ctrl_end_ms": 2.05,
+      "digitar_evento_ms": 0.21,
+      "digitar_pior_ms": 3.44,
+      "memoria_mb": 2833,
+      "nota": "a piece table (TextBuffer) e as tabelas das linhas em blocos (Shifted), 29/11"
+    }
   },
   "grid_1_milhao_multilingue": {
-    "carregar_ms": 14688,
-    "primeiro_quadro_ms": 134.5,
-    "rolar_ms": 5.77,
-    "rolar_para_o_lado_ms": 3.92,
-    "ctrl_end_home_ms": 7.03,
-    "pior_ms": 21.3,
-    "memoria_mb": 823
+    "antes": {
+      "carregar_ms": 14688,
+      "primeiro_quadro_ms": 134.5,
+      "rolar_ms": 5.77,
+      "rolar_para_o_lado_ms": 3.92,
+      "ctrl_end_home_ms": 7.03,
+      "pior_ms": 21.3,
+      "memoria_mb": 823
+    },
+    "antes_mesma_rodada": {
+      "carregar_ms": 7176,
+      "append_rows_ms": 6784,
+      "montar_valores_ms": 658,
+      "memoria_mb": 823,
+      "nota": "29/11, a máquina menos carregada que em 26/11"
+    },
+    "depois": {
+      "carregar_ms": 2530,
+      "append_rows_ms": 1846,
+      "montar_valores_ms": 684,
+      "primeiro_quadro_ms": 35.3,
+      "rolar_ms": 2.37,
+      "rolar_para_o_lado_ms": 1.41,
+      "ctrl_end_home_ms": 3.03,
+      "memoria_mb": 330,
+      "nota": "o dicionário dos textos em blocos (Words) e o hash misturado no fim"
+    }
   },
   "linha_5_mb": {
     "depois": {
@@ -78,5 +130,33 @@
       "digitar_ms": 187.8,
       "memoria_mb": 250
     }
+  },
+  "direct2d_prefixos": {
+    "descricao": "40 prefixos de uma linha de JSON de 2,1 MB medidos pelo serviço de texto do Direct2D (o cursor andando), release (crates/aylis-d2d/tests/text_and_layers.rs, a_long_text_is_measured_in_blocks), 29/11",
+    "antes_ms": 29717,
+    "depois_ms": 100
+  },
+  "codigo_1_milhao_de_linhas": {
+    "nota": "29/11: o cenário codigo (fonte de Rust com o realce no CodeEditor); o Enter muda o número de linhas",
+    "antes": {
+      "enter_evento_ms": 3.99,
+      "enter_pior_ms": 16.5,
+      "digitar_evento_ms": 0.03,
+      "nota": "as listas do realce (o estado, as cores, as linhas lentas) moviam uma entrada por linha: 3 ms dos 4"
+    },
+    "depois": {
+      "enter_evento_ms": 0.1,
+      "enter_pior_ms": 5.0,
+      "digitar_evento_ms": 0.11,
+      "nota": "as listas do realce em blocos (Blocks, shifted.rs)"
+    }
+  },
+  "codigo_10_milhoes_de_linhas": {
+    "carregar_no_codeeditor_ms": 274,
+    "enter_evento_ms": 0.22,
+    "digitar_evento_ms": 0.23,
+    "quadro_ms": 15.9,
+    "memoria_mb": 1317,
+    "nota": "29/11, depois dos blocos; o quadro inclui os 8 ms por quadro do realce em andamento (o arquivo ainda sendo colorido)"
   }
 }

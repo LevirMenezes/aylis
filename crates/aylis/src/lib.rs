@@ -131,7 +131,7 @@ pub mod prelude {
         EmojiPicker, EmptyState, EventCalendar, EventInterceptor, EventRecorder, ExceptionEvent, Expander,
         Fan, field, FileDropZone, FileInput, find_matches, FlowLayout, FlowMeter, fold, Form, format_time,
         FormPosition, FpsMeter, Frame, FrameTimer, FrameView, FullScreenMode, Gamepad, GATT_CHARACTERISTIC,
-        Gauge, GraphCable, GraphNode, GraphSelection, GridLayout, GroupBox, HEADER_COLUMN, hotkey_text,
+        Gauge, GraphCable, GraphNode, GraphSelection, GraphZone, GridLayout, GroupBox, HEADER_COLUMN, hotkey_text,
         HotkeyEdit, IconPosition, IconView, image_list, IMAGE_LIST_ITEM, IMAGE_SIZE, ImageList, ImageView,
         industrial, InnerLoading, InterceptScope, Joystick, KeepAwake, KeyboardCapture, Kinder, Knob, Label, Layout,
         LegendPosition, LevelMeter, LightSensor, LineDirection, list_header, LIST_VIEW_ITEM, ListBox,
@@ -177,7 +177,7 @@ pub mod prelude {
     #[cfg(feature = "dbcontrols")]
     pub use aylis_dbcontrols::{BandKind, Column, ColumnKind, ColumnLayout, DBChart, DBImage, DataGrid, DataNavigator, DataRepeater, GridColumn, HorizontalWheel, NavButton};
     #[cfg(feature = "media")]
-    pub use aylis_media::{AudioSpectrum, CameraQuality, MediaInfo, MediaPlayer, MediaTagsInfo, MediaSession, Playlist, RepeatMode, SpectrumStyle, VideoDecode, VideoPlayer};
+    pub use aylis_media::{AudioSpectrum, CameraQuality, MediaInfo, MediaPlayer, MediaTagsInfo, MediaSession, Playlist, RepeatMode, ScopeKind, SpectrumStyle, VideoDecode, VideoPlayer, VideoScope};
     #[cfg(feature = "vector")]
     pub use aylis_vector::{Lottie, Svg};
     #[cfg(feature = "markdown")]
@@ -443,6 +443,7 @@ pub mod classes {
         #[cfg(feature = "media")] SymphoniaTagsProvider: aylis_media::SymphoniaTagsProvider => "Providers",
         #[cfg(feature = "media")] Playlist: aylis_media::Playlist => "Media",
         #[cfg(feature = "media")] AudioSpectrum: aylis_media::AudioSpectrum => "Media",
+        #[cfg(feature = "media")] VideoScope: aylis_media::VideoScope => "Media",
         #[cfg(feature = "media")] MediaSession: aylis_media::MediaSession => "Media",
         #[cfg(feature = "media-tags")] LoftyTagsProvider: aylis_providers::LoftyTagsProvider => "Providers",
         #[cfg(feature = "vector")] Lottie: aylis_vector::Lottie => "Media",

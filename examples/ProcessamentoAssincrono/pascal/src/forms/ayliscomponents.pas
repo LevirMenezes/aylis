@@ -57,6 +57,12 @@ type
 
   { Os valores de um enum do acesso tipado. }
   {$push}{$scopedenums on}
+  TColorOutput = (Standard, Deep, Hdr);
+  {$pop}
+  TColorOutputSet = set of TColorOutput;
+
+  { Os valores de um enum do acesso tipado. }
+  {$push}{$scopedenums on}
   TCursorConfine = (None, Window, Monitor);
   {$pop}
   TCursorConfineSet = set of TCursorConfine;
@@ -666,6 +672,8 @@ type
     procedure SetPresent(Value: TFormPresent);
     function GetBlendCompositor: TFormBlendCompositor;
     procedure SetBlendCompositor(Value: TFormBlendCompositor);
+    function GetColorOutput: TColorOutput;
+    procedure SetColorOutput(Value: TColorOutput);
     function GetSpanMonitors: Boolean;
     procedure SetSpanMonitors(Value: Boolean);
     function GetPhysicalPixels: Boolean;
@@ -947,6 +955,7 @@ type
     property Gpu: string read GetGpu write SetGpu;
     property Present: TFormPresent read GetPresent write SetPresent;
     property BlendCompositor: TFormBlendCompositor read GetBlendCompositor write SetBlendCompositor;
+    property ColorOutput: TColorOutput read GetColorOutput write SetColorOutput;
     property SpanMonitors: Boolean read GetSpanMonitors write SetSpanMonitors;
     property PhysicalPixels: Boolean read GetPhysicalPixels write SetPhysicalPixels;
     property ActivateOnShow: Boolean read GetActivateOnShow write SetActivateOnShow;
@@ -1718,6 +1727,9 @@ function ButtonStyleSetToJSON(const S: TButtonStyleSet): TJSONData;
 function CloseActionOf(Data: TJSONData): TCloseAction;
 function CloseActionSetOf(Data: TJSONData): TCloseActionSet;
 function CloseActionSetToJSON(const S: TCloseActionSet): TJSONData;
+function ColorOutputOf(Data: TJSONData): TColorOutput;
+function ColorOutputSetOf(Data: TJSONData): TColorOutputSet;
+function ColorOutputSetToJSON(const S: TColorOutputSet): TJSONData;
 function CursorConfineOf(Data: TJSONData): TCursorConfine;
 function CursorConfineSetOf(Data: TJSONData): TCursorConfineSet;
 function CursorConfineSetToJSON(const S: TCursorConfineSet): TJSONData;
@@ -2261,6 +2273,44 @@ begin
   for V := Low(TCloseAction) to High(TCloseAction) do
     if V in S then
       TJSONArray(Result).Add(CloseActionNames[V]);
+end;
+
+const
+  ColorOutputNames: array[TColorOutput] of string = ('standard', 'deep', 'hdr');
+
+function ColorOutputOf(Data: TJSONData): TColorOutput;
+var
+  V: TColorOutput;
+begin
+  Result := Low(TColorOutput);
+  if (Data <> nil) and (Data.JSONType = jtString) then
+    for V := Low(TColorOutput) to High(TColorOutput) do
+      if ColorOutputNames[V] = Data.AsString then
+        Exit(V);
+end;
+
+function ColorOutputSetOf(Data: TJSONData): TColorOutputSet;
+var
+  I: Integer;
+  V: TColorOutput;
+begin
+  Result := [];
+  if (Data = nil) or (Data.JSONType <> jtArray) then
+    Exit;
+  for I := 0 to TJSONArray(Data).Count - 1 do
+    for V := Low(TColorOutput) to High(TColorOutput) do
+      if ColorOutputNames[V] = TJSONArray(Data).Strings[I] then
+        Include(Result, V);
+end;
+
+function ColorOutputSetToJSON(const S: TColorOutputSet): TJSONData;
+var
+  V: TColorOutput;
+begin
+  Result := TJSONArray.Create;
+  for V := Low(TColorOutput) to High(TColorOutput) do
+    if V in S then
+      TJSONArray(Result).Add(ColorOutputNames[V]);
 end;
 
 const
@@ -5270,6 +5320,16 @@ end;
 procedure TForm.SetBlendCompositor(Value: TFormBlendCompositor);
 begin
   SetProp('blend_compositor', TJSONString.Create(FormBlendCompositorNames[Value]));
+end;
+
+function TForm.GetColorOutput: TColorOutput;
+begin
+  Result := ColorOutputOf(GetProp('color_output'));
+end;
+
+procedure TForm.SetColorOutput(Value: TColorOutput);
+begin
+  SetProp('color_output', TJSONString.Create(ColorOutputNames[Value]));
 end;
 
 function TForm.GetSpanMonitors: Boolean;

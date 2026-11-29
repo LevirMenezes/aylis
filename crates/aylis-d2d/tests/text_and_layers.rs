@@ -78,3 +78,30 @@ fn an_opacity_layer_is_exactly_its_opacity() {
         assert!(px[i].abs_diff(expected) <= 1 && px[i + 3] == 255, "{name}: {:?}, esperado {expected}", &px[i..i + 4]);
     }
 }
+
+/// O texto longo (uma linha de JSON minificado, 29/11): a largura medida em blocos bate com a
+/// medida inteira, e medir os prefixos de uma linha de 2 MB (o cursor andando) não guarda uma
+/// cópia de cada um nem forma o texto inteiro a cada vez.
+#[test]
+fn a_long_text_is_measured_in_blocks() {
+    use aylis_core::TextService;
+    let r = aylis_d2d::D2dRenderer::new().unwrap();
+    let service = r.text_service();
+    let style = TextStyle::default();
+    let record = r#"{"id":1,"nome":"Cliente","cidade":"São Paulo","ativo":true},"#;
+    let medium = record.repeat(200);
+    let parts: f32 = medium.split_inclusive("},").map(|p| service.measure(p, &style, None).width).sum();
+    let whole = service.measure(&medium, &style, None).width;
+    assert!((whole - parts).abs() / parts < 0.005, "inteira {whole}, por partes {parts}");
+
+    let long = record.repeat(35_000);
+    let started = std::time::Instant::now();
+    for i in 0..40 {
+        let end = long.len() - i * 997;
+        let end = (0..=end).rev().find(|&e| long.is_char_boundary(e)).unwrap();
+        assert!(service.measure(&long[..end], &style, None).width > 0.0);
+    }
+    let spent = started.elapsed();
+    println!("40 prefixos de {:.1} MB: {spent:?}", long.len() as f64 / 1e6);
+    assert!(spent < std::time::Duration::from_secs(3), "{spent:?}");
+}

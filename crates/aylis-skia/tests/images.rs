@@ -52,3 +52,19 @@ fn an_image_bomb_is_refused_and_a_normal_image_decodes() {
     assert_eq!((w, h, pixels.len()), (3, 2, 24));
     assert!(renderer.render_png(1_000_000, 1_000, 1.0, Color::BLACK, |_| {}).is_none());
 }
+
+/// A imagem de 16 bits por canal (`Image::rgba16`): no Skia da CPU (8 bits), os valores dela
+/// arredondados para 8 (o meio, 32768, é o 128).
+#[test]
+fn a_16_bit_image_is_drawn() {
+    let r = aylis_skia::SkiaRenderer::new();
+    let px: Vec<u16> = (0..16).flat_map(|_| [32768u16, 0, 65535, 65535]).collect();
+    let image = aylis_core::Image::rgba16(4, 4, px);
+    let out = r
+        .render_rgba(4, 4, 1.0, aylis_core::Color::WHITE, |c| {
+            aylis_core::Canvas::draw_image(c, &image, aylis_core::RectF::new(0.0, 0.0, 4.0, 4.0), aylis_core::RectF::new(0.0, 0.0, 4.0, 4.0), 1.0)
+        })
+        .unwrap();
+    let p = &out[(2 * 4 + 2) * 4..][..4];
+    assert!((p[0] as i32 - 128).abs() <= 1 && p[1] == 0 && p[2] == 255, "{p:?}");
+}

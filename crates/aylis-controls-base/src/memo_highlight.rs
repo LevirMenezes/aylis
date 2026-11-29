@@ -6,19 +6,25 @@
 
 use std::rc::Rc;
 
+use crate::shifted::Blocks;
+
+/// Os trechos coloridos de cada linha, em blocos (o Enter não move a lista toda).
+pub(crate) type SpanLines = Blocks<Vec<Span>>;
+
 use crate::syntax::{Carry, LineHighlighter, Span};
 use crate::textmate::{Grammar, LineState};
 
-/// A partir de quantos bytes uma linha não é colorida (o padrão do VS Code, 20 mil).
-pub(super) const MAX_TOKENIZED_LINE: usize = 20_000;
+/// Abaixo de quantos bytes uma linha nunca para pelo prazo: o realce de uma linha comum não
+/// depende da máquina (nem de ela estar ocupada), e os testes dão sempre o mesmo resultado.
+pub(super) const ALWAYS_TOKENIZED: usize = 1024;
 
 /// As linhas realçadas e os estados, num estado `S` qualquer (o da gramática TextMate ou o do
 /// realce embutido).
 pub(super) struct Lines<S> {
     /// Os trechos de cada linha (vazio: ainda não feita; aparece na cor do texto).
-    spans: Rc<Vec<Vec<Span>>>,
+    spans: Rc<Blocks<Vec<Span>>>,
     /// O estado no começo de cada linha (vale nas `valid` primeiras e nas faixas de `kept`).
-    starts: Vec<S>,
+    starts: Blocks<S>,
     /// Quantas linhas, de cima, já estão certas.
     valid: usize,
     /// O estado no começo da linha `valid`.
@@ -26,11 +32,15 @@ pub(super) struct Lines<S> {
     /// Faixas depois de `valid` feitas numa sequência só, antes de uma edição: `[de, até)` e o
     /// estado no fim. Chegando numa delas com o mesmo estado guardado, pula até o fim.
     kept: Vec<(usize, usize, S)>,
+    /// As linhas que passaram do prazo: o tamanho delas (em bytes) quando passaram, ou 0. Ficam
+    /// sem cor até mudarem bastante (encolher para menos da metade), sem tentar de novo a cada
+    /// tecla.
+    slow: Blocks<usize>,
 }
 
 impl<S: Clone + Default + PartialEq> Lines<S> {
     fn new(lines: usize) -> Self {
-        Self { spans: Rc::new(vec![Vec::new(); lines]), starts: vec![S::default(); lines], valid: 0, next: S::default(), kept: Vec::new() }
+        Self { spans: Rc::new(Blocks::filled(Vec::new(), lines)), starts: Blocks::filled(S::default(), lines), valid: 0, next: S::default(), kept: Vec::new(), slow: Blocks::filled(0, lines) }
     }
 
     fn lines(&self) -> usize {
@@ -74,13 +84,24 @@ impl<S: Clone + Default + PartialEq> Lines<S> {
         }
         kept.sort_by_key(|(f, _, _)| *f);
         self.kept = kept;
-        self.starts.splice(a..b, std::iter::repeat_n(S::default(), count));
-        Rc::make_mut(&mut self.spans).splice(a..b, std::iter::repeat_n(Vec::new(), count));
+        self.starts.splice(a, b, std::iter::repeat_n(S::default(), count));
+        Rc::make_mut(&mut self.spans).splice(a, b, std::iter::repeat_n(Vec::new(), count));
+        // A linha lenta editada continua lenta: a marca vai para as linhas novas do trecho, e o
+        // tamanho delas decide se tentam de novo.
+        let slow = (a..b).filter_map(|i| self.slow.get(i).copied()).max().unwrap_or(0);
+        self.slow.splice(a, b, std::iter::repeat_n(slow, count));
     }
 
     /// Anda o realce a partir de `valid` até o tempo acabar (`None`: até o fim). `line(i)` é
-    /// o texto da linha `i`; `tokenize` realça uma linha a partir de um estado.
-    fn resume<'t>(&mut self, line: impl Fn(usize) -> &'t str, mut tokenize: impl FnMut(&str, &mut S) -> Vec<Span>, budget: Option<std::time::Duration>) -> bool {
+    /// o texto da linha `i`; `tokenize` realça uma linha a partir de um estado, até o prazo
+    /// (`None`: passou do prazo). `line_budget`: o prazo de cada linha longa.
+    fn resume<L: AsRef<str>>(
+        &mut self,
+        line: impl Fn(usize) -> L,
+        mut tokenize: impl FnMut(&str, &mut S, Option<web_time::Instant>) -> Option<Vec<Span>>,
+        budget: Option<std::time::Duration>,
+        line_budget: Option<std::time::Duration>,
+    ) -> bool {
         let n = self.lines();
         let deadline = budget.map(|b| web_time::Instant::now() + b);
         let spans = Rc::make_mut(&mut self.spans);
@@ -108,10 +129,27 @@ impl<S: Clone + Default + PartialEq> Lines<S> {
                 break;
             }
             self.starts[i] = state.clone();
-            // Uma linha enorme fica na cor do texto, como no VS Code (`editor.maxTokenizationLineLength`):
-            // colorir de novo um JSON minificado de 50 MB a cada tecla levava 17 s (medido em 26/11).
-            let text = line(i);
-            spans[i] = if text.len() > MAX_TOKENIZED_LINE { Vec::new() } else { tokenize(text, &mut state) };
+            // Uma linha que passa do prazo (`line_budget`) fica na cor do texto, como no VS Code:
+            // colorir de novo um JSON minificado de 50 MB a cada tecla levava 17 s (medido em
+            // 26/11). A máquina lenta para antes da rápida; a linha comum nunca para.
+            let owned = line(i);
+            let text = owned.as_ref();
+            let slow = self.slow[i] > 0 && text.len() >= self.slow[i] / 2;
+            spans[i] = if slow {
+                Vec::new()
+            } else {
+                let deadline = line_budget.filter(|_| text.len() >= ALWAYS_TOKENIZED).map(|b| web_time::Instant::now() + b);
+                match tokenize(text, &mut state, deadline) {
+                    Some(found) => {
+                        self.slow[i] = 0;
+                        found
+                    }
+                    None => {
+                        self.slow[i] = text.len().max(1);
+                        Vec::new()
+                    }
+                }
+            };
             i += 1;
         }
         self.valid = i;
@@ -171,15 +209,29 @@ impl Highlight {
     }
 
     /// Anda o realce (veja [`Lines::resume`]); devolve os trechos e se chegou ao fim.
-    pub(super) fn resume<'t>(&mut self, line: impl Fn(usize) -> &'t str, budget: Option<std::time::Duration>) -> (Rc<Vec<Vec<Span>>>, bool) {
+    /// `line_budget`: o prazo de cada linha longa (`None`: sem prazo).
+    pub(super) fn resume<L: AsRef<str>>(&mut self, line: impl Fn(usize) -> L, budget: Option<std::time::Duration>, line_budget: Option<std::time::Duration>) -> (Rc<SpanLines>, bool) {
         match self {
-            Self::None => (Rc::new(Vec::new()), true),
+            Self::None => (Rc::new(SpanLines::default()), true),
             Self::Grammar { grammar, lines, .. } => {
-                let done = lines.resume(line, |text, state| grammar.tokenize_line(text, state), budget);
+                let done = lines.resume(line, |text, state, deadline| grammar.tokenize_line_until(text, state, deadline), budget, line_budget);
                 (lines.spans.clone(), done)
             }
+            // O realce embutido é uma passada só (não para no meio): passou do prazo, a linha
+            // fica sem cor e marcada, e a próxima tecla não paga de novo.
             Self::Builtin { highlighter, lines, .. } => {
-                let done = lines.resume(line, |text, state| highlighter.line(text, state), budget);
+                let tokenize = |text: &str, state: &mut Carry, deadline: Option<web_time::Instant>| {
+                    let before = deadline.map(|_| state.clone());
+                    let spans = highlighter.line(text, state);
+                    match (deadline, before) {
+                        (Some(d), Some(before)) if web_time::Instant::now() >= d => {
+                            *state = before;
+                            None
+                        }
+                        _ => Some(spans),
+                    }
+                };
+                let done = lines.resume(line, tokenize, budget, line_budget);
                 (lines.spans.clone(), done)
             }
         }
@@ -195,14 +247,14 @@ mod tests {
     fn whole(language: &str, text: &str) -> Vec<Vec<Span>> {
         let lines: Vec<&str> = text.split('\n').collect();
         let mut h = Highlight::start(language, lines.len());
-        h.resume(|i| lines[i], None).0.as_ref().clone()
+        h.resume(|i| lines[i], None, None).0.to_vec()
     }
 
     /// Troca as linhas `[a, b)` de `before` por `new` e realça só a partir da edição.
     fn edited(language: &str, before: &str, a: usize, b: usize, new: &[&str]) -> (String, Vec<Vec<Span>>, usize) {
         let old: Vec<&str> = before.split('\n').collect();
         let mut h = Highlight::start(language, old.len());
-        h.resume(|i| old[i], None);
+        h.resume(|i| old[i], None, None);
         let mut lines: Vec<&str> = old.clone();
         lines.splice(a..b, new.iter().copied());
         h.edit(a, b, new.len());
@@ -214,9 +266,10 @@ mod tests {
                 lines[i]
             },
             None,
+            None,
         );
         assert!(done);
-        (lines.join("\n"), spans.as_ref().clone(), count.get())
+        (lines.join("\n"), spans.to_vec(), count.get())
     }
 
     /// Uma gramática TextMate mínima (comentário de bloco, texto e palavra-chave).
@@ -268,7 +321,7 @@ mod tests {
         let text = (0..3000).map(|i| if i % 7 == 0 { "/* começa".to_string() } else if i % 7 == 3 { "termina */ fn x() {}".to_string() } else { format!("let a{i} = \"s\";") }).collect::<Vec<_>>().join("\n");
         let mut lines: Vec<String> = text.split('\n').map(str::to_string).collect();
         let mut h = Highlight::start(language, lines.len());
-        h.resume(|i| lines[i].as_str(), None);
+        h.resume(|i| lines[i].as_str(), None, None);
         // Várias edições seguidas, sem realçar entre elas, e depois uma retomada com pouco tempo
         // (para no meio) seguida de outra edição.
         for (a, b, new) in [(100usize, 101usize, vec!["/* outro"]), (2000, 2002, vec!["a", "b", "c"]), (50, 50 + 1, vec![]), (10, 11, vec!["x */"])] {
@@ -277,11 +330,72 @@ mod tests {
             lines.splice(a..b, new);
             h.edit(a, b, count);
         }
-        h.resume(|i| lines[i].as_str(), Some(std::time::Duration::ZERO));
+        h.resume(|i| lines[i].as_str(), Some(std::time::Duration::ZERO), None);
         lines.splice(1500..1501, ["/* mais".to_string()]);
         h.edit(1500, 1501, 1);
-        let (spans, done) = h.resume(|i| lines[i].as_str(), None);
+        let (spans, done) = h.resume(|i| lines[i].as_str(), None, None);
         assert!(done);
         assert_eq!(*spans, whole(language, &lines.join("\n")), "{language}");
+    }
+
+    /// O prazo por linha: a linha comum é sempre colorida (mesmo com o prazo zerado); a longa
+    /// que passa do prazo fica sem cor e marcada, não é tentada de novo depois de editada (a
+    /// próxima tecla não paga de novo), e volta a ser tentada quando encolhe para menos da
+    /// metade.
+    #[test]
+    fn the_slow_line_is_marked_and_not_retried() {
+        let short = "let x = 1;".to_string();
+        let long = "x".repeat(4 * ALWAYS_TOKENIZED);
+        let lines = [short.clone(), long.clone()];
+        let tries = std::cell::Cell::new(0);
+        // Um realce "lento": passa do prazo sempre que há prazo.
+        let tokenize = |text: &str, _: &mut Carry, deadline: Option<web_time::Instant>| {
+            tries.set(tries.get() + 1);
+            match deadline {
+                Some(_) => None,
+                None => Some(vec![Span { start: 0, end: text.chars().count(), kind: TokenKind::Keyword, scope: 0 }]),
+            }
+        };
+        let zero = Some(std::time::Duration::ZERO);
+        let mut l: Lines<Carry> = Lines::new(2);
+        assert!(l.resume(|i| lines[i].as_str(), tokenize, None, zero));
+        assert!(!l.spans[0].is_empty(), "a linha curta é colorida");
+        assert!(l.spans[1].is_empty(), "a longa passou do prazo");
+        assert_eq!(tries.get(), 2);
+
+        // Uma tecla na linha longa: continua sem cor, sem tentar de novo.
+        let edited = [short.clone(), format!("{long}y")];
+        l.edit(1, 2, 1);
+        assert!(l.resume(|i| edited[i].as_str(), tokenize, None, zero));
+        assert!(l.spans[1].is_empty());
+        assert_eq!(tries.get(), 2, "a linha lenta não foi tentada de novo");
+
+        // Encolheu para menos da metade: tenta de novo (ainda longa, ainda lenta).
+        let shrunk = [short.clone(), "x".repeat(ALWAYS_TOKENIZED + 10)];
+        l.edit(1, 2, 1);
+        assert!(l.resume(|i| shrunk[i].as_str(), tokenize, None, zero));
+        assert_eq!(tries.get(), 3);
+
+        // Sem prazo (0 na propriedade), qualquer linha é colorida.
+        let mut free: Lines<Carry> = Lines::new(2);
+        assert!(free.resume(|i| lines[i].as_str(), tokenize, None, None));
+        assert!(!free.spans[1].is_empty());
+    }
+
+    /// A gramática para no meio de uma linha enorme quando passa do prazo, e o estado da
+    /// linha seguinte é o de antes dela.
+    #[test]
+    fn the_grammar_stops_in_the_middle_of_a_huge_line() {
+        let source = r#"{"scopeName": "source.tiny-json", "patterns": [{"match": "\"[^\"]*\"", "name": "string.quoted"}, {"match": "[0-9]+", "name": "constant.numeric"}, {"match": "true|false", "name": "constant.language"}]}"#;
+        crate::textmate::register_grammar("tiny-json", source).unwrap();
+        let grammar = crate::textmate::grammar_for("tiny-json").unwrap();
+        let line = format!("[{}]", r#"{"id":1,"nome":"Cliente","ativo":true},"#.repeat(200_000));
+        let mut state = LineState::default();
+        let before = state.clone();
+        let started = web_time::Instant::now();
+        let spans = grammar.tokenize_line_until(&line, &mut state, Some(web_time::Instant::now() + std::time::Duration::from_millis(5)));
+        assert!(spans.is_none(), "passou do prazo");
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "parou no meio: {:?}", started.elapsed());
+        assert!(state == before);
     }
 }

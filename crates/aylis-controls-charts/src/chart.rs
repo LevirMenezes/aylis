@@ -538,6 +538,13 @@ const ANIMATION: f64 = 0.45;
 /// Até quantos pontos por série a troca dos dados anima.
 const ANIMATE_UP_TO: usize = 100_000;
 
+/// As datas dos rótulos (em dias) e se estão todas lá e em ordem crescente.
+#[derive(Clone)]
+pub(crate) struct Times {
+    pub(crate) values: std::rc::Rc<Vec<Option<f64>>>,
+    pub(crate) ordered: bool,
+}
+
 /// Uma área sensível do desenho: o que a dica mostra e o `on_click` informa.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Hit {
@@ -693,6 +700,9 @@ pub struct Chart {
     data_version: u64,
     /// As linhas enormes reduzidas por pixel na última pintura ([`cartesian::Reduced`]).
     reduced: RefCell<Vec<cartesian::Reduced>>,
+    /// As datas dos rótulos (`time_axis`) lidas uma vez por versão dos dados, e se estão todas
+    /// lá e em ordem (a linha no eixo de datas pode ser reduzida por pixel).
+    times: RefCell<Option<(u64, Times)>>,
 }
 
 impl Default for Chart {
@@ -756,6 +766,7 @@ impl Default for Chart {
             published_range: RefCell::new(None),
             data_version: 0,
             reduced: RefCell::new(Vec::new()),
+            times: RefCell::new(None),
         };
         c.sync("series");
         c
@@ -867,6 +878,21 @@ impl Chart {
             return ctx.theme.color("primary");
         }
         Color::from_hex(PALETTE[(index - 1) % PALETTE.len()]).unwrap_or(Color::BLACK)
+    }
+
+    /// As datas dos rótulos, lidas só quando os dados mudam (ler um milhão de datas a cada
+    /// quadro levava segundos).
+    pub(crate) fn times(&self) -> Times {
+        if let Some((version, times)) = &*self.times.borrow() {
+            if *version == self.data_version {
+                return times.clone();
+            }
+        }
+        let parsed: Vec<Option<f64>> = self.data_labels.iter().map(|l| cartesian::parse_time(l)).collect();
+        let ordered = parsed.iter().all(Option::is_some) && parsed.windows(2).all(|w| w[0] <= w[1]);
+        let times = Times { values: std::rc::Rc::new(parsed), ordered };
+        *self.times.borrow_mut() = Some((self.data_version, times.clone()));
+        times
     }
 
     pub(crate) fn points(&self) -> usize {

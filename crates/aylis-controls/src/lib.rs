@@ -59,7 +59,7 @@
 
 pub use aylis_controls_base::*;
 pub use aylis_controls_charts::{
-    Chart, ChartKind, ChartSync, SyncEvent, SyncKind, LegendPosition, TitleAlign, ValueFormat, GraphCable, GraphNode, GraphSelection, MapView, NodeGraph, PointStyle, Series, SeriesFill, SeriesKind, bi, parse_time, project, trader,
+    Chart, ChartKind, ChartSync, SyncEvent, SyncKind, LegendPosition, TitleAlign, ValueFormat, GraphCable, GraphNode, GraphSelection, GraphZone, MapView, NodeGraph, PointStyle, Series, SeriesFill, SeriesKind, bi, parse_time, project, trader,
     unproject,
 };
 pub use aylis_controls_device::{

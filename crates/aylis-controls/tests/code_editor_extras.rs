@@ -28,7 +28,7 @@ fn memo(ui: &Ui, e: ComponentId) -> &Memo {
 }
 
 fn text(ui: &Ui, e: ComponentId) -> String {
-    memo(ui, e).text.clone()
+    memo(ui, e).text.to_string()
 }
 
 #[test]
@@ -74,6 +74,43 @@ fn folding_hides_the_block_and_follows_edits() {
     assert_eq!(memo(&ui, e).folded_lines(), [1, 5]);
     ui.get_mut::<Memo>(e).unwrap().go_to_line(2);
     assert_eq!(memo(&ui, e).folded_lines(), [5]);
+}
+
+#[test]
+fn ctrl_k_chords_fold_like_vs_code() {
+    const NESTED: &str = "fn a() {\n    if x {\n        1;\n    }\n}\nfn b() {\n    2\n}";
+    let (mut ui, form, e) = setup(NESTED);
+    let ctrl = |c: char| with(Key::Char(c), true, false, false);
+    let chord = |ui: &mut Ui, c: char| {
+        ui.key_down(form, ctrl('k'));
+        // O Ctrl solto entre as duas não desfaz o acorde.
+        ui.key_down(form, with(Key::Control, true, false, false));
+        ui.key_down(form, ctrl(c));
+    };
+    chord(&mut ui, '0');
+    assert_eq!(memo(&ui, e).folded_lines(), [0, 5], "Ctrl+K Ctrl+0: dobrar tudo");
+    chord(&mut ui, 'j');
+    assert!(memo(&ui, e).folded_lines().is_empty(), "Ctrl+K Ctrl+J: desdobrar tudo");
+    chord(&mut ui, '2');
+    assert_eq!(memo(&ui, e).folded_lines(), [1], "Ctrl+K Ctrl+2: o nível 2");
+    // Ctrl+K Ctrl+L alterna o bloco do cursor.
+    ui.get_mut::<Memo>(e).unwrap().go_to(7, 3);
+    chord(&mut ui, 'l');
+    assert_eq!(memo(&ui, e).folded_lines(), [1, 5]);
+    chord(&mut ui, 'l');
+    assert_eq!(memo(&ui, e).folded_lines(), [1]);
+    // Ctrl+K Ctrl+[ dobra o bloco e os de dentro; Ctrl+K Ctrl+] desdobra os dois.
+    chord(&mut ui, 'j');
+    ui.get_mut::<Memo>(e).unwrap().go_to(1, 3);
+    chord(&mut ui, '[');
+    assert_eq!(memo(&ui, e).folded_lines(), [0, 1]);
+    chord(&mut ui, ']');
+    assert!(memo(&ui, e).folded_lines().is_empty());
+    // Sem o Ctrl+K antes, Ctrl+L continua selecionando a linha e Ctrl+] indentando.
+    ui.get_mut::<Memo>(e).unwrap().go_to(7, 1);
+    ui.key_down(form, ctrl('l'));
+    assert_eq!(memo(&ui, e).sel_text(), "    2\n");
+    assert!(memo(&ui, e).folded_lines().is_empty());
 }
 
 #[test]

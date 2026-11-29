@@ -117,6 +117,29 @@ pub enum ImageSource {
     /// Pixels BGRA (a ordem que decodificadores de vídeo e o Windows costumam entregar),
     /// opacos ou já pré-multiplicados: o Direct2D os usa sem converter.
     Bgra { width: u32, height: u32, pixels: Vec<u8> },
+    /// Pixels RGBA de 16 bits por canal (0 a 65535, sem pré-multiplicar o alfa): a imagem médica
+    /// e a fotografia de 16 bits. Com a saída de 10 bits ou a HDR (`color_output`), o Direct2D e
+    /// o Skia desenham sem perder os tons; nos outros casos (e no navegador, de 8 bits), sai
+    /// como a de 8 ([`ImageSource::to_rgba8`]).
+    Rgba16 { width: u32, height: u32, pixels: Vec<u16> },
+}
+
+impl ImageSource {
+    /// Os pixels RGBA de 8 bits (o de 16 bits arredondado; o BGRA trocado de ordem). `None` num
+    /// arquivo codificado (quem decodifica é o canvas).
+    pub fn to_rgba8(&self) -> Option<(u32, u32, std::borrow::Cow<'_, [u8]>)> {
+        match self {
+            ImageSource::Rgba { width, height, pixels } => Some((*width, *height, std::borrow::Cow::Borrowed(&pixels[..]))),
+            ImageSource::Bgra { width, height, pixels } => Some((*width, *height, std::borrow::Cow::Owned(pixels.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect()))),
+            ImageSource::Rgba16 { width, height, pixels } => Some((*width, *height, std::borrow::Cow::Owned(rgba16_to_rgba8(pixels)))),
+            ImageSource::Encoded(_) => None,
+        }
+    }
+}
+
+/// Os 16 bits de cada canal levados a 8, arredondando.
+pub fn rgba16_to_rgba8(pixels: &[u16]) -> Vec<u8> {
+    pixels.iter().map(|&v| ((v as u32 * 255 + 32767) / 65535) as u8).collect()
 }
 
 #[derive(Debug)]
@@ -163,6 +186,13 @@ impl Image {
         Self::new(ImageSource::Rgba { width, height, pixels })
     }
 
+    /// Pixels RGBA de 16 bits por canal (`width * height * 4` valores, sem pré-multiplicar):
+    /// veja [`ImageSource::Rgba16`].
+    pub fn rgba16(width: u32, height: u32, pixels: Vec<u16>) -> Self {
+        debug_assert_eq!(pixels.len(), width as usize * height as usize * 4);
+        Self::new(ImageSource::Rgba16 { width, height, pixels })
+    }
+
     /// Pixels BGRA prontos (`width * height * 4` bytes), opacos ou pré-multiplicados: o
     /// caminho mais rápido para quadros de vídeo.
     pub fn bgra(width: u32, height: u32, pixels: Vec<u8>) -> Self {
@@ -194,18 +224,17 @@ impl Image {
     pub fn dominant_color(&self) -> Option<crate::Color> {
         match &self.0.source {
             ImageSource::Rgba { width, height, pixels } => dominant_color(*width, *height, pixels),
-            ImageSource::Bgra { width, height, pixels } => {
-                let rgba: Vec<u8> = pixels.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
-                dominant_color(*width, *height, &rgba)
+            other => {
+                let (w, h, rgba) = other.to_rgba8()?;
+                dominant_color(w, h, &rgba)
             }
-            ImageSource::Encoded(_) => None,
         }
     }
 
     /// Tamanho em pixels, quando já é conhecido sem decodificar (imagens RGBA).
     pub fn known_size(&self) -> Option<SizeF> {
         match &self.0.source {
-            ImageSource::Rgba { width, height, .. } | ImageSource::Bgra { width, height, .. } => {
+            ImageSource::Rgba { width, height, .. } | ImageSource::Bgra { width, height, .. } | ImageSource::Rgba16 { width, height, .. } => {
                 Some(SizeF::new(*width as f32, *height as f32))
             }
             ImageSource::Encoded(_) => None,

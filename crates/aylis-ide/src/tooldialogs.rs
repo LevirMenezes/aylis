@@ -848,7 +848,7 @@ pub fn fill_languages(ui: &mut Ui, state: &Shared) {
     if changed {
         let lines = log.lines().count();
         if let Some(m) = ui.get_mut::<aylis_controls::Memo>(view.log) {
-            m.text = log;
+            m.text = log.into();
             m.go_to_line(lines.saturating_sub(1));
         }
     }

@@ -14,8 +14,16 @@ use aylis_core::{Component, properties};
 
 use crate::Memo;
 
+/// O prazo padrão para colorir uma linha longa: uns 10 ms, perto de meio quadro a 60 Hz.
+pub const DEFAULT_LINE_BUDGET_MS: f64 = 10.0;
+
 pub struct CodeEditor {
     pub memo: Memo,
+    /// O prazo, em ms, para colorir cada linha longa (mais de 1024 bytes); passou, a linha fica
+    /// na cor do texto e não é tentada de novo até mudar bastante (como no VS Code). A máquina
+    /// lenta para antes da rápida. 0: sem prazo (o mesmo resultado em qualquer máquina, como
+    /// nos testes de imagem).
+    pub highlight_line_budget_ms: f64,
 }
 
 impl Default for CodeEditor {
@@ -27,14 +35,14 @@ impl Default for CodeEditor {
         memo.wrap = false;
         memo.folding = true;
         memo.minimap = true;
-        Self { memo }
+        Self { memo, highlight_line_budget_ms: DEFAULT_LINE_BUDGET_MS }
     }
 }
 
 impl CodeEditor {
     pub fn new(text: impl Into<String>) -> Self {
         let mut editor = Self::default();
-        editor.memo.text = text.into();
+        editor.memo.text = crate::TextBuffer::from(text.into());
         editor
     }
 
@@ -73,6 +81,13 @@ impl CodeEditor {
             self.memo.unfold_all();
         }
     }
+
+    /// O prazo de cada linha longa passa ao `Memo` de dentro (e o realce recomeça).
+    fn sync_budget(&mut self, name: &str) {
+        if name == "highlight_line_budget_ms" {
+            self.memo.set_line_budget_ms(self.highlight_line_budget_ms);
+        }
+    }
 }
 
 impl Component for CodeEditor {
@@ -89,9 +104,11 @@ impl Component for CodeEditor {
     }
 
     properties! {
+        highlight_line_budget_ms: f64 => "Behavior"
         ; events: on_word_click: String, on_complete_request: i64, on_signature_request: i64, on_hover_index: i64
         ; computed: minimap: bool => minimap / set_minimap,
             folding: bool => folding / set_folding,
             color_theme: String => color_theme / set_color_theme
+        ; on_set: sync_budget
     }
 }

@@ -210,6 +210,7 @@ fn draw_image(surface: &mut krilla::surface::Surface, image: &AylisImage, dest: 
 fn pdf_image(image: &AylisImage) -> Option<krilla::image::Image> {
     match image.source() {
         ImageSource::Rgba { width, height, pixels } => Some(krilla::image::Image::from_rgba8(pixels.clone(), *width, *height)),
+        ImageSource::Rgba16 { width, height, pixels } => Some(krilla::image::Image::from_rgba8(aylis_core::rgba16_to_rgba8(pixels), *width, *height)),
         // O BGRA é pré-multiplicado (o contrato do tipo): volta ao RGBA comum.
         ImageSource::Bgra { width, height, pixels } => {
             let mut rgba = Vec::with_capacity(pixels.len());

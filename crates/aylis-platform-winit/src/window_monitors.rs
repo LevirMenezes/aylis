@@ -59,6 +59,16 @@ impl App {
         }
     }
 
+    /// A profundidade da saída do form (a propriedade `color_output`; sem ela, a de 8 bits).
+    #[cfg_attr(web, allow(dead_code))]
+    pub(crate) fn color_output(&self, form: ComponentId) -> aylis_core::gpu::ColorOutput {
+        use aylis_core::PropEnum;
+        match self.ui.get_prop(form, "color_output") {
+            Ok(PropValue::String(text) | PropValue::Enum(text)) => aylis_core::gpu::ColorOutput::from_name(&text).unwrap_or_default(),
+            _ => aylis_core::gpu::ColorOutput::Standard,
+        }
+    }
+
     /// A regra de placa de vídeo do form: a propriedade `gpu` dele ou, vazia, a do projeto.
     #[cfg_attr(web, allow(dead_code))]
     pub(crate) fn gpu_choice(&self, form: ComponentId) -> aylis_core::gpu::GpuChoice {
@@ -115,12 +125,21 @@ impl App {
         #[cfg(native_d2d)]
         {
             let present = self.present_mode(form);
+            let color = self.color_output(form);
             for index in 0..self.windows.len() {
                 if self.windows[index].form != form {
                     continue;
                 }
                 let changed = match &mut self.windows[index].backend {
                     Backend::D2d(d2d) => d2d.set_present(&self.renderer.d2d, present),
+                    #[allow(unreachable_patterns)]
+                    _ => continue,
+                };
+                self.after_gpu_change(index, changed);
+                // A profundidade (`color_output`): recria o alvo com a swap chain de 10 bits
+                // ou a de 8. No OpenGL (macOS) vale ao abrir a janela.
+                let changed = match &mut self.windows[index].backend {
+                    Backend::D2d(d2d) => d2d.set_color_output(&self.renderer.d2d, color),
                     #[allow(unreachable_patterns)]
                     _ => continue,
                 };

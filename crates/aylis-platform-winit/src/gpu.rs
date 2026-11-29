@@ -42,6 +42,12 @@ pub(crate) struct GpuBackend {
     default_adapter: String,
     #[cfg(target_os = "linux")]
     feedback: Option<crate::gpu_linux::Feedback>,
+    /// A configuração do OpenGL é de 10 bits por cor (`color_output = deep`, no macOS).
+    deep: bool,
+    /// O EDR do macOS (`color_output = hdr`): a `NSView` da janela, para ler a folga de brilho
+    /// da tela a cada quadro (0: sem EDR).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    edr_view: usize,
 }
 
 /// O contexto e a superfície da janela: os do glutin, ou os de uma placa escolhida.
@@ -89,13 +95,37 @@ fn default_gl(display: &glutin::display::Display, config: &Config, window: &Wind
 
 /// A janela e o OpenGL dela, na placa que `choice` pede (no Linux com Wayland; nas outras
 /// plataformas, a do processo).
-pub(crate) fn create(event_loop: &ActiveEventLoop, attributes: WindowAttributes, choice: aylis_core::gpu::GpuChoice) -> Result<(Rc<Window>, GpuBackend), Error> {
+pub(crate) fn create(
+    event_loop: &ActiveEventLoop,
+    attributes: WindowAttributes,
+    choice: aylis_core::gpu::GpuChoice,
+    color: aylis_core::gpu::ColorOutput,
+) -> Result<(Rc<Window>, GpuBackend), Error> {
     // A janela transparente (`transparent`, `window_shape`) pede uma configuração com o alfa
     // levado ao compositor.
-    let template = ConfigTemplateBuilder::new().with_alpha_size(8).with_transparency(attributes.transparent);
-    let (window, config) = DisplayBuilder::new()
-        .with_window_attributes(Some(attributes))
-        .build(event_loop, template, pick_config)?;
+    let transparent = attributes.transparent;
+    let template = || ConfigTemplateBuilder::new().with_alpha_size(8).with_transparency(transparent);
+    // A saída de 10 bits (só no macOS, a decisão de 29/11; nas outras, 8 bits): a configuração
+    // de 10 bits por cor, se o sistema oferece; senão, a de sempre.
+    let deep_wanted = cfg!(target_os = "macos") && matches!(color, aylis_core::gpu::ColorOutput::Deep | aylis_core::gpu::ColorOutput::Hdr) && !transparent;
+    // O HDR no macOS: a configuração de ponto flutuante (meia precisão) para o EDR; sem ela, a
+    // de 10 bits; sem essa, a de sempre.
+    let edr_wanted = cfg!(target_os = "macos") && color == aylis_core::gpu::ColorOutput::Hdr && !transparent;
+    let mut built = None;
+    let mut edr_config = false;
+    if edr_wanted {
+        let float = ConfigTemplateBuilder::new().with_float_pixels(true).with_buffer_type(glutin::config::ColorBufferType::Rgb { r_size: 16, g_size: 16, b_size: 16 }).with_alpha_size(16);
+        built = DisplayBuilder::new().with_window_attributes(Some(attributes.clone())).build(event_loop, float, pick_config).ok();
+        edr_config = built.as_ref().is_some_and(|(_, c)| c.float_pixels());
+    }
+    if built.is_none() && deep_wanted {
+        let deep = ConfigTemplateBuilder::new().with_buffer_type(glutin::config::ColorBufferType::Rgb { r_size: 10, g_size: 10, b_size: 10 }).with_alpha_size(2);
+        built = DisplayBuilder::new().with_window_attributes(Some(attributes.clone())).build(event_loop, deep, pick_config).ok();
+    }
+    let (window, config) = match built {
+        Some(found) => found,
+        None => DisplayBuilder::new().with_window_attributes(Some(attributes)).build(event_loop, template(), pick_config)?,
+    };
     let window = window.ok_or("OpenGL: não foi possível criar a janela")?;
     let display = config.display();
     let gl = default_gl(&display, &config, &window)?;
@@ -106,7 +136,12 @@ pub(crate) fn create(event_loop: &ActiveEventLoop, attributes: WindowAttributes,
     if gl_description().is_none() {
         GL_DESCRIPTION.with(|d| *d.borrow_mut() = Some(strings.join(" · ")));
     }
-    let skia = new_skia(&display, config.num_samples() as usize, config.stencil_size() as usize)?;
+    let mut skia = new_skia(&display, config.num_samples() as usize, config.stencil_size() as usize)?;
+    let deep = deep_wanted && is_deep(&config);
+    // O EDR: a configuração de ponto flutuante e a `NSView` pedindo a faixa estendida.
+    let edr_view = if edr_config { want_edr(&window) } else { 0 };
+    skia.set_deep(deep && edr_view == 0);
+    skia.set_edr(edr_view != 0);
     DISPLAY.with(|d| *d.borrow_mut() = Some(display.clone()));
     let mut backend = GpuBackend {
         skia: Some(skia),
@@ -118,6 +153,8 @@ pub(crate) fn create(event_loop: &ActiveEventLoop, attributes: WindowAttributes,
         default_adapter: strings.get(1).cloned().unwrap_or_default(),
         #[cfg(target_os = "linux")]
         feedback: None,
+        deep,
+        edr_view,
     };
     // A placa do form, se não é a do processo (o primeiro quadro já sai nela).
     if let Err(e) = backend.set_choice(&window, choice) {
@@ -189,6 +226,54 @@ fn print_gl_info(display: &glutin::display::Display) {
     }
 }
 
+/// O EDR do macOS: a `NSView` da janela passa a aceitar os valores acima de 1 na superfície
+/// de ponto flutuante (`wantsExtendedDynamicRangeOpenGLSurface`). Devolve a `NSView` (0: não deu).
+#[cfg(target_os = "macos")]
+fn want_edr(window: &Window) -> usize {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let Ok(handle) = window.window_handle() else { return 0 };
+    let RawWindowHandle::AppKit(appkit) = handle.as_raw() else { return 0 };
+    let view = appkit.ns_view.as_ptr() as *mut objc2::runtime::AnyObject;
+    // SAFETY: a `NSView` viva da janela, na thread principal; o seletor existe desde o macOS
+    // 10.11 e só liga uma opção da view.
+    unsafe {
+        let _: () = objc2::msg_send![view, setWantsExtendedDynamicRangeOpenGLSurface: objc2::runtime::Bool::YES];
+    }
+    view as usize
+}
+
+#[cfg(not(target_os = "macos"))]
+fn want_edr(_window: &Window) -> usize {
+    0
+}
+
+/// Quantas vezes a tela da `NSView` passa do branco agora
+/// (`maximumExtendedDynamicRangeColorComponentValue` da `NSScreen`; 1,0 sem HDR, e muda com o
+/// brilho da tela).
+#[cfg(target_os = "macos")]
+fn edr_headroom(view: usize) -> f32 {
+    let view = view as *mut objc2::runtime::AnyObject;
+    // SAFETY: a `NSView` viva da janela (guardada na criação), na thread principal; as
+    // mensagens só leem.
+    unsafe {
+        let window: *mut objc2::runtime::AnyObject = objc2::msg_send![view, window];
+        if window.is_null() {
+            return 1.0;
+        }
+        let screen: *mut objc2::runtime::AnyObject = objc2::msg_send![window, screen];
+        if screen.is_null() {
+            return 1.0;
+        }
+        let value: f64 = objc2::msg_send![screen, maximumExtendedDynamicRangeColorComponentValue];
+        value.max(1.0) as f32
+    }
+}
+
+/// A configuração tem 10 bits (ou mais) por cor.
+fn is_deep(config: &Config) -> bool {
+    matches!(config.color_buffer_type(), Some(glutin::config::ColorBufferType::Rgb { r_size, g_size, b_size }) if r_size >= 10 && g_size >= 10 && b_size >= 10)
+}
+
 /// Prefere a configuração com menos amostras de MSAA (o Skia já faz antialiasing).
 fn pick_config(configs: Box<dyn Iterator<Item = Config> + '_>) -> Config {
     configs
@@ -244,6 +329,12 @@ impl GpuBackend {
                 }
             }
         }
+    }
+
+    /// Quantos bits por cor a janela manda ao monitor (10 com a configuração de 10 bits).
+    #[allow(dead_code)]
+    pub(crate) fn bits(&self) -> u32 {
+        if self.deep { 10 } else { 8 }
     }
 
     /// A placa em que a janela desenha (o `GL_RENDERER`).
@@ -343,7 +434,10 @@ impl GpuBackend {
             }
             Gl::Default { .. } => (self.config.num_samples() as usize, self.config.stencil_size() as usize),
         };
-        self.skia = Some(new_skia(&self.display, samples, stencil)?);
+        let mut skia = new_skia(&self.display, samples, stencil)?;
+        skia.set_deep(self.deep && self.edr_view == 0);
+        skia.set_edr(self.edr_view != 0);
+        self.skia = Some(skia);
         self.adapter = read_gl_strings(&self.display).get(1).cloned().unwrap_or_default();
         if crate::diag::diagnostic_setting("AYLIS_DEBUG_GL").is_some() {
             aylis_core::stderr_line!("aylis: a janela passou a desenhar em {}", self.adapter);
@@ -371,6 +465,11 @@ impl GpuBackend {
         capture: bool,
     ) -> Result<Option<Vec<u8>>, Error> {
         self.make_current()?;
+        #[cfg(target_os = "macos")]
+        if self.edr_view != 0 {
+            let headroom = edr_headroom(self.edr_view);
+            self.skia().set_headroom(headroom);
+        }
         if self.skia().render_parts(renderer, width.get(), height.get(), scale, background, parts, paint).is_none() {
             return Err("Skia: falha ao criar a superfície OpenGL".into());
         }
@@ -400,7 +499,7 @@ pub fn with_offscreen_gl<R: 'static>(f: impl FnOnce(&mut GlBackend) -> R + 'stat
         fn resumed(&mut self, event_loop: &ActiveEventLoop) {
             let Some(f) = self.f.take() else { return };
             let attributes = Window::default_attributes().with_visible(false);
-            self.result = Some(create(event_loop, attributes, aylis_core::gpu::GpuChoice::Auto).map(|(_window, mut backend)| f(backend.skia())));
+            self.result = Some(create(event_loop, attributes, aylis_core::gpu::GpuChoice::Auto, aylis_core::gpu::ColorOutput::Standard).map(|(_window, mut backend)| f(backend.skia())));
             event_loop.exit();
         }
 

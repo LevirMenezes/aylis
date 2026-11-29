@@ -247,7 +247,7 @@ impl App {
             _ => attributes,
         };
         #[cfg(not(web))]
-        let (window, backend) = create_backend(event_loop, attributes, self.options.renderer, &self.renderer, self.gpu_choice(form), self.present_mode(form))?;
+        let (window, backend) = create_backend(event_loop, attributes, self.options.renderer, &self.renderer, self.gpu_choice(form), self.present_mode(form), self.color_output(form))?;
         #[cfg(web)]
         let (window, backend) = create_backend(event_loop, attributes, self.options.renderer)?;
         // Windows: as mensagens da janela passam pelos ganchos do app e pela barra de

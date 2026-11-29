@@ -1190,16 +1190,8 @@ fn cursor_target(args: &[PropValue]) -> Result<aylis_core::ComponentId, String> 
 
 /// A imagem capturada para o `on_capture`: largura, altura e os pixels RGBA em base64.
 fn capture_json(image: &aylis_core::Image) -> Result<String, String> {
-    use aylis_core::image::ImageSource;
-    let (width, height, rgba) = match image.source() {
-        ImageSource::Rgba { width, height, pixels } => (*width, *height, std::borrow::Cow::Borrowed(pixels)),
-        ImageSource::Bgra { width, height, pixels } => {
-            let mut p = pixels.clone();
-            p.chunks_exact_mut(4).for_each(|px| px.swap(0, 2));
-            (*width, *height, std::borrow::Cow::Owned(p))
-        }
-        ImageSource::Encoded(_) => return Err("a imagem capturada não veio em pixels".into()),
-    };
+    let (width, height, rgba) = image.source().to_rgba8().ok_or("a imagem capturada não veio em pixels")?;
+    let rgba: std::borrow::Cow<'_, [u8]> = rgba;
     Ok(format!("\"width\":{width},\"height\":{height},\"rgba\":\"{}\"", aylis_core::image::encode_base64(&rgba)))
 }
 

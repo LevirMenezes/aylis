@@ -17,3 +17,7 @@ serde_json = "1"
 [dev-dependencies]
 # A pintura de verdade na medição da série enorme (tests/huge_series.rs).
 aylis-skia = { path = "../aylis-skia" }
+
+[target.'cfg(windows)'.dev-dependencies]
+# O Direct2D na medição da grade do NodeGraph (tests/node_graph_grid.rs).
+aylis-d2d = { path = "../aylis-d2d" }

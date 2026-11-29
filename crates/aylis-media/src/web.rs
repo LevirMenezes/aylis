@@ -77,16 +77,20 @@ impl WebVideo {
         let tick = {
             let (video, poster) = (video.clone(), poster.clone());
             let mut last = -1.0;
+            // A correção do último quadro copiado: mudou com o vídeo parado, copia de novo.
+            let mut last_grade: Option<std::sync::Arc<crate::ColorGrade>> = None;
             Closure::<dyn FnMut()>::new(move || {
                 if video.ready_state() < 2 {
                     return;
                 }
                 let (w, h) = (video.video_width(), video.video_height());
                 let time = video.current_time();
-                if w == 0 || h == 0 || time == last {
+                let grade = frames.lock().ok().and_then(|f| f.grade.clone());
+                if w == 0 || h == 0 || (time == last && crate::video::same_grade(&grade, &last_grade)) {
                     return;
                 }
                 last = time;
+                last_grade = grade;
                 if canvas.width() != w || canvas.height() != h {
                     canvas.set_width(w);
                     canvas.set_height(h);
@@ -95,8 +99,12 @@ impl WebVideo {
                     return;
                 }
                 let Ok(image) = ctx.get_image_data(0.0, 0.0, w as f64, h as f64) else { return };
-                let frame = Frame::rgba(w, h, image.data().0, time);
+                let mut frame = Frame::rgba(w, h, image.data().0, time);
                 if let Ok(mut f) = frames.lock() {
+                    // A correção de cor do player, na CPU (o Canvas 2D não tem shader).
+                    if let Some(g) = f.grade.clone() {
+                        frame.image = g.apply_image(&frame.image);
+                    }
                     f.live = true;
                     f.info.width = w;
                     f.info.height = h;

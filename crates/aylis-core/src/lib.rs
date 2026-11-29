@@ -112,7 +112,7 @@ pub use align::{Align, Anchors, SelfAlign};
 pub use i18n::{tr, tr_with};
 pub use anim::{AnimationOptions, ColorAnimation, Easing, FloatAnimation, PropertyAnimation, Trigger};
 pub use canvas::{
-    BlendMode, Brush, Canvas, FontSpec, FontWeight, GpuDevice, GpuSurface, GradientStop, LineCap, LineJoin, Shadow, Stroke, TextAlign,
+    BlendMode, Brush, Canvas, FontSpec, FontWeight, GpuDevice, GpuSurface, GradientStop, SurfaceColor, LineCap, LineJoin, Shadow, Stroke, TextAlign,
     TextAntialias, TextService, TextStyle, decorate_line,
 };
 pub use color::Color;
@@ -143,14 +143,14 @@ pub use window::{BorderColor, ResizeEdge, WINDOW_SETTINGS_CLASS, WindowBackdrop,
 pub use geometry::{Bounds, PointF, RectF, SizeF};
 pub use icons::Icon;
 pub use keys::{CharCase, CharFilter, mnemonic, parse_shortcut, shortcut_matches, shortcut_text, strip_mnemonic};
-pub use image::{Image, ImageFit, ImageSource, WeakImage};
+pub use image::{Image, ImageFit, ImageSource, WeakImage, rgba16_to_rgba8};
 pub use image_cache::{ImageCache, ImageCacheLimits, LayerCache, LayerCaching};
 pub use paint::PaintCtx;
 pub use path::{Path, PathCmd};
 pub use date::{Date, DateTime, Time};
 pub use prop::RecordInfo;
 pub use event_value::{DateRange, EventArg, EventValue, FromSender};
-pub use gpu::{BlendCompositor, FormBlendCompositor, FormPresent};
+pub use gpu::{BlendCompositor, ColorOutput, FormBlendCompositor, FormPresent};
 pub use platform::{Biometry, CursorShape, DesktopService, NotificationPriority, Permission, PermissionState, SecondInstance, SingleInstance};
 pub use providers::ErrorCorrection;
 pub use post::Poster;

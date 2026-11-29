@@ -77,7 +77,11 @@ pub fn aylis_path_for(crate_dir: &Path) -> String {
         p.to_string_lossy().trim_start_matches(r"\\?\").replace('\\', "/").trim_end_matches('/').to_string()
     };
     let dir = normalize(crate_dir);
-    let inside = if cfg!(windows) { dir.to_lowercase().strip_prefix(&root.to_lowercase()).map(str::to_string) } else { dir.strip_prefix(&root).map(str::to_string) };
+    // Dentro de um clone do Aylis (os exemplos baixados do git), o caminho vai até ele, e não
+    // até o Aylis instalado: a IDE do instalador regravava o `Cargo.toml` dos exemplos para a
+    // junção, e eles compilavam contra a versão instalada, não a do clone.
+    let base = aylis_checkout_of(&dir).unwrap_or_else(|| root.clone());
+    let inside = if cfg!(windows) { dir.to_lowercase().strip_prefix(&base.to_lowercase()).map(str::to_string) } else { dir.strip_prefix(&base).map(str::to_string) };
     match inside {
         Some(rest) if rest.starts_with('/') => {
             let levels = rest.split('/').filter(|s| !s.is_empty()).count();
@@ -141,6 +145,17 @@ pub fn aylis_source(project: &Project, crate_dir: &Path) -> AylisSource {
             AylisSource::Path(relative_path(&from, &abs).unwrap_or(abs))
         }
     }
+}
+
+/// A pasta do Aylis (um clone do repositório ou a instalação) mais próxima acima de `dir`
+/// (absoluto, com `/`): a que tem `crates/aylis`, `crates/aylis-core` e `clients/`. Uma
+/// consulta ao disco por nível, e as outras só no nível que parece ser (o OneDrive é lento).
+fn aylis_checkout_of(dir: &str) -> Option<String> {
+    Path::new(dir)
+        .ancestors()
+        .skip(1)
+        .find(|d| d.join("crates/aylis-core/Cargo.toml").is_file() && d.join("crates/aylis/Cargo.toml").is_file() && d.join("clients").is_dir())
+        .map(|d| d.to_string_lossy().replace('\\', "/").trim_end_matches('/').to_string())
 }
 
 /// A pasta do projeto (a que tem o `.aylisproj`) que contém `dir`, subindo até três níveis

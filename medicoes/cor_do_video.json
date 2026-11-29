@@ -1,0 +1,18 @@
+{
+  "descricao": "A correção de cor do vídeo na CPU (29/11): crates/aylis-media/tests/grade.rs, cpu_grade_cost, release, na máquina do autor (16 threads; a correção usa até 16). BGRA de 8 bits; o LUT 3D de 33 pontos.",
+  "antes_da_otimizacao": {
+    "1080p_lift_gamma_gain_ms": 4.2,
+    "1080p_com_saturacao_e_lut_ms": 16.19,
+    "4k_lift_gamma_gain_ms": 16.51,
+    "4k_com_saturacao_e_lut_ms": 62.59,
+    "nota": "até 8 threads, a leitura do LUT por canto"
+  },
+  "depois": {
+    "1080p_lift_gamma_gain_ms": 3.05,
+    "1080p_com_saturacao_e_lut_ms": 10.96,
+    "4k_lift_gamma_gain_ms": 10.76,
+    "4k_com_saturacao_e_lut_ms": 41.09,
+    "nota": "até 16 threads, as oito vizinhas pela posição na lista"
+  },
+  "placa": "no Windows a correção é um shader logo depois do conversor de vídeo (mf_grade.rs): não medida à parte (o vídeo de teste é de 320 x 240)"
+}

@@ -1562,18 +1562,19 @@ fn create_backend(
     painters: &Painters,
     gpu: aylis_core::gpu::GpuChoice,
     present: aylis_core::gpu::PresentMode,
+    color: aylis_core::gpu::ColorOutput,
 ) -> Result<(Rc<Window>, Backend), Error> {
-    let _ = (painters, &gpu, present);
+    let _ = (painters, &gpu, present, color);
     match renderer {
         #[cfg(native_d2d)]
         Renderer::D2d => {
             // `AYLIS_VSYNC=0`: sem esperar o monitor fora do `AYLIS_BENCH` também (o exemplo
             // `transitions`, que mede o custo de cada quadro de uma animação).
             let vsync = diag::diagnostic_setting("AYLIS_BENCH").is_none() && diag::diagnostic_setting("AYLIS_VSYNC").as_deref() != Some("0");
-            d2d::create(event_loop, attributes, &painters.d2d, vsync, gpu, present).map(|(w, b)| (w, Backend::D2d(b)))
+            d2d::create(event_loop, attributes, &painters.d2d, vsync, gpu, present, color).map(|(w, b)| (w, Backend::D2d(b)))
         }
         #[cfg(native_gpu)]
-        Renderer::Gpu => gpu::create(event_loop, attributes, gpu).map(|(w, b)| (w, Backend::Gpu(b))),
+        Renderer::Gpu => gpu::create(event_loop, attributes, gpu, color).map(|(w, b)| (w, Backend::Gpu(b))),
         #[cfg(native_cpu)]
         Renderer::Cpu => cpu::create(event_loop, attributes).map(|(w, b)| (w, Backend::Cpu(b))),
         // O OpenGL por software (o llvmpipe de uma VM sem placa, de um servidor): desenhar nele
@@ -1583,7 +1584,7 @@ fn create_backend(
         #[cfg(all(native_gpu, native_cpu))]
         Renderer::Auto if SOFTWARE_GL.load(std::sync::atomic::Ordering::Relaxed) => cpu::create(event_loop, attributes).map(|(w, b)| (w, Backend::Cpu(b))),
         #[cfg(all(native_gpu, native_cpu))]
-        Renderer::Auto => match gpu::create(event_loop, attributes.clone(), gpu.clone()) {
+        Renderer::Auto => match gpu::create(event_loop, attributes.clone(), gpu.clone(), color) {
             Ok((w, b)) if b.adapter().is_some_and(|a| software_gl(&a)) => {
                 aylis_core::stderr_line!("aylis: o OpenGL é por software ({}); desenhando na CPU", b.adapter().unwrap_or_default());
                 SOFTWARE_GL.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -1600,9 +1601,9 @@ fn create_backend(
         #[cfg(all(native_skia, not(all(native_gpu, native_cpu))))]
         Renderer::Auto => {
             #[cfg(native_gpu)]
-            return create_backend(event_loop, attributes, Renderer::Gpu, painters, gpu, present);
+            return create_backend(event_loop, attributes, Renderer::Gpu, painters, gpu, present, color);
             #[cfg(native_cpu)]
-            return create_backend(event_loop, attributes, Renderer::Cpu, painters, gpu, present);
+            return create_backend(event_loop, attributes, Renderer::Cpu, painters, gpu, present, color);
         }
         #[allow(unreachable_patterns)]
         other => Err(format!("renderizador {other} não incluído (veja as features do crate)").into()),
@@ -1931,6 +1932,20 @@ impl ApplicationHandler for App {
             if self.ui.contains(form) {
                 self.ui.fire(form, "on_topmost_lost", &aylis_core::EventArgs::Text(by));
                 self.ui.process_events();
+            }
+        }
+        // A janela HDR relê o branco do SDR e o brilho do monitor; se mudou, repinta inteira.
+        #[cfg(native_d2d)]
+        for form in win32::take_hdr_checks() {
+            let mut changed = false;
+            for w in self.windows.iter_mut().filter(|w| w.form == form) {
+                #[allow(irrefutable_let_patterns)] // quando só o Direct2D está ligado
+                if let Backend::D2d(d2d) = &mut w.backend {
+                    changed |= d2d.recheck_hdr();
+                }
+            }
+            if changed && self.ui.contains(form) {
+                self.ui.invalidate_form(form);
             }
         }
         #[cfg(native_d2d)]

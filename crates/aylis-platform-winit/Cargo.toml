@@ -103,6 +103,8 @@ windows = { version = "0.62", features = [
     # O desfoque recortado por um contorno qualquer (`window_shape = path`): a geometria do
     # Direct2D entregue à composição (`CompositionPath`).
     "Graphics", "Win32_Graphics_Direct2D", "Win32_Graphics_Direct2D_Common", "Win32_System_WinRT_Graphics_Direct2D",
+    # O aviso de que o HDR do monitor mudou (o "Brilho do conteúdo SDR"): o `DisplayInformation`.
+    "Graphics_Display",
 ] }
 windows-numerics = "0.3"
 # O `#[implement]` do objeto COM que entrega a geometria à composição.

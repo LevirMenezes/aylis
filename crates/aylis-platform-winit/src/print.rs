@@ -281,6 +281,7 @@ impl Device {
                         let (w, h, bgra) = match image.source() {
                             aylis_core::ImageSource::Rgba { width, height, pixels } => (*width, *height, pixels.chunks_exact(4).flat_map(|p| over_white([p[2], p[1], p[0], p[3]])).collect::<Vec<u8>>()),
                             aylis_core::ImageSource::Bgra { width, height, pixels } => (*width, *height, pixels.chunks_exact(4).flat_map(|p| over_white([p[0], p[1], p[2], p[3]])).collect::<Vec<u8>>()),
+                            aylis_core::ImageSource::Rgba16 { width, height, pixels } => (*width, *height, aylis_core::rgba16_to_rgba8(pixels).chunks_exact(4).flat_map(|p| over_white([p[2], p[1], p[0], p[3]])).collect::<Vec<u8>>()),
                             aylis_core::ImageSource::Encoded(_) => continue,
                         };
                         let info = BITMAPINFO {

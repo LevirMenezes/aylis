@@ -138,6 +138,7 @@ impl CameraView {
                 }
                 (*width, *height, px)
             }
+            ImageSource::Rgba16 { width, height, pixels } => (*width, *height, aylis_core::rgba16_to_rgba8(pixels)),
             ImageSource::Encoded(bytes) => return std::fs::write(path, bytes).map_err(|e| e.to_string()),
         };
         let file = std::fs::File::create(path).map_err(|e| e.to_string())?;

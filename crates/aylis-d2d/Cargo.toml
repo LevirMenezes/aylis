@@ -38,6 +38,8 @@ windows = { version = "0.62", features = [
     "Win32_Graphics_Dxgi_Common",
     # MonitorFromWindow e o monitor de cada saída do DXGI (a placa que segue o monitor).
     "Win32_Graphics_Gdi",
+    # O branco do SDR de cada monitor (o HDR: `color_output = hdr`).
+    "Win32_Devices_Display",
     "Win32_Graphics_Imaging",
     "Win32_System_Com",
 ] }

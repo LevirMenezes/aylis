@@ -39,6 +39,349 @@ Feito, sem commit, esperando a conferência (roteiro, item 202):
 - **Falta:** devolver o `WindowSettings { animation: false }` ao print do NoOBS (`wsShot`) e
   conferir lá, com o Aylis publicado.
 
+**Pedido de 29/11 (via audioroute): a grade de pontos do `NodeGraph` derrubava os fps**
+
+Com muitos nós, o `fit()` afasta o zoom e a grade (um `fill_rect` por ponto, a cada quadro)
+chegava a ~51 mil pontos num controle de 2560 × 1400: o audioroute media 57,8 ms por quadro com
+grade e 8,1 sem. Feito, sem commit, esperando a conferência (roteiro, item 212):
+
+- **Densidade adaptativa** (`NodeGraph::paint_grid`): abaixo de 16 px na tela (`GRID_MIN_STEP`),
+  o passo dobra; os pontos que ficam ainda são da grade do encaixe. A grade deixou de sumir
+  abaixo de 8 px (zoom < 0,33): aparece com o passo dobrado. Com zoom 1 nada muda.
+- **Camada guardada na placa:** quando o canvas está na placa (`gpu_device()`: a janela do
+  Direct2D, o Skia GL, o navegador), os pontos vão num `begin_cached` que não depende do `pan`;
+  arrastar a vista ou repintar os medidores só recompõe a imagem. Na CPU (Skia raster), compor
+  a camada de 2560 × 1400 custava ~9 ms, mais que os pontos, e eles vão direto.
+- **Medido** (`tests/node_graph_grid.rs`, `medicoes/grade_nodegraph.json`; 2560 × 1400, o
+  custo da grade = com menos sem): Direct2D sem camada, 60 nós 38 → 4 ms e 100 nós (zoom 0,35)
+  48 → 12 ms; com a camada (forçada no teste), ~0 em todos os casos. Skia na CPU, 60 nós
+  40 → 5 ms e 100 nós 50 → 12 ms; com 16 nós e zoom 1, igual (~4–7 ms, a máquina variando).
+- **Teste:** `the_grid_cost_does_not_grow_when_zooming_out` (no máximo ~14 mil pontos, qualquer
+  que seja o zoom; antes, 51 mil).
+- **Medido na janela** pelo audioroute (Direct2D, RX 9070 XT, 2560 × 1400, `AYLIS_BENCH=200`):
+  16 nós, 4,44 ms com grade × 4,33 sem (antes, 10,9 com grade); 60 nós, 6,76 × 6,43 ms (antes,
+  57,8 ms com grade, 17 fps). A grade custa ~0,1–0,3 ms.
+
+**Pedido de 29/11 (via audioroute): o nó encaixa na grade durante o arraste**
+
+Com `snap`, o nó seguia o mouse livre e só pulava para a grade ao soltar. Feito, sem commit,
+esperando a conferência (roteiro, item 213): no `pointer_move` a posição (a inicial mais o
+deslocamento do mouse, sem acumular) vai para o ponto da grade mais perto (`snap_to_grid`), e o
+nó anda de ponto em ponto; o `on_node_moved` continua só ao soltar. Sem `snap`, segue o mouse
+livre. Teste: `node_graph_snaps_while_dragging` (`aylis-controls`, `tests/modern.rs`).
+
+**Pedidos de 29/11 (audioroute e autor): o nó desliza até o lugar, com o efeito configurável, e as áreas de soltura**
+
+Feito, sem commit, esperando a conferência (roteiro, item 214):
+
+- **O deslizar:** a posição do nó (a de `node()`, a do `on_node_moved`) continua sendo a
+  encaixada; o desenho vai até ela, e os cabos do nó acompanham. Só pede quadro enquanto algum
+  nó desliza (`ui.is_animating()` volta a `false` no fim). Vale para o encaixe durante o
+  arraste, ao soltar e ao voltar para a área. A posição mudada pelo código (`add_node`, também
+  com a mesma posição a cada segundo, como no audioroute) aparece direto, sem animar.
+  `NodeGraph::shown_position` diz onde o nó está desenhado.
+- **Configurável no componente** (pedido do autor): `glide_duration_ms` (Animação, padrão
+  90 ms; 0 = pula direto) e `glide_easing` (o `Easing` do núcleo, padrão `out_cubic`; aceita
+  `cubic-bezier(x1, y1, x2, y2)` com os pontos de controle da velocidade e usa o editor de
+  curva do Object Inspector). Catálogo e rótulos traduzidos. A página do componente na Landing
+  foi atualizada à mão, sem regravar as outras com o `aylis-tool docs`.
+- **As áreas** (pedido do autor): `GraphZone { id, title, rect, color }` (`add_zone`,
+  `remove_zone`, `zone`, `zone_mut`, `zones`) e `GraphNode::zones` (`.zone("id")`): o nó com
+  áreas só fica inteiro dentro de uma delas. Solto fora, vai para o lugar válido mais perto
+  (num ponto da grade, com `snap`, se couber), deslizando, e o `on_node_moved` já leva a posição
+  corrigida. Uma área do tamanho do nó é uma vaga fixa. As áreas são desenhadas no fundo, com o
+  título no canto, e as do nó arrastado ficam em destaque. O `fit()` passou a enquadrar as
+  áreas também. O `valid_position` é público (o app pode perguntar antes).
+- **Sem preferência de reduzir movimento:** o Aylis não tem uma (procurado no núcleo); o app
+  pode pôr `glide_duration_ms = 0`. Se for para o framework ler a do sistema, é pedido novo.
+- **Limitação (de antes):** os nós, os cabos e agora as áreas do `NodeGraph` só existem pela API
+  Rust; não têm nome no registro (o JSON, o protocolo e os outros clientes não os alcançam).
+- **Testes:** `node_graph_glides_to_the_grid` e `node_graph_keeps_nodes_in_their_zones`
+  (`aylis-controls`, `tests/modern.rs`).
+
+**Correção de 29/11 (relatada pelo audioroute): o Snackbar inativo engolia os cliques**
+
+O `Snackbar` com `active: false` não pinta nada, mas o retângulo dele continuava recebendo o
+mouse: no audioroute, o botão "enquadrar" do `NodeGraph`, embaixo do snackbar, não respondia.
+Feito, sem commit, esperando a conferência (roteiro, item 215): o `contains_point` do Snackbar
+devolve `active`, e inativo o clique passa para o que está embaixo. O designer da IDE seleciona
+pelo retângulo e não muda. Teste: em `pagination_stepper_and_snackbar` (`aylis-controls`,
+`tests/vuetify.rs`).
+
+**Pedido de 29/11 (via audioroute): o NodeGraph não reenquadra ao mudar de tamanho depois de mostrado**
+
+Abrir um painel do lado estreitava o grafo e o `resized` chamava o `fit()` de novo, e a vista
+pulava. Feito, sem commit, esperando a conferência (roteiro, item 216): o enquadramento
+automático vale até a vista ser enquadrada uma vez com conteúdo (pelo `resized` ou pelo
+`fit()` do código); depois, mudar de tamanho mantém o `pan` e o `zoom` (o canto de cima à
+esquerda fica parado). O botão de enquadrar e o `fit()` continuam como antes. Teste:
+`node_graph_keeps_the_view_when_resized_after_fitting` (`aylis-controls`, `tests/modern.rs`).
+
+**A seguir, decidido pelo autor em 29/11 (histórico, seção 24), nesta ordem:**
+
+1. **O limite de cor por tempo.** Feito em 29/11, sem commit, esperando a conferência (roteiro,
+   item 209):
+   - **A propriedade:** `highlight_line_budget_ms` no `CodeEditor` (Behavior, padrão 10 ms; 0 =
+     sem prazo), gravada no form e passada ao `Memo` de dentro (`Memo::set_line_budget_ms`).
+     Mudar o valor recomeça o realce.
+   - **A gramática TextMate** para no meio da linha quando o prazo passa
+     (`Grammar::tokenize_line_until`, como o `timeLimit` do vscode-textmate). A linha fica sem
+     cor, e a seguinte continua do estado de antes dela.
+   - **O realce embutido** é uma passada só e não para no meio: ele mede o tempo depois e, se
+     passou, a linha fica sem cor da mesma forma.
+   - **A linha lenta fica marcada** e não é tentada de novo a cada tecla. A marca passa pelas
+     edições dela e sai quando a linha encolhe para menos da metade.
+   - **A linha comum nunca para:** abaixo de 1024 bytes não há prazo, então o realce não
+     depende da máquina e os testes dão sempre o mesmo resultado.
+   - **O corte fixo de 20 mil bytes saiu.**
+   - **Medido:** no JSON numa linha, 1 MB rola em 5 ms e digita em 10 ms; 5 MB, em 16 e 35 ms;
+     50 MB, em 214 e 372 ms. São os números de antes ou um pouco melhores.
+   - **Testes:** `the_slow_line_is_marked_and_not_retried` e
+     `the_grammar_stops_in_the_middle_of_a_huge_line`, numa linha de 8 MB que para em 0,02 s;
+     também o catálogo e o rótulo traduzido.
+2. **A medida em blocos no Direct2D e no navegador.** Feito em 29/11, sem commit, esperando a
+   conferência (roteiro, item 210):
+   - **Como no Skia:** o texto acima de 4096 bytes é medido em blocos de 1024, somados (no
+     Direct2D, `Text::width`; no navegador, `text_width`). A diferença é só o kerning entre os
+     blocos, e os dois caches deixam de guardar uma cópia de cada prefixo longo.
+   - **Medido no Direct2D:** 40 prefixos de uma linha de 2,1 MB (o cursor andando) levavam
+     29,7 s e agora levam 0,10 s. Teste: `a_long_text_is_measured_in_blocks`, que também confere
+     que a soma bate com a medida inteira.
+   - **Não medido no navegador** (compila; o teste do canvas só roda numa página).
+3. **O gráfico com datas e dispersão.** Feito em 29/11, sem commit, esperando a conferência
+   (roteiro, item 211; `medicoes/grafico_milhoes.json`, `datas_*` e `dispersao_*`):
+   - **As datas lidas uma vez:** os rótulos do `time_axis` eram lidos como data a cada quadro.
+     Agora são lidos uma vez por versão dos dados (`Chart::times`), junto com a conferência de
+     que estão todos lá e em ordem.
+   - **A linha no eixo de datas reduzida por pixel**, como no de categorias. Isso vale com as
+     datas em ordem: a janela do zoom vira uma busca binária nas datas. Com uma data fora de
+     ordem, desenha ponto por ponto, como antes.
+   - **A dispersão:** com mais pontos que 4 por pixel da largura, só o ponto de cima de cada
+     célula de 2 px é desenhado, com a dica dele. O marcador tem 8 px, e a posição anda no
+     máximo 1 px. O ponto sob o mouse sempre aparece. As bolhas continuam ponto por ponto (o
+     raio de cada uma muda o desenho).
+   - **Medido**, com 1 milhão de pontos:
+     - a linha com datas caiu de 8,5 s para 7,5 ms por quadro (com 100 mil, de 580 para 6 ms);
+     - a dispersão caiu de 21,8 s para 0,17 s (com 100 mil, de 1,5 s para 0,13 s).
+   - **Testes:** `a_huge_dated_line_is_reduced_when_the_dates_are_in_order` e
+     `a_huge_scatter_draws_one_marker_per_cell`. As imagens foram conferidas com
+     `AYLIS_CHART_PNG=pasta`.
+   - **Fica de fora:** os empilhados (cada série soma as de baixo, ponto a ponto) e a linha
+     sobre um eixo de números (só existe no gráfico misto com dispersão).
+4. **O grid de 1 milhão de linhas.** Feito em 29/11, sem commit, esperando a conferência
+   (roteiro, item 217; `medicoes/texto_patologico.json`, `grid_1_milhao_multilingue`):
+   - **O dicionário dos textos** (`aylis-data`, `store.rs`, `Words`): cada texto diferente era
+     uma alocação própria, mais uma cópia na chave do `HashMap`. Agora os textos ficam colados
+     em blocos de 1 MB, e o índice (`hashbrown::HashTable`, que já vinha pelo `serde_json`)
+     guarda só o código e lê o texto do bloco.
+   - **O hash** ganhou um misturador no fim: textos que só diferem nos últimos dígitos
+     ("Cliente 1", "Cliente 2") deixavam os bits de baixo quase iguais, e o índice usa esses.
+     Sem ele, o dicionário novo levou a carga a 29 s.
+   - **Medido** (1 milhão de linhas × 4 colunas de árabe, devanágari, emoji e bidi, release,
+     na mesma rodada): carregar caiu de 7,2 s para 2,5 s (o `append_rows`, de 6,8 s para 1,8 s;
+     o resto é o exemplo montando os valores), e a memória, de 823 MB para 330 MB (~80 bytes
+     por célula, ~35 deles o próprio texto). Os 14,7 s anotados em 26/11 foram com a máquina
+     carregada. Rolar continua igual (2 a 3 ms por quadro).
+   - **Teste:** `the_dictionary_keeps_each_text_once_across_blocks` (textos repetidos, mais
+     textos que cabem num bloco e um maior que o bloco).
+5. **A *piece table* no `Memo`.** Feito em 29/11, sem commit, esperando a conferência (roteiro,
+   item 218; `medicoes/texto_patologico.json`, `log_200_mb` e `log_2_gb`):
+   - **O texto em pedaços** (`aylis-controls-base`, `text_buffer.rs`, `TextBuffer`): o texto
+     carregado fica intocado (entra sem cópia), o digitado vai para o fim de um texto só de
+     acréscimos, e o documento é a lista dos pedaços. Digitar em seguida só aumenta o último
+     pedaço; com mais de 65 mil pedaços, junta tudo de novo num só.
+   - **As duas tabelas em blocos** (`shifted.rs`, `Shifted`): a das linhas (onde cada uma
+     começa) e a das linhas visuais. Cada bloco de 1024 entradas guarda o quanto as dele
+     andaram, e uma tecla acerta só o bloco dela e soma nos outros. Medido no log de 200 MB, com
+     o texto já em pedaços, as duas tabelas ainda custavam 6 ms por tecla.
+   - **O primeiro quadro:** sem quebra automática e sem dobras, as linhas visuais saem da tabela
+     das linhas, sem ler o texto de novo. A tabela é montada pelos bytes.
+   - **A cópia dos marcadores** (o texto de antes, para acompanhar uma troca feita por fora) era
+     uma segunda `String` inteira; agora é um `TextBuffer`, que compartilha o original.
+   - **A propriedade `text` continua um texto** (o catálogo não muda; o acesso tipado e os 7
+     clientes também não). Muda para quem usa o campo em Rust: `memo.text` é um `TextBuffer`
+     (`to_string()`, `contents()`, `slice`, `replace`, `"abc".into()`), o `selected_text()`
+     devolve `Cow<str>` e o `lines()`, `Vec<String>`. Há o `line_count()` e o `line_text(n)`.
+     Os usos da IDE e dos testes foram acertados.
+   - **Medido:**
+     - no log de 200 MB, cada tecla caiu de 22,8 ms para 0,04 ms (pior de 64,5 para 1,6 ms), a
+       memória a mais de 492 para 288 MB e o primeiro quadro de ~118 para 62 ms. Rolar ficou
+       igual (1,1 ms);
+     - no log de 2 GB, cada tecla caiu de 269 ms para 0,21 ms (o pior, com o quadro, de 1,2 s
+       para 3,4 ms), a memória a mais de 5,5 GB para 2,8 GB, o primeiro quadro de 2,6 s para
+       0,76 s e rolar de 4,7 para 1,6 ms. Carregar no `Memo` leva 2,5 s.
+   - **Não piorou a linha enorme** (1 MB de JSON numa linha): comparada com o último commit,
+     compilado à parte, na mesma hora, digitar e rolar ficaram iguais ou melhores. A máquina
+     estava ocupada por compilações de outras sessões, e os tempos das duas oscilaram juntos
+     (digitar de 13 a 25 ms por quadro).
+   - **Testes:** `edits_match_a_plain_string` (3000 edições aleatórias contra uma `String`),
+     `typing_in_a_row_grows_one_piece`, `the_loaded_text_is_not_copied`,
+     `many_pieces_are_joined`, `advancing_by_characters_crosses_pieces`,
+     `splices_and_shifts_match_a_vec` e `partition_point_finds_like_a_slice`; os do `Memo`
+     (a tabela, as linhas visuais e o realce acertados a cada edição comparados com os feitos do
+     zero) passam.
+   - **Fica como antes:** o que lê o texto inteiro por natureza (o corretor ortográfico e o
+     autocompletar, desligados por padrão, e o localizar) monta o texto a cada vez. As dobras e
+     o Enter no código colorido foram feitos depois (o item 9, abaixo).
+6. **A saída de 10 bits.** Feito em 29/11, sem commit, esperando a conferência (roteiro, item
+   219; o macOS em [testes-em-dispositivos.md](testes-em-dispositivos.md)):
+   - **A propriedade `color_output` do form** (`standard`, o padrão, ou `deep`), em Aparência:
+     um `PropEnum` no núcleo (`aylis_core::gpu::ColorOutput`), que o HDR do item 7 completa com
+     mais um valor. Trocar com o app aberto recria o alvo (como o `present`).
+   - **No Windows (Direct2D):** o Direct2D não desenha num alvo de 10 bits (conferido nesta
+     placa: "o formato de pixels do bitmap não tem suporte"). Então o quadro guardado passa a
+     ser de 16 bits inteiros (`R16G16B16A16_UNORM`, os mesmos valores com mais precisão), a swap
+     chain é de 10 bits (`R10G10B10A2`) e um shader do Aylis (`aylis-d2d`, `deep.rs`) copia só
+     as áreas que mudaram. A pintura por parte, a rolagem por cópia, o redimensionar e os três
+     modos de apresentar valem igual. Os degradês saem de uma tabela de 16 bits (a padrão do
+     Direct2D é de 8, e teria os mesmos degraus). Com a placa recusando ou o form transparente,
+     fica a de 8 bits (`HwndTarget::bits` diz qual).
+   - **No macOS (Skia na placa, OpenGL):** pede a configuração de 10 bits por cor e, com ela,
+     desenha numa imagem de meia precisão e copia para o framebuffer `RGB10_A2`. Nunca rodou num
+     Mac (vai para os testes em dispositivos).
+   - **Nas outras** (Linux, Android, iOS, navegador): 8 bits, sem erro, como decidido.
+   - **Medido** (o exemplo `deep_color`, 1280 × 520, release, 300 quadros; `medicoes/saida_10_bits.json`): o quadro custa o
+     mesmo nos dois (mediana ~0,27 ms) e a memória sobe ~6 MB (o quadro de 16 bits).
+   - **Testes:** `a_gradient_has_more_than_256_tones_with_deep_output` (o degradê de 1024 px
+     sai com mais de 900 tons em 10 bits e no máximo 256 em 8, e a cor lisa é a mesma) e
+     `a_deep_window_presents_by_parts_and_switches_back` (numa janela, nos três modos: cada
+     buffer de trás com o quadro inteiro na pintura por parte, o redimensionar e a troca para 8
+     bits).
+   - **As imagens de 16 bits** foram feitas depois (o item 9, abaixo).
+7. **O HDR.** Feito em 29/11, sem commit, esperando a conferência (roteiro, item 220; o que
+   precisa de um monitor e de um vídeo HDR, e o macOS, em
+   [testes-em-dispositivos.md](testes-em-dispositivos.md)):
+   - **O `color_output = hdr`** (o terceiro valor da propriedade do item 6).
+   - **No Windows (Direct2D):** a swap chain de meia precisão em scRGB (`G10_NONE_P709`). O
+     quadro guardado também é de meia precisão, com os valores de sempre (o sRGB que o Direct2D
+     desenha), que podem passar de 1. Na cópia, o shader (`deep.rs`) passa para linear e
+     multiplica pelo branco do SDR do Windows ("Brilho do conteúdo SDR", lido pelo
+     `DisplayConfigGetDeviceInfo` no `hdr.rs`, de novo a cada 2 s ou ao trocar de monitor): os
+     controles ficam no mesmo brilho dos outros programas. Com o HDR desligado no Windows, o
+     branco é o 1,0 e a janela sai como a de 10 bits. Se a placa recusar, tenta a de 10 e a de 8.
+   - **O brilho acima do branco:** o `Canvas::hdr_headroom()` diz quantas vezes o monitor passa
+     do branco (o brilho máximo do `IDXGIOutput6` dividido pelo branco; 1,0 sem HDR), e a
+     `GpuSurface` ganhou a cor dela (`SurfaceColor`: `Srgb` ou `LinearScrgb`). A textura linear
+     passa pelo caminho inverso (`deep::Encoder`) antes de ser desenhada, e o que passava do
+     branco continua passando.
+   - **O vídeo HDR (Media Foundation):** o `VideoPlayer` avisa o decodificador
+     (`VideoDecoder::set_hdr`) quando a janela tem folga acima do branco. Aí o vídeo PQ ou HLG
+     (a `MF_MT_TRANSFER_FUNCTION`) sai do P010 para o scRGB pelo processador de vídeo do
+     Direct3D 11.1 (a entrada BT.2020 com a curva dele, a saída `G10_NONE_P709`, se a placa
+     disser que converte), numa textura de meia precisão. Sem isso, o SDR de sempre. Os pixels
+     pedidos pelo app (a miniatura) voltam em BGRA, cortados no branco.
+   - **No macOS:** o EDR foi escrito depois (o item 9, abaixo), sem compilar no Mac.
+   - **Nas outras:** como o `standard`.
+   - **Medido** (`medicoes/saida_10_bits.json`, `rodada_2`): o quadro custa o mesmo nos três
+     (mediana ~0,25 ms) e a HDR usa ~11 MB a mais numa janela de 1280 × 520 (o quadro e a swap
+     chain de meia precisão).
+   - **Testes:** `hdr_keeps_controls_at_the_sdr_white_and_video_above_it` (com o branco em
+     2,5, os 200 nits: o branco e a cor lisa chegam em linear vezes 2,5, e a textura linear de
+     4,0 chega em 4,0, acima do branco), `an_hdr_window_presents_by_parts` (a janela de meia
+     precisão nos três modos, com a pintura por parte), `the_curve_of_the_video_decides_the_hdr`
+     e `an_hdr_frame_comes_back_as_bgra`.
+   - **Não conferido aqui:** o monitor desta máquina é de 10 bits e chega a ~418 nits, mas está
+     com o HDR desligado, e não há vídeo PQ nem HLG para testar (nem o `ffmpeg` para gerar um).
+     O vídeo HDR de ponta a ponta fica para a conferência.
+   - **Depois** (o item 9, abaixo): a janela relê o branco do SDR quando o Windows avisa, e o
+     vídeo HDR numa tela comum ganhou o mapeamento de tons (Windows, GStreamer e MediaCodec).
+     Pela decisão (HDR no Windows e no macOS, o comum nos outros), o Linux e o Android mostram o
+     vídeo HDR em SDR.
+8. **A correção de cor do vídeo.** Feito em 29/11, sem commit, esperando a conferência
+   (roteiro, item 221; `medicoes/cor_do_video.json`):
+   - **As propriedades do `VideoPlayer`**, na categoria Color: `color_lut` (um `.cube` do app
+     ou do disco, o formato do Resolve e do Premiere), `color_lut_amount` (0 a 1),
+     `color_lift`, `color_gamma`, `color_gain` e `color_saturation`. Com os valores neutros, o
+     vídeo passa direto, sem custo.
+   - **A conta, uma só** (`aylis-media`, `grade.rs`, `ColorGrade` e `Lut3d`): sobre os valores
+     do sRGB, o lift/gamma/gain (`(gain × (v + lift × (1 − v)))^(1/gamma)`), a saturação pela
+     luma do BT.709 e o LUT 3D com a interpolação trilinear, misturado pelo `color_lut_amount`.
+     A leitura do `.cube` aceita o `DOMAIN_MIN`/`DOMAIN_MAX` e o `LUT_3D_INPUT_RANGE` e recusa o
+     LUT 1D. Um arquivo que não abre fica sem LUT, com o aviso no terminal.
+   - **Na placa (Windows, Media Foundation):** um shader do Aylis (`mf_grade.rs`) logo depois
+     do conversor de vídeo: o conversor escreve numa textura de passagem, e o shader, na que vai
+     ao canvas. O LUT é uma textura 3D lida à mão (as oito vizinhas), para dar o mesmo da CPU.
+     O vídeo HDR é corrigido nos valores do sRGB e volta para linear. Nenhum renderizador
+     mudou: o quadro chega corrigido.
+   - **Na CPU (a reserva):** o decodificador que não corrige na placa (o GStreamer, a
+     AVFoundation, o MediaCodec) passa a entregar os pixels quando há correção, e a thread do
+     vídeo corrige com a mesma conta (`VideoDecoder::set_grade`). No navegador, o quadro já
+     vinha em pixels do `<video>` e é corrigido ali.
+   - **Medido** na CPU (release, 16 threads): 1080p em 3 ms só com o lift/gamma/gain e em 11 ms
+     com a saturação e o LUT de 33; 4K em 11 e 41 ms. A leitura do LUT pela posição na lista e
+     as 16 threads tiraram ~35% (antes, 16 e 63 ms com o LUT). Na placa, não medida à parte.
+   - **Testes:** `the_gpu_and_the_cpu_grade_alike` (o mesmo quadro de um MP4 corrigido na placa
+     e na CPU: no máximo 2 de diferença por canal; tirar a correção volta ao quadro de sempre),
+     `the_player_grades_on_the_cpu_when_the_decoder_does_not` (o `VideoPlayer` inteiro, com um
+     decodificador que não corrige na placa), `a_cube_file_is_read_and_sampled`,
+     `lift_gamma_gain_and_saturation` e `the_cpu_path_matches_the_reference`.
+   - **Depois** (o item 9, abaixo): as rodas de cor por canal, a fila refeita ao mudar a
+     correção e os escopos (`VideoScope`).
+
+9. **O que tinha ficado de fora dos itens 5 a 8.** Pedido do autor em 29/11 ("Faça oque faltou e
+   os itens que não podem ser conferidos também, deixe como pendente de teste"). Feito, sem
+   commit, esperando a conferência (roteiro, itens 222 a 228; o que precisa de hardware, em
+   [testes-em-dispositivos.md](testes-em-dispositivos.md)):
+   - **O Enter no código colorido** (`shifted.rs`, `Blocks`): as três listas do realce (o
+     estado, as cores e as linhas lentas de cada linha) ficam em blocos de 1024. Com 1 milhão de
+     linhas, o Enter caiu de 4 ms para 0,10 ms no evento (o pior quadro, de 16,5 para 5 ms); com
+     10 milhões, 0,22 ms (`medicoes/texto_patologico.json`, o cenário `codigo` do
+     `pathological_text`). Uma tecla comum subiu de 0,03 para 0,11 ms (o índice nos blocos).
+   - **As dobras pela tabela das linhas** (`memo_editor.rs`, `LineAccess`): o `can_fold` (a
+     cada linha da calha), o dobrar, o desdobrar, o cursor que pula o bloco dobrado e as linhas
+     visuais com dobras leem só as linhas de que precisam, sem montar o texto inteiro (com o
+     texto em pedaços, era uma cópia do documento a cada vez).
+   - **O brilho do SDR** (`win32.rs`, `ColorWatch`, `HwndTarget::recheck_hdr`): a janela HDR
+     relê o branco do SDR e o brilho e, se mudou, repinta inteira. Sem timer (parado, não
+     gasta). Conferido no monitor HDR desta máquina (29/11): o Windows **não** manda
+     `WM_SETTINGCHANGE` nem `WM_DISPLAYCHANGE` ao mexer no "Brilho do conteúdo SDR" (0 avisos
+     em 2 minutos mexendo); quem avisa é o `DisplayInformation.AdvancedColorInfoChanged` (o
+     WinRT, pelo `IDisplayInformationStaticsInterop` da janela e a fila do WinRT da thread),
+     que chega a cada passo do controle. Com ele, o exemplo `deep_color --hdr` parado releu o
+     branco a cada mudança. As duas mensagens continuam valendo (o HDR ligado ou desligado, a
+     troca de monitor). A sonda `hdr_monitor_probe` (`aylis-d2d/tests/deep_color.rs`,
+     ignorada) mostra a folga e os avisos num monitor HDR.
+   - **Para decidir:** depois de trocar o modo HDR no menu do monitor, o Windows passou a
+     informar pico de 9.600 nits (antes, 418), e a folga do `hdr_headroom` foi a 35. O Aylis
+     usa o que o sistema diz; um teto (por exemplo, 10 vezes o branco) seria decisão do autor.
+   - **O vídeo HDR numa tela comum:** o mapeamento de tons (o branco de referência de 203 nits
+     do BT.2408 vira o branco da tela; até 80% dele fica como está, o resto é comprimido até o
+     pico). No Windows, pelo conversor de vídeo do Direct3D 11.1 (o PQ ou HLG para o sRGB, se a
+     placa faz); no Linux, pela conta do Aylis (`hdr_to_sdr`) quando o `colorimetry` do
+     GStreamer diz PQ ou HLG; no Android, pedido ao MediaCodec (`color-transfer-request`,
+     Android 12+) e, se o aparelho não fizer, pela conta do Aylis.
+   - **O EDR do macOS** (`gpu.rs`, `aylis-skia`): com `color_output = hdr`, a configuração de
+     ponto flutuante do OpenGL, a `NSView` com `wantsExtendedDynamicRangeOpenGLSurface`, a imagem
+     guardada e o alvo em meia precisão (os valores do sRGB, que podem passar de 1) e o
+     `hdr_headroom` pela `NSScreen` (`maximumExtendedDynamicRangeColorComponentValue`). Não
+     compila aqui (o `ring` precisa do compilador da Apple): nunca compilado nem rodado.
+   - **As rodas de cor** (`VideoPlayer`): `color_lift_red/green/blue` (somam ao `color_lift`) e
+     `color_gamma_*` e `color_gain_*` (multiplicam os gerais), na placa e na CPU.
+   - **A fila refeita ao mudar a correção:** 100 ms depois da última mudança, o vídeo volta ao
+     ponto da tela e decodifica de novo (pausado, o quadro da tela muda; no navegador, o quadro é
+     copiado de novo).
+   - **Os escopos** (`VideoScope`, classe nova da paleta Media): `waveform`, `parade`,
+     `vectorscope` e `histogram`, ligados a um `VideoPlayer` pelo `source`. Medem o quadro já
+     corrigido, no máximo ~150 mil pixels dele, e repintam quando o player mostra outro quadro
+     (`VideoPlayer::watch`), inclusive pausado. Registrada nos três lugares, no catálogo, nos
+     exemplos da galeria e na documentação.
+   - **As imagens de 16 bits** (`ImageSource::Rgba16`, `Image::rgba16`): o Direct2D manda à
+     placa em 16 bits, e o Skia faz o mesmo. Com a saída de 10 bits, uma imagem de 1024 tons
+     chega com mais de 900; na de 8, com até 256. O navegador e os usos de 8 bits (a área de
+     transferência, o cursor, a impressão, o PDF) arredondam. O controle `Image` lê o PNG de 16
+     bits com os 16 bits (`deep_png`), o que vale no JSON, no protocolo e nos clientes.
+   - **Testes:**
+     - do realce em blocos: `blocks_splice_like_a_vec`;
+     - das dobras: `folds_read_the_lines_from_the_table`;
+     - do vídeo HDR e da cor: `hdr_maps_to_sdr`, `the_hdr_curves_reach_their_nits` e
+       `the_colorimetry_says_the_hdr_curve` (este último, no Linux);
+     - do player: `the_player_grades_on_the_cpu_when_the_decoder_does_not`, agora também
+       pausado;
+     - do escopo: `the_scope_follows_the_frame_of_the_player`;
+     - das imagens de 16 bits: `a_16_bit_image_keeps_its_tones_with_deep_output` (Direct2D),
+       `a_16_bit_image_is_drawn` (Skia) e `a_16_bit_png_keeps_its_16_bits`;
+     - e o placa × CPU da cor do vídeo, agora com as rodas por canal.
+
 **Testes extremos de 26/11/2026: o que ainda não tinha sido medido**
 
 Pedidos pelo autor em 26/11 ("vamos fazer", histórico, seção 23). Feitos, sem commit, esperando
@@ -120,8 +463,10 @@ a conferência:
       move o resto.
     - Um editor de logs desse tamanho pediria outra estrutura (uma *rope* ou blocos), que é
       decisão sua.
+    - Feito em 29/11 (item 5 acima): 0,21 ms por tecla e 2,8 GB.
   - **O grid de 1 milhão de linhas com árabe, devanágari, emoji e bidi:** rola de 4 a 7 ms (pior
-    21 ms), mas carregar leva 14,7 s e ocupa 823 MB (~200 bytes por célula).
+    21 ms), mas carregar leva 14,7 s e ocupa 823 MB (~200 bytes por célula). Melhorado em 29/11
+    (item 4 acima): 2,5 s e 330 MB.
   - **A linha única de JSON minificado no `CodeEditor`:**
     - **Antes:** 1 MB custava 1,7 s por quadro em qualquer ação, e 50 MB não passaram do
       primeiro quadro (136 s).
@@ -5531,3 +5876,14 @@ testado na hora)*
     de administrador não aceita ser fechado por quem não é) faz o instalador avisar e parar,
     em vez de seguir e falhar ao gravar o executável.
   - Teste `run_as_admin_is_offered_and_saved_for_the_app` (`win_installer.rs`).
+- [ ] Os exemplos baixados do git não funcionavam noutra máquina com a IDE do instalador (relato
+  do autor em 29/11: "acredito ser por causa do local do sdk"). A IDE instalada via os exemplos
+  do clone como projeto de fora do Aylis e regravava o `Cargo.toml` (e os caminhos dos clientes
+  das outras linguagens) para a junção `.aylis/sdk`, que vai até o Aylis instalado: o exemplo
+  compilava contra a versão instalada, não a do clone, e o `Cargo.toml` aparecia mudado no git.
+  Feito em 29/11 (falta o autor confirmar): `codegen::aylis_path_for` procura primeiro um clone
+  do Aylis acima do projeto (`crates/aylis`, `crates/aylis-core` e `clients/`) e aponta para ele
+  por caminho relativo (`../../..`); só fora de um clone vale a junção. Um `Cargo.toml` já
+  regravado volta sozinho no próximo "Gerar código" (o `upgrade_cargo` troca o caminho velho).
+  Teste `a_project_inside_another_aylis_clone_points_to_the_clone` (`aylis-project/tests/paths.rs`).
+  Falta conferir na outra máquina, com o instalador novo.

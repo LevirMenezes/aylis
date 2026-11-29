@@ -616,7 +616,7 @@ fn parse_build_commands(text: &str) -> Vec<aylis_project::BuildCommand> {
 }
 
 fn memo_text(ui: &Ui, memo: ComponentId) -> String {
-    ui.get::<aylis_controls::Memo>(memo).map(|m| m.text.clone()).unwrap_or_default()
+    ui.get::<aylis_controls::Memo>(memo).map(|m| m.text.to_string()).unwrap_or_default()
 }
 
 #[cfg(test)]

@@ -145,6 +145,13 @@ impl Component for Snackbar {
         events: on_action: (), on_close: ()
     }
 
+    /// Inativo, não aparece e deixa o clique passar para o que está embaixo (antes, o retângulo
+    /// invisível engolia os cliques: o "enquadrar" do NodeGraph no audioroute, 29/11). O
+    /// designer da IDE seleciona pelo retângulo, sem passar por aqui.
+    fn contains_point(&self, _local: PointF, _size: aylis_core::SizeF) -> bool {
+        self.active
+    }
+
     fn pointer_up(&mut self, ctx: &mut EventCtx<'_>, event: &PointerEvent) {
         if self.active && !self.action.is_empty() && self.action_rect.get().contains(event.position) {
             if let Some(mut run) = self.current.take() {
