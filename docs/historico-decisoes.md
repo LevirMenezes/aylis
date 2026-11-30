@@ -537,3 +537,18 @@ Respondidas pelo autor em 29/11, uma de cada vez:
 | O texto do `Memo` numa `String` só (2 GB: 269 ms por tecla, 5,5 GB) | Uma *piece table* por dentro, como no VS Code; a propriedade `text` continua, montada ao ler. |
 | A ordem do trabalho | Do menor para o maior: o limite por tempo, os blocos no Direct2D e no navegador, o gráfico com datas e dispersão, a carga do grid, a *piece table*, os 10 bits, o HDR e a cor do vídeo. Ficam de fora a vazão do backend (28 mil `set`/s) e o primeiro quadro da linha de 50 MB. |
 | O que tinha ficado de fora dos itens (a sessão cortou por conta própria: o Enter no código colorido, as dobras, o brilho do SDR, o EDR do macOS, as rodas de cor, a fila ao mudar a correção, os escopos, as imagens de 16 bits) | "Faça oque faltou e os itens que não podem ser conferidos também, deixe como pendente de teste". Feito; o que precisa de Mac, de celular ou de monitor HDR fica nos testes em dispositivos. O "HDR no Linux e no Android" virou o vídeo HDR numa tela comum (o mapeamento de tons), porque a decisão do HDR é Windows e macOS, com o comum nos outros. |
+
+## 25. A rolagem da Landing como a de uma página nativa (29/11)
+
+O autor: "unica coisa que me incomoda no landingpage é a scroll dele que não é suave como uma
+pagina nativa da web". Para ter certeza, pediu duas páginas de teste iguais, uma em HTML e outra
+no Aylis, comparadas no Edge (4K, 160 Hz). Conferido pelo autor em 29/11 ("o movimento está
+igual"; o botão do meio, "Ficou igual").
+
+| Pedido | Decisão |
+|---|---|
+| O ritmo da pintura | Já era igual (160 quadros por segundo, 6,2 a 6,3 ms nas duas). As primeiras medições, ~19 ms, vinham da própria medição: ler pixels do canvas ou mudar o título a cada quadro deixa o canvas do navegador lento. |
+| A curva do deslize da roda | A do Edge, medida com a roda de verdade: um dente em ~190 ms, começando devagar e freando (a curva em S); um dente no meio do caminho muda o destino na velocidade de agora, sem tranco (`wheel_glide.rs`, a Hermite cúbica). |
+| O primeiro dente depois de um tempo parado pulava | Depois de meio segundo parado, o deslize vale mesmo com o custo guardado alto (o da pintura inteira ao abrir) (`Ui::smooth_scrolling`). |
+| A posição fracionária no meio do deslize | Fica no pixel da tela, e o quadro copia o que já estava pintado em vez de repintar a área inteira (`snap_to_pixel`). |
+| A rolagem pelo botão do meio (achada na comparação: "a página do aylis não tem a movimentação com botão do meio do mouse") | No núcleo, para tudo o que rola com a roda (`input/middle_scroll.rs`): a marca na origem, o cursor de mover, mais rápido quanto mais longe; arrastando, para ao soltar; com um clique, segue até o próximo clique ou tecla. O controle que usa o botão do meio fica com ele. Segue a plataforma: ligada no Windows e no navegador (`ScrollOptions::middle_button`, no projeto `scroll.middle_button`). |

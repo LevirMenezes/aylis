@@ -186,7 +186,8 @@ pub struct Project {
     #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
     pub colors: serde_json::Map<String, serde_json::Value>,
     /// Como a roda rola: `{ "wheel_step": 100, "smooth": true, "smooth_ms": 160 }` (pontos
-    /// por dente, deslizar e a duração do deslize). Sem ele, 40 pontos e sem deslize.
+    /// por dente, deslizar e a duração do deslize; `"middle_button": false` desliga a rolagem
+    /// pelo botão do meio, que segue a plataforma). Sem ele, 40 pontos e sem deslize.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scroll: Option<ScrollSettings>,
     /// O zoom do app: `{ "value": 1.25, "keys": true }` (o tamanho de tudo; com `keys`, Ctrl
@@ -437,6 +438,9 @@ pub struct ScrollSettings {
     pub smooth: bool,
     #[serde(default = "ScrollSettings::default_ms")]
     pub smooth_ms: f32,
+    /// A rolagem pelo botão do meio (`ScrollOptions::middle_button`); sem ele, a da plataforma.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub middle_button: Option<bool>,
 }
 
 impl ScrollSettings {
@@ -2133,7 +2137,8 @@ pub fn install_with(ui: &mut Ui, project: &Project, files: Files) -> Result<Comp
     let theme = resolve_theme(project, &files)?;
     ui.set_palette(project.palette());
     if let Some(s) = project.scroll {
-        ui.set_scroll_options(aylis_core::ScrollOptions { wheel_step: s.wheel_step, smooth: s.smooth, smooth_ms: s.smooth_ms });
+        let middle_button = s.middle_button.unwrap_or(aylis_core::ScrollOptions::default().middle_button);
+        ui.set_scroll_options(aylis_core::ScrollOptions { wheel_step: s.wheel_step, smooth: s.smooth, smooth_ms: s.smooth_ms, middle_button });
     }
     install_font_names(ui, project);
     if let Some(l) = project.limits {

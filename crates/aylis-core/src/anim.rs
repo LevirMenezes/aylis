@@ -421,13 +421,14 @@ impl Ui {
 
     /// Há animação ou transição de estilo em andamento.
     pub fn is_animating(&self) -> bool {
-        !self.animations.is_empty() || !self.frame_hooks.is_empty() || self.frame_requests.borrow().iter().any(|(id, f)| f.0 && self.contains(*id)) || self.is_flinging() || self.overscroll_active() || !self.transitions.is_empty()
+        !self.animations.is_empty() || !self.frame_hooks.is_empty() || self.frame_requests.borrow().iter().any(|(id, f)| f.0 && self.contains(*id)) || self.is_flinging() || self.is_middle_scrolling() || self.overscroll_active() || !self.transitions.is_empty()
     }
 
     /// Avança as animações até o tempo atual ([`Ui::time`]). A plataforma chama isto antes
     /// de cada pintura.
     pub fn tick(&mut self) {
         self.tick_flings();
+        self.tick_middle_scrolls();
         self.tick_overscroll();
         self.tick_busy();
         self.tick_transitions();

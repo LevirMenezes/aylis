@@ -86,7 +86,7 @@ pub fn build(state: Shared) -> Ide {
     ui.services_mut().locale = Some(Box::new(LocaleInfo::pt_br()));
     // A roda como nos navegadores e editores: 100 pontos por dente, deslizando (com 40 e
     // saltando, as listas pareciam travar).
-    ui.set_scroll_options(aylis_core::ScrollOptions { wheel_step: 100.0, smooth: true, smooth_ms: 160.0 });
+    ui.set_scroll_options(aylis_core::ScrollOptions { wheel_step: 100.0, smooth: true, smooth_ms: 160.0, ..Default::default() });
 
     let form = ui.add_root(Form::new("Aylis IDE", 1440.0, 900.0));
     let _ = ui.set_name(form, "frmIde");

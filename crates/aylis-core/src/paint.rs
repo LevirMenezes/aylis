@@ -492,6 +492,7 @@ impl Ui {
             canvas.fill_rect(strip, 0.0, &crate::Brush::Solid(color));
         }
         self.paint_drag(root, canvas);
+        self.paint_middle_mark(root, canvas);
         self.paint_hint(root, canvas);
         self.paint_busy(root, canvas);
         self.frame_requests.borrow_mut().insert(root, (self.style_animating.get(), self.wake_at.get()));

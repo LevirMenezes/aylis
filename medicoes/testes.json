@@ -3,7 +3,7 @@
   "summary": {
     "targets": 373,
     "failed": 0,
-    "tests": 1896
+    "tests": 1901
   },
   "targets": {
     "abas/arrastar": {
@@ -110,7 +110,7 @@
     },
     "aylis-controls-base/lib": {
       "status": "ok",
-      "passed": 49,
+      "passed": 52,
       "failed": 0,
       "ignored": 0
     },
@@ -578,7 +578,7 @@
     },
     "aylis-controls/scroll_wheel": {
       "status": "ok",
-      "passed": 4,
+      "passed": 6,
       "failed": 0,
       "ignored": 0
     },

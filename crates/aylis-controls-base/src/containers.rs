@@ -57,8 +57,8 @@ pub struct ScrollBox {
     /// stable`); `false`, a barra passa por cima do conteúdo, que usa a largura toda (L01 do
     /// Tabernáculo).
     pub gutter: bool,
-    /// O deslize em andamento: de onde, para onde e quando começou.
-    glide: Option<(f32, f32, f64)>,
+    /// O deslize da roda em andamento.
+    glide: Option<crate::wheel_glide::WheelGlide>,
     dragging: Option<f32>,
     /// Posição sem arredondar: passos menores que um ponto (dedo devagar, fim da
     /// inércia) se somam em vez de se perder.
@@ -403,12 +403,17 @@ impl Component for ScrollBox {
         if smooth && !self.pull_to_refresh {
             // Soma ao destino do deslize em andamento (dentes seguidos aceleram).
             let from = self.exact;
-            let base = self.glide.map_or(from, |(_, to, _)| to);
+            let base = self.glide.map_or(from, |g| g.to);
             let target = (base - delta).clamp(0.0, self.max_scroll());
             if (target - base).abs() < 0.5 {
                 return; // no limite: a roda sobe para os pais
             }
-            self.glide = Some((from, target, ctx.ui.time()));
+            // Um dente seguido muda o destino na velocidade de agora (sem tranco).
+            let (now, ms) = (ctx.ui.time(), options.smooth_ms);
+            self.glide = Some(match self.glide {
+                Some(g) => g.retarget(target, now, ms),
+                None => crate::wheel_glide::WheelGlide::start(from, target, now, ms),
+            });
             ctx.ui.request_frames(ctx.id);
             ctx.set_handled();
             return;
@@ -550,16 +555,15 @@ impl Component for ScrollBox {
 
 impl aylis_core::Timed for ScrollBox {
     /// Um passo do deslize da roda (desacelerando no fim), em cada quadro e no tempo dele: anda
-    /// junto com o monitor (60, 144, 160 Hz), sem degraus. No meio do caminho a posição não é
-    /// arredondada (com a escala do sistema, 1 ponto são 1,5 pixel); no fim, sim.
+    /// junto com o monitor (60, 144, 160 Hz), sem degraus. No meio do caminho a posição fica no
+    /// pixel da tela (com a escala do sistema, 1 ponto são 1,5 pixel): assim o quadro copia o
+    /// que já estava pintado em vez de repintar tudo; no fim, no ponto inteiro.
     fn frame(&mut self, ctx: &mut EventCtx<'_>) -> bool {
-        let Some((from, to, at)) = self.glide else { return false };
-        let ms = ctx.ui.scroll_options().smooth_ms.max(1.0) as f64;
-        let k = ((ctx.ui.time() - at) * 1000.0 / ms).clamp(0.0, 1.0) as f32;
-        let eased = 1.0 - (1.0 - k).powi(3);
-        let y = from + (to - from) * eased;
+        let Some(glide) = self.glide else { return false };
+        let (y, done) = glide.position(ctx.ui.time());
+        let y = if done { y } else { crate::wheel_glide::snap_to_pixel(ctx.ui, ctx.id, y) };
         self.exact = y;
-        if k >= 1.0 {
+        if done {
             self.glide = None;
             self.set_scroll(ctx, y, true);
             return false;

@@ -99,9 +99,12 @@ impl Ui {
 
     /// A rolagem pode deslizar: o deslize está ligado e os quadros são rápidos (até 20 ms;
     /// com quadros lentos, como num build de depuração, o deslize atrasaria a roda e ela
-    /// salta direto).
+    /// salta direto). Depois de meio segundo parado, o custo guardado é o do último quadro
+    /// pintado, muitas vezes a pintura inteira ao abrir (pesada, numa tela 4K): o primeiro dente
+    /// da roda desliza, e os quadros dele dizem o custo de agora.
     pub fn smooth_scrolling(&self) -> bool {
-        self.scroll_options().smooth && self.frames.cost <= 0.020
+        let idle = self.frames.times.back().is_some_and(|&last| self.time - last > 0.5);
+        self.scroll_options().smooth && (self.frames.cost <= 0.020 || idle)
     }
 
     /// Quando o último quadro foi desenhado (tempo do `Ui`).

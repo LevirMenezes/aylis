@@ -361,6 +361,14 @@ impl Ui {
                 },
             }
         }
+        // A marca da rolagem pelo botão do meio fica parada por cima do que rola: a cópia leva o
+        // desenho dela junto, e ela é repintada no lugar e onde a cópia a deixou.
+        if let Some(mark) = self.middle_scroll_mark(root).filter(|_| !moves.is_empty()) {
+            let origin = self.absolute_rect(root).map_or(crate::PointF::ZERO, |r| r.origin());
+            let mark = mark.offset(origin.x, origin.y);
+            areas.push(mark);
+            areas.extend(moves.iter().map(|m| mark.offset(m.delta.x, m.delta.y)));
+        }
         // As dos outros forms ficam para a pintura deles.
         self.frame_ids.borrow_mut().extend(others);
         self.placed_ids.borrow_mut().extend(others_placed);

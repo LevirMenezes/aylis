@@ -30,6 +30,8 @@
 //!   entrar (recusar com [`Ui::reject_drop`]), `on_drag_drop` ao soltar nele; a origem
 //!   recebe `on_drag_end` (`true` se foi solto num destino). Esc cancela.
 
+mod middle_scroll;
+
 use crate::anim::Trigger;
 use crate::component::{Component, ComponentId};
 use crate::event::{EventArgs, EventCtx, Key, KeyEvent, PointerButton, PointerEvent, PointerKind, WheelEvent};
@@ -143,6 +145,8 @@ pub(crate) struct InputState {
     pub(crate) draining: bool,
     /// O último pressionar foi recusado (o backend ocupado): o soltar dele não vira clique.
     pub(crate) refused_press: bool,
+    /// A rolagem pelo botão do meio em andamento (veja `middle_scroll.rs`).
+    pub(crate) middle: Option<middle_scroll::MiddleScroll>,
 }
 
 /// Um arrasto entre controles: a origem, o que vai (texto livre do app), o rótulo que
@@ -288,6 +292,9 @@ impl InputState {
         }
         if self.press.is_some_and(|p| freed.contains(&p.target)) {
             self.press = None;
+        }
+        if self.middle.is_some_and(|m| freed.contains(&m.target)) {
+            self.middle = None;
         }
         if self.last_click.is_some_and(|(i, ..)| freed.contains(&i)) {
             self.last_click = None;
@@ -484,6 +491,9 @@ impl Ui {
         // O backend ocupado passou do `delay`: o cursor de espera (veja `busy.rs`).
         if self.busy_cursor() {
             return CursorShape::Wait;
+        }
+        if self.in_middle_scroll(root) {
+            return CursorShape::Move;
         }
         let mut current = self.hovered(root);
         while let Some(c) = current {
@@ -682,6 +692,9 @@ impl Ui {
         if event.kind == PointerKind::Touch && (self.finger_move(root, event) || self.touch_pan(root, event)) {
             return;
         }
+        if event.kind != PointerKind::Touch && self.middle_scroll_move(root, event.position) {
+            return;
+        }
         if self.drag_move(root, event) {
             return;
         }
@@ -775,6 +788,12 @@ impl Ui {
             self.input_state(root).refused_press = true;
             return;
         }
+        // Na rolagem pelo botão do meio, qualquer botão só a termina (como no navegador): nem o
+        // apertar nem o soltar dele chegam embaixo.
+        if self.middle_scroll_end(root) {
+            self.input_state(root).refused_press = true;
+            return;
+        }
         // Os botões extras do mouse (voltar e avançar): a navegação do form, como num
         // navegador. Sem `on_navigate` tratando, seguem como um botão qualquer.
         if matches!(event.button, PointerButton::Back | PointerButton::Forward) && self.navigate(root, event.button == PointerButton::Forward) {
@@ -838,9 +857,13 @@ impl Ui {
         if click_count == 2 && event.button == PointerButton::Primary && self.core_fires_dbl_click(target) {
             self.fire(target, "on_dbl_click", &EventArgs::Pointer(e));
         }
-        self.deliver(target, |c, ctx| c.pointer_down(ctx, &e));
+        let used = self.deliver(target, |c, ctx| c.pointer_down(ctx, &e));
         if event.button == PointerButton::Primary {
             self.tell_ancestors(target, |c, ctx| c.child_pressed(ctx, target, &e));
+        }
+        // O botão do meio que o controle não usou (a aba fecha com ele): a rolagem automática.
+        if event.button == PointerButton::Middle && event.kind == PointerKind::Mouse && !used {
+            self.middle_scroll_start(root, target, event.position);
         }
     }
 
@@ -916,6 +939,9 @@ impl Ui {
         // O pressionar foi recusado (o backend estava ocupado): o soltar também, sem clique. Um
         // gesto que começou antes (um arrasto) termina normalmente.
         if std::mem::take(&mut self.input_state(root).refused_press) {
+            return;
+        }
+        if event.kind != PointerKind::Touch && self.middle_scroll_release(root, event.button) {
             return;
         }
         self.update_layout();
@@ -1510,6 +1536,7 @@ impl Ui {
     /// Cancela a interação em andamento (a janela perdeu o foco, o toque foi cancelado...).
     pub fn pointer_cancel(&mut self, root: ComponentId) {
         self.note_input();
+        self.middle_scroll_end(root);
         if let Some(p) = self.input_state(root).pinch.take() {
             let e = crate::event::GestureEvent { phase: crate::event::GesturePhase::End, scale: 1.0, delta_scale: 1.0, center: p.last_center, ..Default::default() };
             self.gesture_from(p.target, e);
@@ -1529,6 +1556,8 @@ impl Ui {
     pub fn wheel(&mut self, root: ComponentId, event: WheelEvent) {
         self.note_input();
         self.report(&crate::activity::Activity::Wheel { form: root, event });
+        // Um dente da roda termina a rolagem pelo botão do meio e rola como sempre.
+        self.middle_scroll_end(root);
         if self.input_blocked(root) {
             return; // há um form modal aberto por cima
         }
@@ -2004,6 +2033,10 @@ impl Ui {
             return; // há um form modal aberto por cima
         }
         self.active_form = Some(root);
+        // Uma tecla termina a rolagem pelo botão do meio; o Esc fica só nisso.
+        if self.middle_scroll_end(root) && event.key == Key::Escape {
+            return;
+        }
         // Uma tecla anterior espera a resposta do backend: esta vai para a fila, em ordem.
         if self.hold_input(root, crate::keyflow::Held::Down(event)) {
             return;

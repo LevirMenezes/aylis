@@ -32,6 +32,7 @@ pub mod looks;
 mod memo;
 mod text_buffer;
 mod shifted;
+mod wheel_glide;
 mod code_editor;
 mod tab_strip;
 pub mod search;

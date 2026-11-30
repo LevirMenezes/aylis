@@ -117,11 +117,16 @@ pub struct ScrollOptions {
     pub smooth: bool,
     /// Duração do deslize, em ms.
     pub smooth_ms: f32,
+    /// Apertar a roda (o botão do meio) sobre algo que rola e afastar o mouse rola sozinho, mais
+    /// rápido quanto mais longe (a rolagem automática do Windows e dos navegadores nele). O
+    /// padrão segue a plataforma: ligada no Windows e no navegador; nos outros sistemas, o
+    /// botão do meio cola o texto ou não faz nada.
+    pub middle_button: bool,
 }
 
 impl Default for ScrollOptions {
     fn default() -> Self {
-        Self { wheel_step: WHEEL_LINE, smooth: true, smooth_ms: 180.0 }
+        Self { wheel_step: WHEEL_LINE, smooth: true, smooth_ms: 180.0, middle_button: cfg!(any(target_os = "windows", target_arch = "wasm32")) }
     }
 }
 

@@ -185,8 +185,8 @@ pub struct Memo {
     /// Posição horizontal desejada ao subir/descer (em pixels, a partir do início da linha).
     goal_x: Option<f32>,
     scroll: Cell<PointF>,
-    /// O deslize da roda em andamento: de onde, para onde (o `y` da rolagem) e quando começou.
-    glide: Cell<Option<(f32, f32, f64)>>,
+    /// O deslize da roda em andamento (o `y` da rolagem).
+    glide: Cell<Option<crate::wheel_glide::WheelGlide>>,
     /// O cursor e o tamanho do texto na última pintura: a rolagem só vai atrás do cursor
     /// quando um dos dois muda (senão a roda do mouse era desfeita a cada repintura).
     followed: Cell<Option<(usize, usize)>>,
@@ -2161,12 +2161,17 @@ impl Component for Memo {
         // Roda com dentes e o deslize ligado: desliza até lá, quadro a quadro (os dentes
         // seguidos somam ao destino); o dedo e o touchpad acompanham direto.
         if !event.touch && event.lines && ctx.ui.smooth_scrolling() {
-            let base = self.glide.get().map_or(s.y, |(_, to, _)| to);
+            let base = self.glide.get().map_or(s.y, |g| g.to);
             let target = (base - dy).clamp(0.0, max);
             if (target - base).abs() < 0.5 {
                 return; // no limite: a roda passa para quem está fora
             }
-            self.glide.set(Some((s.y, target, ctx.ui.time())));
+            // Um dente seguido muda o destino na velocidade de agora (sem tranco).
+            let (now, ms) = (ctx.ui.time(), ctx.ui.scroll_options().smooth_ms);
+            self.glide.set(Some(match self.glide.get() {
+                Some(g) => g.retarget(target, now, ms),
+                None => crate::wheel_glide::WheelGlide::start(s.y, target, now, ms),
+            }));
             ctx.ui.request_frames(ctx.id);
             ctx.set_handled();
             return;
@@ -2260,20 +2265,19 @@ impl aylis_core::LayoutHooks for Memo {
 impl aylis_core::Timed for Memo {
     /// Um passo do deslize da roda, no tempo do quadro (acompanha o monitor, sem degraus).
     fn frame(&mut self, ctx: &mut EventCtx<'_>) -> bool {
-        let Some((from, to, at)) = self.glide.get() else { return false };
-        let ms = ctx.ui.scroll_options().smooth_ms.max(1.0) as f64;
-        let k = ((ctx.ui.time() - at) * 1000.0 / ms).clamp(0.0, 1.0) as f32;
-        let eased = 1.0 - (1.0 - k).powi(3);
+        let Some(glide) = self.glide.get() else { return false };
+        let (y, done) = glide.position(ctx.ui.time());
         let mut s = self.scroll.get();
         let before = s;
-        // Em pixels inteiros: o texto já pintado anda junto (é copiado, não repintado).
-        s.y = if k >= 1.0 { to.round() } else { (from + (to - from) * eased).round() };
+        // No pixel da tela (no fim, no ponto inteiro): o texto já pintado anda junto (é
+        // copiado, não repintado).
+        s.y = if done { y.round() } else { crate::wheel_glide::snap_to_pixel(ctx.ui, ctx.id, y) };
         self.scroll.set(s);
         self.scrolled_from(ctx, before);
-        if k >= 1.0 {
+        if done {
             self.glide.set(None);
         }
-        k < 1.0
+        !done
     }
 }
 
