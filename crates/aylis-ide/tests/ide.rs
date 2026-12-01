@@ -140,6 +140,46 @@ fn closing_the_last_tab_leaves_no_form_open() {
 }
 
 #[test]
+fn ctrl_shift_t_reopens_the_closed_tab() {
+    let base = temp("reabrir");
+    let project = aylis_project::create(&base, "Loja", aylis_project::Language::Rust).unwrap();
+    // Confiável, como o projeto criado pela IDE: sem isso, o "Confiar neste projeto?" fica
+    // aberto e recebe o atalho.
+    aylis_tools::trust::trust(&project.dir()).unwrap();
+    let state = shared(Document::new());
+    let mut ide = app::build(state.clone());
+    ide.ui.show(ide.form).unwrap();
+    actions::open_project(&mut ide.ui, &state, &ide.ids, &project.path);
+    app::refresh(&mut ide.ui, &state, &ide.ids);
+    let path = state.borrow().doc.path.clone().expect("o form principal tem arquivo");
+    let ctrl_shift_t = KeyEvent { key: Key::Char('t'), modifiers: Modifiers { ctrl: true, shift: true, ..Default::default() }, ..Default::default() };
+
+    // Nada fechado ainda: avisa e não abre nada.
+    ide.ui.set_focus(ide.ids.surface);
+    ide.ui.key_down(ide.form, ctrl_shift_t);
+    assert_eq!(state.borrow().status, "Nenhuma aba fechada para reabrir");
+    assert_eq!(state.borrow().tab_count(), 1);
+
+    // Fecha a aba (Ctrl+W) e o Ctrl+Shift+T traz ela de volta, a mesma.
+    ide.ui.key_down(ide.form, ctrl(Key::Char('w')));
+    assert!(state.borrow().no_form, "a aba fechou");
+    ide.ui.key_down(ide.form, ctrl_shift_t);
+    {
+        let st = state.borrow();
+        assert!(!st.no_form, "a aba voltou");
+        assert_eq!(st.doc.path.as_deref(), Some(path.as_path()));
+        assert_eq!(st.doc.form_name(), "frmPrincipal");
+    }
+    // Reaberta, sai da lista: de novo, avisa.
+    ide.ui.key_down(ide.form, ctrl_shift_t);
+    assert_eq!(state.borrow().status, "Nenhuma aba fechada para reabrir");
+    assert_eq!(state.borrow().tab_count(), 1);
+    drop(ide);
+    aylis_tools::trust::forget_dir(&project.dir());
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
 fn a_project_with_two_forms_tabs_and_save_all() {
     let base = temp("projeto");
     let project = aylis_project::create(&base, "Loja", aylis_project::Language::Rust).unwrap();

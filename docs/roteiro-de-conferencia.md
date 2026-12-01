@@ -1199,6 +1199,67 @@ foram aprovados os itens 38, 41, 48, 59 e 67. Os números dos itens continuam os
      7 (o nível), além do Ctrl+Shift+[ e ]. O menu Exibir mostra esses atalhos. *Esperado:* como
      no VS Code; o Ctrl+0 sozinho continua indo ao marcador 0, e o Ctrl+L sozinho seleciona a
      linha.
+230. **O MCP do Aylis depois de mudar a pasta de compilação** (30/11). Nas Opções da IDE, aba
+     Rust e Python, mude a pasta de compilação, compile a IDE de novo e abra a IDE nova uma vez;
+     depois reinicie o Claude Desktop. *Esperado:* o servidor `aylis` do Claude Desktop sobe sem
+     o erro "spawn ... ENOENT" (a IDE passou a entrada para o `aylis-tool` da pasta nova).
+231. **O Popover fechado continua fechado** (30/11). Num form com um botão que abre um `Popover`
+     por `Popover::popup` (e o form com algo que refaça o layout: redimensionar a janela basta),
+     abra e feche de três jeitos: pelo `close()`, clicando fora e com o `Esc`; depois de cada um,
+     redimensione a janela. *Esperado:* o popover não volta. Com o botão dentro de um
+     `ScrollBox`, abra o popover e role: ele anda junto, some quando o botão sai da vista e volta
+     quando o botão volta. A lista de um `ComboBox` e o calendário de um campo de data, abertos
+     dentro do `ScrollBox`, fazem o mesmo de antes (somem e voltam com a rolagem).
+232. **O editor de código rolando sem linhas cortadas** (30/11). Na aba Código de um form com
+     um fonte comprido, gire a roda para baixo e para cima, devagar e rápido, de olho nas linhas
+     durante o deslize. *Esperado:* nenhuma linha aparece só com a metade de baixo, nem por um
+     instante (antes, a linha que entrava cortada embaixo não era pintada e a cópia da rolagem a
+     levava para cima vazia).
+233. **A entrada com muitos vídeos ao vivo** (30/11). Rode `cargo run --release -p aylis-media
+     --example many_videos -- 200 30 5` (sem tocar no mouse: ele clica sozinho na faixa de cima e
+     devolve o cursor no fim). *Esperado:* a última linha `AYLIS_MANY_VIDEOS` com `"perdidos":0` e
+     o `soltar_max_ms` na casa de poucos milissegundos (antes, nenhum clique chegava). Depois, num
+     app com dezenas de câmeras ao vivo, arraste um controle e solte: ele solta na hora, e os
+     vídeos continuam andando durante o arrasto. Com `-- 81 15 0` a janela fica aberta para
+     clicar à mão (o quadrado laranja segue o mouse até soltar): arraste a janela pela barra de
+     título, mexendo e parando o mouse, e redimensione pela borda; os vídeos não param. Por fim,
+     `$env:AYLIS_RENDERER="d2d"; many_videos.exe 81 15 0 15`: a última linha
+     `AYLIS_FRAME_BITMAPS` mostra poucas dezenas de bitmaps por segundo (antes, ~1.190: um por
+     quadro); com `$env:AYLIS_FRAME_REUSE_KB="0"`, volta a ~1.190 (o reaproveitamento
+     desligado). Com `$env:AYLIS_RENDERER="gpu"` (o Skia), os vídeos aparecem iguais e nenhuma
+     linha `AYLIS_FRAME_COPIES` sai (o Skia lê os quadros sem cópia); com
+     `$env:AYLIS_FRAME_REUSE_KB="0"`, ela sai com ~1.180 cópias por segundo.
+234. **A IDE abre com o servidor MCP ligado** (30/11). Apague a chave `"mcp"` de
+     `%APPDATA%\aylis-ide\config.json` e abra a IDE pelo exe (sem o agente). *Esperado:* a barra
+     de situação diz "Servidor MCP em ...", e o `ide_list` de um agente mostra essa IDE sem
+     "(MCP desligado...)". Desligue em Ferramentas → Servidor MCP, feche e abra de novo: ela vem
+     desligada (a escolha é lembrada). O `--png` não liga o servidor.
+235. **A barra horizontal do Memo não cobre a última linha** (30/11). Num `Memo` com `wrap`
+     desligado, `trimming` em `none` (ou com o foco), dezenas de linhas e uma mais larga que a
+     caixa, role até o fim com a roda. *Esperado:* a última linha inteira acima da barra
+     horizontal, e o texto nunca embaixo das barras: com a vertical, as linhas terminam antes
+     dela. Com o `trimming` padrão e o Memo rolado até o fim sem o foco (sem a barra
+     horizontal), clique nele. *Esperado:* a barra aparece e a última linha continua inteira
+     acima dela. Desligue `scroll_gutter` no Object Inspector. *Esperado:* as barras voltam por cima
+     do texto, mas no fim da rolagem a última linha ainda fica acima da horizontal. Para barras
+     largas, ponha `"Memo": { "scroll_bar": { "width": 16 } }` no tema: as duas barras ficam
+     com 16 px, e a faixa reservada acompanha.
+236. **O menu de texto abre no clique** (30/11). Num form com um painel à esquerda, clique com
+     o botão direito no meio de um `Memo` e de um `Edit`, e de novo com eles num form embutido
+     por um `Frame`. *Esperado:* o menu (Copiar, Selecionar tudo...) abre no ponto do clique
+     nos quatro casos. Antes, abria perto do canto de cima à esquerda do form.
+237. **Renomear o projeto** (30/11). Crie um projeto Rust "Vendas", compile, e use Projeto →
+     Renomear projeto… com "Loja Nova". *Esperado:* a IDE abre `Loja Nova.aylisproj`, sem o
+     `Vendas.aylisproj` na pasta; o `rust/Cargo.toml` com `loja_nova` no `[package]` e no
+     `[[bin]]`; o `main.rs` chamando `loja_nova::app()`; compila e executa. Em Opções do projeto,
+     o identificador continua `dev.aylis.vendas`. Repita marcando "Trocar também o
+     identificador": ele vira o do nome novo. Pela linha de comando, `aylis-tool
+     rename-project` com o projeto aberto na IDE recusa e manda renomear pela IDE.
+238. **A variante do botão mantém a cor no hover** (30/11). No tema padrão claro e no escuro,
+     três botões com `style` `accent`, `success` e `positive`: passe o mouse e aperte cada um.
+     *Esperado:* a mesma cor do normal (roxo, verde), um pouco mais clara ou mais escura, e não
+     azul. Um botão `secondary` com o foco (Tab) mostra o anel de foco. Um `danger` fica no
+     vermelho mais forte no hover, como antes.
 
 ## Os ajustes de 08/11 que faltam conferir
 

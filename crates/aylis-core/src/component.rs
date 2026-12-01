@@ -1081,6 +1081,17 @@ pub(crate) struct AnchorRef {
     pub(crate) rect: RectF,
 }
 
+/// Um controle flutuante preso a outro (ver [`Ui::follow`](crate::Ui::follow)).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Follow {
+    pub(crate) target: ComponentId,
+    /// A distância do canto do alvo, medida no primeiro layout.
+    pub(crate) at: Option<PointF>,
+    /// Escondido pelo próprio seguimento (o alvo saiu da parte visível): só esse volta a
+    /// aparecer sozinho; o que o dono fechou continua fechado.
+    pub(crate) hidden: bool,
+}
+
 /// Dados comuns de todo controle visual.
 ///
 /// `left`, `top`, `width` e `height` são os valores **pedidos**. A posição e o tamanho
@@ -1207,9 +1218,8 @@ pub struct ControlBase {
     state: ControlState,
     pub(crate) bounds: RectF,
     pub(crate) anchor_ref: Option<AnchorRef>,
-    /// Controle flutuante preso a outro (ver [`Ui::follow`](crate::Ui::follow)): o alvo e a
-    /// distância do canto dele (medida no primeiro layout).
-    pub(crate) follow: Option<(ComponentId, Option<PointF>)>,
+    /// Controle flutuante preso a outro (ver [`Ui::follow`](crate::Ui::follow)).
+    pub(crate) follow: Option<Follow>,
     /// `visible` desligado pela propriedade no designer: o controle continua no layout e
     /// clicável, pintado translúcido (em execução ele some).
     pub(crate) design_hidden: bool,
@@ -2017,6 +2027,18 @@ impl ControlBase {
 
     pub fn set_visible(&mut self, v: bool) -> &mut Self {
         self.visible = v;
+        // Quem mexe na visibilidade decide: o seguidor não reabre o que o dono fechou.
+        if let Some(f) = &mut self.follow {
+            f.hidden = false;
+        }
+        self
+    }
+
+    /// Solta o controle preso por [`Ui::follow`](crate::Ui::follow) (o mesmo que
+    /// [`Ui::unfollow`](crate::Ui::unfollow), para usar dentro de um evento do próprio
+    /// controle, quando ele está fora do `Ui`).
+    pub fn unfollow(&mut self) -> &mut Self {
+        self.follow = None;
         self
     }
 

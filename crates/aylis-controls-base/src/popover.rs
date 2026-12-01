@@ -92,6 +92,8 @@ impl Popover {
         if let Some(cb) = ui.control_mut(id) {
             cb.set_visible(false);
         }
+        // Fechado, não acompanha mais a âncora (senão o layout o mostraria de novo).
+        ui.unfollow(id);
         if open {
             ui.queue_event(id, "on_close", EventArgs::None);
         }
@@ -100,6 +102,7 @@ impl Popover {
 
     /// Esconde por dentro (o componente em uso: o clique fora, o Escape, o `close()`).
     fn hide(&mut self, ctx: &mut EventCtx<'_>) {
+        self.base.base.unfollow();
         if self.base.base.visible() {
             self.base.base.set_visible(false);
             ctx.ui.queue_event(ctx.id, "on_close", EventArgs::None);

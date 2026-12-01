@@ -325,6 +325,8 @@ impl State {
         self.tabs = vec![None];
         self.active = 0;
         self.no_form = false;
+        // As abas fechadas eram do projeto que saiu: o Ctrl+Shift+T não as traz para o novo.
+        crate::closedtabs::clear();
     }
 
     /// Aba do form `name`, se estiver aberto.

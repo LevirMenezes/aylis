@@ -1460,8 +1460,9 @@ comando: `aylis-tool setup go csharp` ou `aylis-tool setup --all`.
 Como o projeto vira executável, e por que ele só leva os componentes usados, está em
 [Carregamento e app enxuto](carregamento.md).
 
-**Agentes de IA (MCP).** Ferramentas → Servidor MCP para agentes de IA liga a IDE como
-servidor do Model Context Protocol em `127.0.0.1:7341` (só este computador, com token em
+**Agentes de IA (MCP).** A IDE abre como servidor do Model Context Protocol (Ferramentas →
+Servidor MCP para agentes de IA liga e desliga, e o desligado é lembrado na próxima vez) em
+`127.0.0.1:7341` (só este computador, com token em
 `%LOCALAPPDATA%\aylis\mcp.json`; pedidos com `Origin` de outro site são recusados). Os agentes
 conectam pela ponte, que lê o token sozinha (Ferramentas → Opções da IDE → MCP configura). No
 Claude Code:
@@ -1596,6 +1597,13 @@ janela não apaga o pedido da outra.
   (Rust, Python, TypeScript, C#, Java, Go, C++ ou Pascal).
 - `aylis-tool generate <projeto.aylisproj>` é o "Gerar código": refaz o registro dos eventos a
   partir dos forms e acrescenta os handlers novos.
+- `aylis-tool rename-project <projeto.aylisproj> <nome novo> [--new-identifier]` renomeia o
+  projeto, como Projeto → Renomear projeto (e o `rename_project` do MCP). Mudam o nome, o arquivo
+  `.aylisproj` (a pasta fica) e, no Rust, o pacote, o executável e o `main.rs` que saíram do
+  nome antigo. Um pacote ou executável escolhido à mão fica como está. O identificador do app
+  (`com.empresa.app`) fica o de antes, fixado no projeto, para o app no celular continuar o
+  mesmo; com `--new-identifier`, ele segue o nome novo, e o celular instala como outro app. Com
+  o projeto aberto numa IDE, renomeie por ela.
 - `aylis-tool script <projeto.aylisproj> <roteiro.json> [--output estado.json]` toca um
   **roteiro de teste** sem janela e mostra o estado final. O roteiro
   (`aylis_remote::script`) tem passos (`click`, `key`, `item`, `drag`, `event`,

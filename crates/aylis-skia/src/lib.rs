@@ -65,42 +65,114 @@ struct ImageCache {
     /// `medicoes/drag_4k.json`). Guardada, a cópia é uma por imagem (o quadro de vídeo, que
     /// aparece uma vez, custa o mesmo de antes e sai quando o app solta), e o Skia na GPU sobe
     /// a textura uma vez em vez de a cada quadro.
-    pixels: aylis_core::ImageCache<Option<sk::Image>>,
+    pixels: aylis_core::ImageCache<PixelImage>,
+    /// As imagens em pixels que o Skia lê sem cópia e que a pintura de agora desenhou: ficam
+    /// seguras até a pintura seguinte do renderizador começar (veja [`PixelImage`]).
+    drawn: Vec<Image>,
 }
 
 impl Default for ImageCache {
     fn default() -> Self {
-        Self { decoded: aylis_core::ImageCache::named("Skia · arquivos decodificados"), pixels: aylis_core::ImageCache::named("Skia · imagens em pixels") }
+        Self {
+            decoded: aylis_core::ImageCache::named("Skia · arquivos decodificados"),
+            pixels: aylis_core::ImageCache::named("Skia · imagens em pixels"),
+            drawn: Vec::new(),
+        }
     }
 }
 
+/// Uma imagem em pixels guardada. Nas pinturas do próprio renderizador (com o `frame_reuse_kb`
+/// do projeto ligado), o Skia lê os pixels direto da imagem do app, sem cópia: antes, cada
+/// quadro de vídeo novo era copiado para um `sk::Data` (81 vídeos: ~1.200 cópias de 230 KB por
+/// segundo, metade do tempo da thread da tela no perfil do Skia na GPU). A imagem do app
+/// desenhada numa pintura fica segura até a seguinte começar (`ImageCache::drawn`): o Skia na
+/// GPU sobe a textura só no `flush`, no fim da pintura, e o app pode soltar o quadro no meio
+/// dela (o `VideoPlayer` solta o anterior ao trocar).
+struct PixelImage {
+    image: Option<sk::Image>,
+    /// `image` lê os pixels da imagem do app (sem cópia).
+    borrowed: bool,
+}
+
+/// Quantas vezes os pixels de um quadro (RGBA/BGRA de 8 bits) foram copiados para o Skia.
+static PIXEL_COPIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Diagnóstico: quantas vezes os pixels de uma imagem em pixels foram copiados para o Skia até
+/// agora (com a leitura sem cópia, nenhuma nas pinturas do renderizador; com o
+/// `frame_reuse_kb` em 0, uma por quadro).
+pub fn pixel_copies() -> u64 {
+    PIXEL_COPIES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 impl ImageCache {
-    /// A imagem em pixels, copiada uma vez (veja [`ImageCache::pixels`]).
-    fn pixels(&mut self, image: &Image, info: &sk::ImageInfo, pixels: &[u8], width: u32) -> Option<sk::Image> {
+    /// A imagem em pixels, copiada uma vez ou lida sem cópia (veja [`PixelImage`]). `reuse`: a
+    /// pintura é do próprio renderizador, que envia à placa antes da seguinte.
+    fn pixels(&mut self, image: &Image, info: &sk::ImageInfo, pixels: &[u8], width: u32, reuse: bool) -> Option<sk::Image> {
+        let stride = width as usize * 4;
         if let Some(cached) = self.pixels.get(image) {
-            return cached.clone();
+            let (made, borrowed) = (cached.image.clone(), cached.borrowed);
+            if !borrowed {
+                return made;
+            }
+            if !reuse {
+                // Um canvas de fora pode guardar o desenho para depois: recebe uma cópia sua.
+                PIXEL_COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                return sk::images::raster_from_data(info, sk::Data::new_copy(pixels), stride);
+            }
+            self.keep(image);
+            return made;
         }
-        let made = sk::images::raster_from_data(info, sk::Data::new_copy(pixels), width as usize * 4);
-        self.pixels.insert(image, made.clone(), pixels.len(), usize::MAX, aylis_core::image_cache::limits().pixels_bytes());
+        let borrowed = reuse && aylis_core::image_cache::frame_reuse_kb() > 0;
+        let data = if borrowed {
+            // O `sk::Data` lê os pixels da imagem do app sem cópia. A imagem do Skia guardada só
+            // é pedida de novo com a imagem do app viva (o cache é pelo id dela); um canvas de
+            // fora recebe uma cópia.
+            // SAFETY: os pixels vivem enquanto a imagem viver (o `Arc` dela não muda o `Vec`), e
+            // a imagem fica segura em `drawn` até a pintura seguinte do renderizador, depois do
+            // `flush` desta.
+            unsafe { sk::Data::new_bytes(pixels) }
+        } else {
+            PIXEL_COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            sk::Data::new_copy(pixels)
+        };
+        let made = sk::images::raster_from_data(info, data, stride);
+        self.pixels.insert(image, PixelImage { image: made.clone(), borrowed }, pixels.len(), usize::MAX, aylis_core::image_cache::limits().pixels_bytes());
+        if borrowed {
+            self.keep(image);
+        }
         made
     }
 
-    fn get(&mut self, image: &Image) -> Option<sk::Image> {
+    /// Segura a imagem do app até a pintura seguinte (veja [`PixelImage`]).
+    fn keep(&mut self, image: &Image) {
+        if !self.drawn.iter().any(|d| d.id() == image.id()) {
+            self.drawn.push(image.clone());
+        }
+    }
+
+    /// Uma pintura do renderizador começou: a anterior já foi enviada à placa, e as imagens que
+    /// ela desenhou podem sair (veja [`PixelImage`]).
+    fn frame_started(&mut self) {
+        self.drawn.clear();
+    }
+
+    fn get(&mut self, image: &Image, reuse: bool) -> Option<sk::Image> {
         match image.source() {
             ImageSource::Rgba { width, height, pixels } => {
                 let info = rgba_info(*width, *height).with_alpha_type(sk::AlphaType::Unpremul);
-                self.pixels(image, &info, pixels, *width)
+                self.pixels(image, &info, pixels, *width, reuse)
             }
             ImageSource::Rgba16 { width, height, pixels } => {
                 // 16 bits por canal: na imagem guardada de meia precisão (a saída de 10 bits, a
                 // HDR), sem perder os tons; numa de 8 bits, o Skia arredonda.
                 if let Some(cached) = self.pixels.get(image) {
-                    return cached.clone();
+                    return cached.image.clone();
                 }
                 let info = sk::ImageInfo::new((*width as i32, *height as i32), sk::ColorType::R16G16B16A16UNorm, sk::AlphaType::Unpremul, None);
                 let bytes: Vec<u8> = pixels.iter().flat_map(|v| v.to_ne_bytes()).collect();
                 let made = sk::images::raster_from_data(&info, sk::Data::new_copy(&bytes), *width as usize * 8);
-                self.pixels.insert(image, made.clone(), bytes.len(), usize::MAX, aylis_core::image_cache::limits().pixels_bytes());
+                let entry = PixelImage { image: made.clone(), borrowed: false };
+                self.pixels.insert(image, entry, bytes.len(), usize::MAX, aylis_core::image_cache::limits().pixels_bytes());
                 made
             }
             ImageSource::Bgra { width, height, pixels } => {
@@ -108,7 +180,7 @@ impl ImageCache {
                 // Skia tratava como não pré-multiplicado, e o semitransparente saía diferente; o
                 // relatório do Tabernáculo, T08).
                 let info = sk::ImageInfo::new((*width as i32, *height as i32), sk::ColorType::BGRA8888, sk::AlphaType::Premul, None);
-                self.pixels(image, &info, pixels, *width)
+                self.pixels(image, &info, pixels, *width, reuse)
             }
             ImageSource::Encoded(bytes) => {
                 if let Some(cached) = self.decoded.get(image) {
@@ -144,8 +216,21 @@ impl SkiaRenderer {
 
     /// Embrulha um canvas do Skia como um canvas do aylis.
     pub fn canvas<'a>(&'a self, canvas: &'a sk::Canvas) -> SkiaCanvas<'a> {
+        self.make_canvas(canvas, false)
+    }
+
+    /// O canvas das pinturas do próprio renderizador (`draw_area`, `draw_areas`), que enviam à
+    /// placa antes da pintura seguinte: o Skia lê os quadros em pixels sem cópia (veja
+    /// [`PixelImage`]).
+    /// Num canvas de fora ([`canvas`](Self::canvas)), quem pinta pode guardar o desenho para
+    /// depois, e o Skia fica com a cópia dele, como antes.
+    fn frame_canvas<'a>(&'a self, canvas: &'a sk::Canvas) -> SkiaCanvas<'a> {
+        self.make_canvas(canvas, true)
+    }
+
+    fn make_canvas<'a>(&'a self, canvas: &'a sk::Canvas, reuse: bool) -> SkiaCanvas<'a> {
         sync_fonts(&self.fonts, &self.font_sync);
-        SkiaCanvas { canvas, fonts: &self.fonts, images: &self.images, masks: Vec::new(), layers: &self.layers, cached: Vec::new() }
+        SkiaCanvas { canvas, fonts: &self.fonts, images: &self.images, masks: Vec::new(), layers: &self.layers, cached: Vec::new(), reuse_frames: reuse }
     }
 
     /// Serviço de medição de texto com as mesmas fontes usadas na pintura.
@@ -290,6 +375,7 @@ impl SkiaRenderer {
         if areas.is_empty() {
             return;
         }
+        self.images.borrow_mut().frame_started();
         let mut region = sk::Region::new();
         let mut pixels = 0i64;
         for a in areas {
@@ -304,6 +390,7 @@ impl SkiaRenderer {
     /// fica como estava (a imagem do quadro anterior). O recorte é sem suavização, nos
     /// pixels inteiros, para não aparecer emenda na borda.
     pub(crate) fn draw_area(&self, canvas: &sk::Canvas, scale: f32, background: Color, area: Option<aylis_core::RectF>, paint: impl FnOnce(&mut SkiaCanvas<'_>)) {
+        self.images.borrow_mut().frame_started();
         match area {
             Some(a) => {
                 let r = pixel_rect(a, scale);
@@ -313,7 +400,7 @@ impl SkiaRenderer {
                 canvas.save();
                 canvas.clear(to_sk(background));
                 canvas.scale((scale, scale));
-                paint(&mut self.canvas(canvas));
+                paint(&mut self.frame_canvas(canvas));
                 canvas.restore();
             }
         }
@@ -350,7 +437,7 @@ impl SkiaRenderer {
                 target.clear(to_sk(background));
                 target.translate((-outer.left as f32, -outer.top as f32));
                 target.scale((scale, scale));
-                paint(&mut self.canvas(target));
+                paint(&mut self.frame_canvas(target));
                 let mut copy = sk::Paint::default();
                 copy.set_blend_mode(sk::BlendMode::Src);
                 canvas.draw_image(surface.image_snapshot(), (outer.left as f32, outer.top as f32), Some(&copy));
@@ -358,7 +445,7 @@ impl SkiaRenderer {
             None => {
                 canvas.clear(to_sk(background));
                 canvas.scale((scale, scale));
-                paint(&mut self.canvas(canvas));
+                paint(&mut self.frame_canvas(canvas));
             }
         }
         canvas.restore();
@@ -398,6 +485,9 @@ pub struct SkiaCanvas<'a> {
     layers: &'a RefCell<aylis_core::LayerCache<sk::Image>>,
     /// Os `begin_cached` abertos (`None`: não deu para guardar, desenha direto).
     cached: Vec<Option<CacheState<'a>>>,
+    /// Pintura do próprio renderizador: o Skia lê os quadros em pixels sem cópia (veja
+    /// [`PixelImage`]).
+    reuse_frames: bool,
 }
 
 /// Um desenho sendo guardado: o canvas de antes e a superfície onde ele vai.
@@ -798,7 +888,7 @@ impl<'a> Canvas for SkiaCanvas<'a> {
     }
 
     fn draw_image(&mut self, image: &Image, src: RectF, dest: RectF, opacity: f32) {
-        let Some(sk_image) = self.images.borrow_mut().get(image) else { return };
+        let Some(sk_image) = self.images.borrow_mut().get(image, self.reuse_frames) else { return };
         let mut paint = sk::Paint::default();
         paint.set_anti_alias(true);
         paint.set_alpha_f(opacity.clamp(0.0, 1.0));
@@ -816,7 +906,7 @@ impl<'a> Canvas for SkiaCanvas<'a> {
         if let Some(size) = image.known_size() {
             return Some(size);
         }
-        let decoded = self.images.borrow_mut().get(image)?;
+        let decoded = self.images.borrow_mut().get(image, self.reuse_frames)?;
         Some(SizeF::new(decoded.width() as f32, decoded.height() as f32))
     }
 

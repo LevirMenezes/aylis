@@ -92,6 +92,10 @@ pub struct Memo {
     pub h_align: TextAlign,
     /// Quebra automática de linha.
     pub wrap: bool,
+    /// A faixa das barras de rolagem: `true` (o padrão) reserva o lugar delas quando aparecem,
+    /// e o texto nunca fica embaixo de uma barra; `false`, as barras passam por cima da área
+    /// do texto (no fim da rolagem, a última linha ainda sobe acima da horizontal).
+    pub scroll_gutter: bool,
     /// Reticências nas linhas que não cabem (sem `wrap`, fora da edição).
     pub trimming: Trimming,
     /// Linguagem do realce (vazio = texto comum).
@@ -203,6 +207,9 @@ pub struct Memo {
     /// mesma conta da pintura (com as linhas inteiras à vista, a roda passava do fim, a
     /// pintura voltava e a imagem já copiada ficava deslocada).
     text_height: Cell<f32>,
+    /// A altura à vista e o fim da rolagem vertical da última pintura: quem estava no fim
+    /// continua no fim quando a faixa da barra horizontal aparece.
+    view_end: Cell<Option<(f32, f32)>>,
     text_style: RefCell<TextStyle>,
     blink_start: f64,
     dragging: bool,
@@ -315,6 +322,7 @@ impl Default for Memo {
             char_case: aylis_core::CharCase::Normal,
             h_align: TextAlign::Leading,
             wrap: false,
+            scroll_gutter: true,
             trimming: Trimming::Character,
             syntax: String::new(),
             keyword_color: None,
@@ -381,6 +389,7 @@ impl Default for Memo {
             text_width: Cell::new(200.0),
             visible_lines: Cell::new(5),
             text_height: Cell::new(0.0),
+            view_end: Cell::new(None),
             text_style: RefCell::default(),
             blink_start: 0.0,
             dragging: false,
@@ -1591,7 +1600,7 @@ impl Memo {
             at
         };
         self.menu_open = true;
-        crate::text_menu::popup(ctx, menu, at, Self::menu_closed);
+        crate::text_menu::popup(ctx, menu, at, self.base.bounds(), Self::menu_closed);
         ctx.repaint();
         true
     }
@@ -1725,6 +1734,7 @@ impl Component for Memo {
         char_case: aylis_core::CharCase => "Keyboard",
         h_align: TextAlign => "Text",
         wrap: bool => "Text",
+        scroll_gutter: bool => "Appearance",
         trimming: Trimming => "Text",
         syntax: String => "Text",
         keyword_color: Option<aylis_core::Color> => "Text",
@@ -2342,18 +2352,35 @@ impl Memo {
         *self.text_style.borrow_mut() = style.clone();
         let lh = Self::line_height_for(style.font.size);
         self.line_height.set(lh);
-        // Com quebra, a barrinha de rolagem tem lugar: o texto quebra antes dela.
-        self.text_width.set(inner.width.max(1.0));
         let visible = ((inner.height / lh).floor() as usize).max(1);
-        self.visible_lines.set(visible);
-        self.text_height.set(inner.height);
         self.origin.set(PointF::new(inner.x, inner.y));
         let focused = ctx.state.focused;
-
-        let rows = {
+        // A barra pelo tema (`ScrollBar` e o `scroll_bar` do estilo); sem ele, 12 px.
+        let active = self.bar_grab.is_some() || self.bar_hover.get();
+        let look = crate::scroll_bar::resolve(ctx, active, crate::scroll_bar::Defaults {
+            width: BAR_WIDTH,
+            track: active.then(|| ctx.theme.color("text").with_opacity(0.05)),
+            thumb: ctx.theme.color("text_muted").with_opacity(if active { 0.7 } else { 0.4 }),
+        });
+        let bar_w = look.width.max(4.0);
+        // Com `scroll_gutter`, a faixa de cada barra que aparece sai da área do texto (com o
+        // minimapa, a vertical já fica na faixa dele).
+        let reserve = self.scroll_gutter && !self.plain && mini == 0.0;
+        let mut v_reserved = false;
+        let mut rows = {
             let mut measure = |t: &str| canvas.measure_text(t, &style).width;
             self.rows(inner.width, &mut measure)
         };
+        if reserve && self.scroll_max(rows.len() as f32 * lh, inner.height, lh) > 0.5 {
+            v_reserved = true;
+            inner.width = (inner.width - bar_w).max(1.0);
+            if self.wrap {
+                // Com quebra, o texto quebra antes da barra.
+                let mut measure = |t: &str| canvas.measure_text(t, &style).width;
+                rows = self.rows(inner.width, &mut measure);
+            }
+        }
+        self.text_width.set(inner.width.max(1.0));
         let width_of = |canvas: &mut dyn Canvas, a: usize, b: usize| canvas.measure_text(&expand_tabs(&self.slice(a, b)), &style).width;
 
         // Rola para manter o cursor visível.
@@ -2382,35 +2409,6 @@ impl Memo {
             }
         };
         let caret_x = caret_in_row + self.shift(caret_row_width);
-        let mut scroll = self.scroll.get();
-        let caret_y = crow as f32 * lh;
-        // Só quando o cursor andou ou o texto mudou; a roda do mouse e a barra de rolagem
-        // mexem na rolagem sem mexer no cursor (nem o clique na barra, que dá o foco).
-        let now = (self.caret, self.text.len());
-        let moved = self.followed.replace(Some(now)) != Some(now);
-        let reveal = self.reveal.take();
-        if (focused && moved) || reveal {
-            // O cursor andou: a rolagem vai atrás dele (um deslize da roda em andamento para).
-            self.glide.set(None);
-            // Ir para uma linha fora da vista (o depurador parou nela): fica no meio,
-            // e não colada na borda.
-            if reveal && (caret_y < scroll.y || caret_y + lh > scroll.y + inner.height) {
-                scroll.y = (caret_y - (inner.height - lh) / 2.0).max(0.0);
-            } else if caret_y < scroll.y {
-                scroll.y = caret_y;
-            } else if caret_y + lh > scroll.y + inner.height {
-                scroll.y = caret_y + lh - inner.height;
-            }
-            if self.wrap {
-                scroll.x = 0.0;
-            } else if caret_x - scroll.x > inner.width - 2.0 {
-                scroll.x = caret_x - inner.width + 2.0;
-            } else if caret_x < scroll.x {
-                scroll.x = caret_x;
-            }
-        } else if !focused && !self.wrap && self.trimming != Trimming::None {
-            scroll.x = 0.0; // fora da edição, as linhas longas terminam em "…"
-        }
         // Crescendo com o texto (sem quebra): a caixa tem a largura medida, e a rolagem de lado
         // só existe se o `max_width` a cortou. A mesma conta do `auto_width` (exata: apagar
         // encolhe), com o lugar do cursor no lugar da folga de 8.
@@ -2460,17 +2458,82 @@ impl Memo {
         };
         // Fora da edição com "…" no fim das linhas longas, não há o que rolar de lado.
         let trimmed = !focused && self.trimming != Trimming::None;
-        let hmax = if trimmed { 0.0 } else { (widest + 8.0 - inner.width).max(0.0) };
-        scroll.y = scroll.y.clamp(0.0, self.scroll_max(rows.len() as f32 * lh, inner.height, lh));
+        let mut hmax = if trimmed { 0.0 } else { (widest + 8.0 - inner.width).max(0.0) };
+        // A barra horizontal ocupa a faixa de baixo: a rolagem vertical (o fim, o cursor
+        // seguido, o `reveal`) conta só a altura acima dela, e a última linha aparece inteira,
+        // com a faixa reservada ou com a barra por cima do texto.
+        let has_h = hmax > 0.5 && !self.plain;
+        let view_h = (inner.height - if has_h { bar_w } else { 0.0 }).max(lh.min(inner.height));
+        // Sem quebra, a horizontal pode encurtar a altura até a vertical aparecer: a faixa
+        // dela sai agora (o que rola de lado cresce junto).
+        if reserve && !v_reserved && self.scroll_max(rows.len() as f32 * lh, view_h, lh) > 0.5 {
+            v_reserved = true;
+            inner.width = (inner.width - bar_w).max(1.0);
+            self.text_width.set(inner.width);
+            if !trimmed {
+                hmax = (widest + 8.0 - inner.width).max(0.0);
+            }
+        }
+        self.text_height.set(view_h);
+        self.visible_lines.set(((view_h / lh).floor() as usize).max(1));
+        let mut scroll = self.scroll.get();
+        let caret_y = crow as f32 * lh;
+        // Só quando o cursor andou ou o texto mudou; a roda do mouse e a barra de rolagem
+        // mexem na rolagem sem mexer no cursor (nem o clique na barra, que dá o foco).
+        let now = (self.caret, self.text.len());
+        let moved = self.followed.replace(Some(now)) != Some(now);
+        let reveal = self.reveal.take();
+        if (focused && moved) || reveal {
+            // O cursor andou: a rolagem vai atrás dele (um deslize da roda em andamento para).
+            self.glide.set(None);
+            // Ir para uma linha fora da vista (o depurador parou nela): fica no meio,
+            // e não colada na borda.
+            if reveal && (caret_y < scroll.y || caret_y + lh > scroll.y + view_h) {
+                scroll.y = (caret_y - (view_h - lh) / 2.0).max(0.0);
+            } else if caret_y < scroll.y {
+                scroll.y = caret_y;
+            } else if caret_y + lh > scroll.y + view_h {
+                scroll.y = caret_y + lh - view_h;
+            }
+            if self.wrap {
+                scroll.x = 0.0;
+            } else if caret_x - scroll.x > inner.width - 2.0 {
+                scroll.x = caret_x - inner.width + 2.0;
+            } else if caret_x < scroll.x {
+                scroll.x = caret_x;
+            }
+        } else if !focused && !self.wrap && self.trimming != Trimming::None {
+            scroll.x = 0.0; // fora da edição, as linhas longas terminam em "…"
+        }
+        let vmax = self.scroll_max(rows.len() as f32 * lh, view_h, lh);
+        // A barra horizontal apareceu (o foco, o `trimming`) com a vista no fim: continua no
+        // fim, com a última linha acima da barra (como num terminal), em vez de ficar coberta.
+        if let Some((last_h, last_max)) = self.view_end.get() {
+            if view_h < last_h - 0.5 && last_max > 0.5 && scroll.y >= last_max - 0.5 {
+                scroll.y = vmax;
+            }
+        }
+        scroll.y = scroll.y.clamp(0.0, vmax);
+        self.view_end.set(Some((view_h, vmax)));
         scroll.x = scroll.x.clamp(0.0, hmax);
         self.scroll.set(scroll);
 
         canvas.save();
         // Sem padding (`plain`), a folga de um pixel do recorte não passa da caixa: o que
         // sai dela não seria repintado (a pintura por parte deixaria resto).
-        let clip = inner.inflate(1.0);
+        let mut clip = inner.inflate(1.0);
+        if reserve {
+            // A faixa das barras fica fora do recorte: o texto não passa por baixo delas.
+            let right = if v_reserved { inner.right() } else { clip.right() };
+            let bottom = if has_h { inner.y + view_h } else { clip.bottom() };
+            clip = RectF::new(clip.x, clip.y, right - clip.x, bottom - clip.y);
+        }
         canvas.clip_rect(if self.plain { clip.intersect(ctx.rect).unwrap_or(inner) } else { clip });
         let first = (scroll.y / lh) as usize;
+        // As linhas que tocam o recorte (um pixel além da área): com a rolagem no meio de uma
+        // linha (o deslize para no pixel da tela), uma a mais que as inteiras embaixo. Sem a
+        // de baixo, a faixa nova da rolagem ficava vazia e a cópia a levava para cima.
+        let shown = (((scroll.y + inner.height + 1.0) / lh).ceil() as usize).saturating_sub(first).max(visible + 1);
         let (sel_a, sel_b) = self.selection();
         let mut text_style = style.clone();
         text_style.v_align = TextAlign::Center;
@@ -2497,7 +2560,7 @@ impl Memo {
         let token_colors: Vec<aylis_core::Color> = self.tokens.iter().map(|t| ctx.theme.resolve_color(t.color.trim()).unwrap_or(style.color)).collect();
         let tokens_ci = syntax::case_insensitive(&self.syntax);
         // As ocorrências da palavra do cursor e o par do colchete (só o que está à vista).
-        let view = (rows.get(first).map_or(0, |r| r.start), rows.get((first + visible + 1).min(rows.len().saturating_sub(1))).map_or(0, |r| r.end));
+        let view = (rows.get(first).map_or(0, |r| r.start), rows.get((first + shown).min(rows.len().saturating_sub(1))).map_or(0, |r| r.end));
         let occurrences = if focused { self.occurrences(view.0, view.1) } else { Vec::new() };
         let brackets = if focused && self.code_editing { self.matching_bracket_cached() } else { None };
         // A linha visual de uma linha do texto (com blocos dobrados elas não batem).
@@ -2528,7 +2591,7 @@ impl Memo {
             let y = inner.y + caret_y - scroll.y;
             canvas.fill_rect(RectF::new(inner.x, y, inner.width, lh), 0.0, &Brush::Solid(ct.map_or(style.color.with_opacity(0.05), |t| t.line_highlight())));
         }
-        for (i, row) in (first..).zip(rows.iter_from(first)).take(visible + 1) {
+        for (i, row) in (first..).zip(rows.iter_from(first)).take(shown) {
             let y = inner.y + i as f32 * lh - scroll.y;
             // A linha enorme alinhada à esquerda: sem medir a linha inteira, e o texto só da
             // parte à vista (veja `visible_part`).
@@ -2796,7 +2859,7 @@ impl Memo {
                 _ => (0, Vec::new()),
             };
             let window: Vec<&str> = window.iter().map(|l| l.as_ref()).collect();
-            for i in first..(first + visible + 1).min(rows.len()) {
+            for i in first..(first + shown).min(rows.len()) {
                 let y = inner.y + i as f32 * lh - scroll.y;
                 let row = rows.at(i);
                 // A seta de dobrar: sempre na dobrada; nas que abrem bloco, de leve.
@@ -2828,25 +2891,18 @@ impl Memo {
         // cabe. O polegar mostra a parte à vista; arrastar ou clicar no trilho rola.
         // E a horizontal embaixo, quando há linha mais larga que o editor.
         let total = rows.len() as f32 * lh;
-        let max = self.scroll_max(total, inner.height, lh);
-        // Só o texto (`plain`): sem as barras (a roda e o cursor ainda rolam).
-        let (has_v, has_h) = (max > 0.5 && !self.plain, hmax > 0.5 && !self.plain);
-        let active = self.bar_grab.is_some() || self.bar_hover.get();
-        // Pelo tema (`ScrollBar` e o `scroll_bar` do estilo); sem ele, a de antes: 12 px, o
-        // trilho só com o mouse em cima.
-        let look = crate::scroll_bar::resolve(ctx, active, crate::scroll_bar::Defaults {
-            width: BAR_WIDTH,
-            track: active.then(|| ctx.theme.color("text").with_opacity(0.05)),
-            thumb: ctx.theme.color("text_muted").with_opacity(if active { 0.7 } else { 0.4 }),
-        });
-        let bar_w = look.width.max(4.0);
+        let max = self.scroll_max(total, view_h, lh);
+        // Só o texto (`plain`): sem as barras (a roda e o cursor ainda rolam). A aparência, a
+        // horizontal (`has_h`) e as faixas reservadas vêm de antes, da conta da área à vista.
+        let has_v = max > 0.5 && !self.plain;
+        let reserved_w = if v_reserved { bar_w } else { 0.0 };
         if has_v {
             // Com as duas, cada uma deixa o canto para a outra.
             let height = inner.height - if has_h { bar_w } else { 0.0 };
-            let track = RectF::new(inner.right() + mini - bar_w, inner.y, bar_w, height);
+            let track = RectF::new(inner.right() + reserved_w + mini - bar_w, inner.y, bar_w, height);
             // A parte à vista no total que dá para rolar (no editor, com o espaço depois da
             // última linha).
-            let thumb_h = (inner.height / (max + inner.height) * track.height).clamp(24.0_f32.min(track.height), track.height);
+            let thumb_h = (view_h / (max + view_h) * track.height).clamp(24.0_f32.min(track.height), track.height);
             let thumb_y = track.y + (scroll.y / max).clamp(0.0, 1.0) * (track.height - thumb_h);
             let thumb = RectF::new(track.x + 2.0, thumb_y, bar_w - 4.0, thumb_h);
             look.paint(canvas, Some(track), thumb, (bar_w - 4.0) / 2.0);
@@ -2855,7 +2911,7 @@ impl Memo {
             self.bar.set(None);
         }
         if has_h {
-            let width = inner.width - if has_v { bar_w } else { 0.0 };
+            let width = inner.width - if has_v && !v_reserved { bar_w } else { 0.0 };
             let track = RectF::new(inner.x, inner.bottom() - bar_w, width, bar_w);
             let content = widest + 8.0;
             let thumb_w = (inner.width / content * track.width).clamp(24.0_f32.min(track.width), track.width);

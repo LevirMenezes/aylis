@@ -891,7 +891,9 @@ version = "0.13.0"
 dependencies = [
  "aylis-controls",
  "aylis-core",
+ "aylis-d2d",
  "aylis-platform-winit",
+ "aylis-skia",
  "cpal",
  "jni 0.21.1",
  "js-sys",

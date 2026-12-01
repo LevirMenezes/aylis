@@ -147,14 +147,18 @@ pub fn use_private_config(dir: &Path) {
 
 static PRIVATE_CONFIG: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
+/// Um executável de teste (fica em `target/.../deps`).
+fn running_tests() -> bool {
+    std::env::current_exe().ok().as_ref().and_then(|e| e.parent()).and_then(|d| d.file_name()).is_some_and(|n| n == "deps")
+}
+
 fn config_path() -> Option<PathBuf> {
     if let Some(path) = PRIVATE_CONFIG.get() {
         return Some(path.clone());
     }
     // Os testes (o executável deles fica em `target/.../deps`) não mexem na configuração de
     // quem usa a IDE (os recentes, o layout): cada execução de teste tem a sua.
-    let exe = std::env::current_exe().ok();
-    if exe.as_ref().and_then(|e| e.parent()).and_then(|d| d.file_name()).is_some_and(|n| n == "deps") {
+    if running_tests() {
         return Some(std::env::temp_dir().join(format!("aylis-ide-test-{}", std::process::id())).join("config.json"));
     }
     let base = std::env::var_os("APPDATA").or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config").into_os_string()))?;
@@ -227,10 +231,23 @@ pub fn install_edit_guard(state: &Shared) {
     let _ = state;
 }
 
-/// O servidor MCP estava ligado da última vez?
+/// O servidor MCP liga ao abrir? Sem escolha guardada, liga (decidido pelo autor em 30/11: a
+/// IDE aberta à mão vinha sem MCP e o agente não a achava); o "desligar" do menu é lembrado.
+/// O servidor continua só em `127.0.0.1` e com token.
 pub fn mcp_was_on() -> bool {
-    let Some(path) = config_path() else { return false };
-    std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).is_some_and(|v| v["mcp"] == true)
+    if NO_MCP_AUTOSTART.load(std::sync::atomic::Ordering::Relaxed) {
+        return false;
+    }
+    // Os testes e o gerador da documentação (configuração à parte) não abrem servidor sozinhos.
+    config_flag("mcp", PRIVATE_CONFIG.get().is_none() && !running_tests())
+}
+
+static NO_MCP_AUTOSTART: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Esta IDE não liga o servidor MCP sozinha ao abrir (o `--png` e o `--headless`, que não
+/// ficam abertos para um agente na tela). Chame antes do `app::build`.
+pub fn no_mcp_autostart() {
+    NO_MCP_AUTOSTART.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Troca o idioma da IDE (`""`: o do sistema) e guarda a escolha.
@@ -1689,14 +1706,22 @@ fn save_forms(state: &Shared, project: bool) -> usize {
 pub fn close_tab(ui: &mut Ui, state: &Shared, ids: &Ids, index: usize) {
     let modified = state.borrow().tab(index).is_some_and(|d| d.modified);
     if !modified {
-        state.borrow_mut().close_tab(index);
+        close_tab_now(state, index);
         return;
     }
     let state2 = state.clone();
     let name = state.borrow().tab(index).map(Document::form_name).unwrap_or_default();
     confirm(ui, state, ids, &format!("Descartar as alterações de {name}?"), move |_| {
-        state2.borrow_mut().close_tab(index);
+        close_tab_now(&state2, index);
     });
+}
+
+/// Fecha a aba e anota o arquivo dela para o Ctrl+Shift+T (o form novo, sem arquivo, não volta).
+fn close_tab_now(state: &Shared, index: usize) {
+    let closed = state.borrow_mut().close_tab(index);
+    if let Some(path) = closed.and_then(|d| d.path.clone()) {
+        crate::closedtabs::push(crate::closedtabs::Closed::Form(path));
+    }
 }
 
 // ===========================================================================
@@ -2197,3 +2222,66 @@ pub fn quit(ui: &mut Ui, state: &Shared, ids: &Ids) {
         ui.close(form);
     });
 }
+
+// ===========================================================================
+// Renomear o projeto
+// ===========================================================================
+
+/// Projeto → Renomear projeto…: o nome novo e se o identificador do app segue o nome.
+pub fn rename_project_dialog(ui: &mut Ui, state: &Shared, ids: &Ids) {
+    let Some(current) = state.borrow().project.as_ref().map(|p| p.name.clone()) else { return };
+    let (state2, ids) = (state.clone(), *ids);
+    let d = dialogs::new_dialog(ui, "Renomear projeto", 520.0, 200.0);
+    let line = dialogs::field(ui, d.body, "Nome novo");
+    let name_edit = dialogs::edit(ui, line, &current);
+    let line = dialogs::field(ui, d.body, "");
+    let identifier = ui.add(aylis_controls::CheckBox::new("Trocar também o identificador do app (no celular, ele vira outro app)"), line);
+    ui.control_mut(identifier).unwrap().set_align(aylis_core::Align::Client);
+    dialogs::run(
+        ui,
+        d,
+        move |ui| {
+            let name = dialogs::text_of(ui, name_edit);
+            aylis_project::rename::validate_name(&name)?;
+            if name == current {
+                return Err(format!("o projeto já se chama \"{name}\""));
+            }
+            Ok(())
+        },
+        move |ui| {
+            let name = dialogs::text_of(ui, name_edit);
+            let new_identifier = ui.get::<aylis_controls::CheckBox>(identifier).is_some_and(|c| c.checked);
+            let status = match rename_project(ui, &state2, &ids, &name, new_identifier) {
+                Ok(report) => format!("Projeto renomeado: {}", report.changed.join("; ")),
+                Err(e) => format!("⚠ {e}"),
+            };
+            state2.borrow_mut().status = status;
+            refresh(ui, &state2, &ids);
+        },
+    );
+    ui.set_focus(name_edit);
+}
+
+/// Renomeia o projeto aberto ([`aylis_project::rename`]): salva os forms e o código, fecha o
+/// projeto, renomeia e abre de novo pelo `.aylisproj` novo. O menu e o MCP passam por aqui.
+pub fn rename_project(ui: &mut Ui, state: &Shared, ids: &Ids, name: &str, new_identifier: bool) -> Result<aylis_project::rename::RenameReport, String> {
+    let path = state.borrow().project.as_ref().map(|p| p.path.clone()).ok_or("nenhum projeto aberto")?;
+    if state.borrow().restricted {
+        return Err("o projeto não é confiável: confie nele antes de renomear (Opções do projeto → Confiar neste projeto)".into());
+    }
+    aylis_project::rename::validate_name(name)?;
+    save_all(state);
+    crate::codewindow::save_all(ui);
+    if state.borrow().any_modified() {
+        return Err("há forms que não foram salvos: salve antes de renomear".into());
+    }
+    if !close_project(ui, state) {
+        return Err("há algo alterado sem salvar: salve antes de renomear".into());
+    }
+    let result = aylis_project::rename::rename(&path, name, aylis_project::rename::RenameOptions { new_identifier });
+    // Com erro, o projeto volta como estava; com sucesso, abre pelo nome novo.
+    let reopen = result.as_ref().map_or(path, |r| r.path.clone());
+    open_project(ui, state, ids, &reopen);
+    result
+}
+

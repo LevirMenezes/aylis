@@ -669,6 +669,18 @@ fn create(ui: &mut Ui, host: Option<ComponentId>) -> ComponentId {
         select_of(ui, sender);
         detach_active(ui);
     });
+    // Na janela de fora, o Ctrl+Shift+T reabre ali o último fonte fechado (embutido, vale o da
+    // IDE, que reabre também os forms).
+    if !embedded {
+        let mi_reopen = ui.add(MenuItem::new("Reabrir arquivo fechado").with_shortcut("Ctrl+Shift+T"), file_menu);
+        ui.on_click(mi_reopen, |ui, sender| {
+            select_of(ui, sender);
+            let Some(file) = crate::closedtabs::pop_code() else { return };
+            if let Err(e) = open_here(ui, &file, 0) {
+                aylis_controls::show_message(ui, &e);
+            }
+        });
+    }
 
     let bar = ui.add(Layout::default(), form);
     ui.control_mut(bar).unwrap().set_align(Align::Top).set_height(if embedded { 28.0 } else { 40.0 }).set_padding(if embedded { [6.0, 2.0, 6.0, 2.0] } else { [6.0; 4] });
@@ -1305,6 +1317,7 @@ fn close_active(ui: &mut Ui) {
                 s.remove(index);
             }
             let left = with_editor(ui, |ed| ed.tabs.len()).unwrap_or(0);
+            crate::closedtabs::push(crate::closedtabs::Closed::Code(file.clone()));
             lsp_event(ui, LspEvent::Closed { file });
             notify_tabs(ui);
             if left == 0 {

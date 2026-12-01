@@ -15,6 +15,7 @@ Campo de texto de várias linhas: observações, descrições, código. Rola, qu
 | `placeholder` | Texto de exemplo | texto | O texto apagado que aparece com o campo vazio. |
 | `border` | Borda | lógico | A borda da caixa (desligada: só o texto, sem o contorno nem o traço do foco; dentro de um painel ou numa tabela). Ligada por padrão. |
 | `plain` | Só o texto | lógico | Só o texto: sem o fundo do tema (um `fill` próprio ainda vale), sem a borda, sem o padding e sem as barras de rolagem. Com o `auto_size`, a anotação sobre uma imagem. |
+| `scroll_gutter` | Reservar a faixa das barras | lógico | A faixa das barras de rolagem: `true` (o padrão) reserva o lugar delas quando aparecem, e o texto nunca fica embaixo de uma barra; `false`, as barras passam por cima da área do texto (no fim da rolagem, a última linha ainda sobe acima da horizontal). |
 
 ### Comportamento
 

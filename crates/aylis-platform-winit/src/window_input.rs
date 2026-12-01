@@ -543,8 +543,13 @@ impl App {
             }
         }
         if self.ui.needs_repaint() && self.frame_due().is_none() {
-            // Os pedaços extras de um form em vários monitores pintam junto com a principal.
-            for w in self.windows.iter().filter(|w| !w.is_extra()) {
+            // Só as janelas com o que pintar e que não esperam a vez do `max_paint_rate` (pedir a
+            // todas acordava a janela a cada `post` só para ela ver que ainda não era a hora: com
+            // 81 vídeos, ~950 pedidos por segundo). Os pedaços extras de um form em vários
+            // monitores pintam junto com a principal.
+            let forms: Vec<ComponentId> = self.windows.iter().map(|w| w.form).collect();
+            let paint = self.ui.forms_to_paint(&forms);
+            for w in self.windows.iter().filter(|w| !w.is_extra() && paint.contains(&w.form)) {
                 w.window.request_redraw();
             }
         }

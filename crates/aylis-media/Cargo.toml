@@ -78,3 +78,9 @@ web-sys = { version = "0.3", features = [
 aylis-controls = { path = "../aylis-controls" }
 # O Direct2D nos exemplos (o `video` mede o quadro como textura: AYLIS_RENDERER=d2d).
 aylis-platform-winit = { path = "../aylis-platform-winit", features = ["d2d"] }
+# O `many_videos` conta as cópias de quadro que o Skia fez.
+aylis-skia = { path = "../aylis-skia" }
+
+# O `many_videos` conta os bitmaps de quadro que o Direct2D criou na placa.
+[target.'cfg(windows)'.dev-dependencies]
+aylis-d2d = { path = "../aylis-d2d" }

@@ -302,6 +302,18 @@ name = "three_d"
 harness = false
 required-features = ["gpu"]
 
+# O buffer dos quadros reaproveitado no Skia na GPU (OpenGL fora da tela).
+[[test]]
+name = "skia_frame_reuse"
+harness = false
+required-features = ["gpu"]
+
+# A entrada sob 81 threads postando: janela real e o mouse de verdade (fora do `test-all`).
+[[test]]
+name = "input_under_posts"
+harness = false
+required-features = ["cpu"]
+
 [[example]]
 name = "shapes"
 required-features = ["cpu"]

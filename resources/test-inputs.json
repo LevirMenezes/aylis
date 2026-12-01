@@ -172,6 +172,7 @@
   "aylis-core/tree": "pure",
   "aylis-core/typed_handlers": "pure",
   "aylis-core/values": "pure",
+  "aylis-d2d/frame_reuse": "pure",
   "aylis-d2d/images": "pure",
   "aylis-d2d/lib": "pure",
   "aylis-d2d/present": "pure",
@@ -473,6 +474,7 @@
   "aylis-remote/protocol_cost": "ignored",
   "aylis-remote/script_profile": "pure",
   "aylis-remote/webview_info": "pure",
+  "aylis-skia/frame_reuse": "pure",
   "aylis-skia/images": "pure",
   "aylis-skia/lib": "pure",
   "aylis-tools/apps": {

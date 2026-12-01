@@ -412,6 +412,7 @@ pub fn build(state: Shared) -> Ide {
         let active = s.borrow().active;
         actions::close_tab(ui, s, i, active);
     }), &ids);
+    add_item(&mut ui, file_menu, "Reabrir aba fechada", "Ctrl+Shift+T", Some(crate::closedtabs::reopen), &ids);
     add_item(&mut ui, file_menu, "Fechar projeto", "", Some(|ui, s, _| {
         actions::close_project(ui, s);
     }), &ids);
@@ -518,6 +519,8 @@ pub fn build(state: Shared) -> Ide {
         let form = s.borrow().doc.form_name();
         actions::set_main_form(s, &form);
     }), &ids));
+    // O nome, o .aylisproj, o pacote e o executável do Rust, com o identificador do app fixado.
+    needs_project.push(add_item(&mut ui, project_menu, "Renomear projeto…", "", Some(actions::rename_project_dialog), &ids));
     separator(&mut ui, project_menu);
     add_item(&mut ui, project_menu, "Gerar código", "", Some(|_, s, _| actions::generate_code_command(s)), &ids);
     // Com um Markdown formatado à vista, o F12 volta ao texto dele.

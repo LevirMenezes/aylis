@@ -11,6 +11,8 @@
 //!
 //! Cada quadro é uma imagem nova (o app solta a anterior, como o `VideoPlayer` e o
 //! `CameraView`). Escreve o tempo médio por quadro e quantas imagens o renderizador guardou.
+//! `AYLIS_FRAMES_PLAYER=1`: a anterior só é solta dentro da pintura seguinte, logo antes de
+//! desenhar a nova (como o `VideoPlayer` faz ao trocar de quadro).
 
 #[cfg(windows)]
 fn main() {
@@ -35,6 +37,8 @@ fn main() {
     let (cw, ch) = (width / cols, height / rows);
     // Um conteúdo diferente por quadro, sem pagar a geração dentro da medida.
     let base: Vec<u8> = (0..cw * ch * 4).map(|i| (i % 251) as u8).collect();
+    let player = std::env::var("AYLIS_FRAMES_PLAYER").is_ok_and(|v| v == "1");
+    let mut shown: Vec<Option<Image>> = vec![None; cameras as usize];
     let mut total = std::time::Duration::ZERO;
     for f in 0..frames {
         let images: Vec<Image> = (0..cameras)
@@ -48,6 +52,9 @@ fn main() {
         target
             .draw(&renderer, width, height, 1.0, Color::BLACK, None, |canvas, _| {
                 for (i, image) in images.iter().enumerate() {
+                    if player {
+                        shown[i] = Some(image.clone());
+                    }
                     let (x, y) = ((i as u32 % cols) * cw, (i as u32 / cols) * ch);
                     let src = RectF::new(0.0, 0.0, cw as f32, ch as f32);
                     canvas.draw_image(image, src, RectF::new(x as f32, y as f32, cw as f32, ch as f32), 1.0);

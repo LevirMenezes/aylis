@@ -1,0 +1,33 @@
+{
+  "descricao": "Muitos vídeos ao vivo e a entrada (30/11): N VideoPlayer numa grade de 1280 x 800, cada um alimentado por um FrameSink numa thread própria (quadros BGRA de 320 x 180), e 5 cliques com o SendInput na faixa livre de cima. 'apertar'/'soltar': do SendInput ao on_pointer_down/on_pointer_up do form. 'acordes_por_s': o 'waker (bomba)' do AYLIS_WAKE_TRACE (mensagens postadas que acordaram o laço, num segundo típico). 'entrada_ao_quadro': o AYLIS_LATENCY. Direct2D, release, na máquina do autor (AMD RX 9070 XT). 'antes': cada post era um PostMessage, e o trabalho rodava no user_event; 'depois': os acordes se juntam (um pendente até o process_posted), o process_posted roda só o que já estava na fila, e o trabalho espera a entrada (about_to_wait, ou o user_event sem entrada na fila / depois de um quadro). cargo run --release -p aylis-media --example many_videos -- <videos> <fps> 5",
+  "antes": {
+    "81_videos_15_fps": { "acordes_por_s": 1217, "apertar_p50_ms": 1.22, "apertar_max_ms": 6.63, "soltar_p50_ms": 0.99, "soltar_max_ms": 1.76, "perdidos": 0, "entrada_ao_quadro_p95_ms": 6.19 },
+    "81_videos_60_fps": { "acordes_por_s": 4879, "apertar_p50_ms": 2.0, "apertar_max_ms": 8.01, "soltar_p50_ms": 3.19, "soltar_max_ms": 32.0, "perdidos": 0, "entrada_ao_quadro_p95_ms": 10.79 },
+    "200_videos_30_fps": { "acordes_por_s": null, "travou": "nenhum clique chegou e o processo não terminou em 200 s; o about_to_wait nunca rodou (nenhuma linha do AYLIS_WAKE_TRACE)" }
+  },
+  "depois": {
+    "81_videos_15_fps": { "acordes_por_s": 986, "apertar_p50_ms": 1.08, "apertar_max_ms": 6.53, "soltar_p50_ms": 1.23, "soltar_max_ms": 1.66, "perdidos": 0, "entrada_ao_quadro_p95_ms": 8.92 },
+    "81_videos_60_fps": { "acordes_por_s": 1129, "apertar_p50_ms": 1.38, "apertar_max_ms": 7.76, "soltar_p50_ms": 1.11, "soltar_max_ms": 1.86, "perdidos": 0, "entrada_ao_quadro_p95_ms": 5.81 },
+    "200_videos_30_fps": { "acordes_por_s": 649, "apertar_p50_ms": 3.57, "apertar_max_ms": 21.02, "soltar_p50_ms": 2.96, "soltar_max_ms": 4.73, "perdidos": 0, "entrada_ao_quadro_p95_ms": 16.73 }
+  },
+  "cpu_81_videos_15_fps": {
+    "_sobre": "Percentual de um núcleo em 10 s (depois de 5 s no ar), duas rodadas alternadas, many_videos -- 81 15 0 (16 núcleos). 'outras threads': os 81 produtores de quadros sintéticos e a do Direct2D. Sem vídeos ('-- 0 15 0'): 0%.",
+    "antes": [{ "processo": 49.4, "tela": 26.4, "outras": 23.0 }, { "processo": 53.9, "tela": 29.5, "outras": 24.4 }],
+    "depois": [{ "processo": 48.3, "tela": 25.9, "outras": 22.3 }, { "processo": 50.3, "tela": 26.9, "outras": 23.4 }]
+  },
+  "max_paint_rate_81_videos_15_fps": {
+    "_sobre": "Percentual de um núcleo em 10 s, many_videos -- 81 15 0 <max_paint_rate>, só as rodadas com a máquina parada (nenhum rustc/cargo/link por 30 s antes de cada uma); a variação entre rodadas iguais chega a 7 pontos. 'sem ajuste': o after_input pedindo quadro a todas as janelas (antes de 30/11); 'com ajuste': só às que o forms_to_paint deixa pintar. Pinturas por segundo (AYLIS_WAKE_TRACE): 0 = ~155; 15 = 15; 30 = 30; sem ajuste com 15, ~940 pedidos de quadro para 15 pinturas.",
+    "com_ajuste_0":  [{ "processo": 47.8, "tela": 24.7 }, { "processo": 47.7, "tela": 26.3 }, { "processo": 54.8, "tela": 28.9 }],
+    "com_ajuste_15": [{ "processo": 37.8, "tela": 21.6 }, { "processo": 45.2, "tela": 22.5 }],
+    "com_ajuste_30": [{ "processo": 46.6, "tela": 25.0 }, { "processo": 39.7, "tela": 18.3 }],
+    "sem_ajuste_15": [{ "processo": 43.4, "tela": 22.2 }, { "processo": 55.2, "tela": 30.9 }]
+  },
+  "perfil_da_tela_81_videos_15_fps": {
+    "_sobre": "Amostras da pilha da thread da tela (o amostrador do profiler da IDE, a cada 2 ms, 10 s; many_videos com AYLIS_STACKS=10). 'ocupada': fora da espera de mensagem. As porcentagens das partes são das amostras ocupadas.",
+    "skia_gpu_0":  { "ocupada": 17.6, "pintura": 52.6, "voltas_de_trabalho_dos_post": 12.8, "copia_para_o_skia": 20.9, "subida_da_textura": 12.7 },
+    "skia_gpu_15": { "ocupada": 11.3, "pintura": 92.4, "copia_para_o_skia": 51.9, "subida_da_textura": 14.5, "liberar_o_quadro": 8.0 },
+    "d2d_0":       { "ocupada": 99.9, "esperando_o_present": 76.4, "criar_bitmap_por_quadro": 12.3 },
+    "d2d_15":      { "ocupada": 17.3, "criar_bitmap_por_quadro": 67.0, "alocacao_na_placa": 25.9, "liberar_o_quadro": 10.8, "esperando_o_present": 5.7 }
+  },
+  "teste": "cargo test -p aylis-platform-winit --features cpu --test input_under_posts (81 threads postando a cada 2 ms; o soltar em menos de 100 ms): antes, nenhum dos 5 cliques chegou em 10 s (o teste falha); depois, 0,8 a 1,8 ms em debug"
+}

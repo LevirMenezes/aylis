@@ -248,6 +248,103 @@ impl StyleProps {
         self
     }
 
+    /// `self` sem o que `mask` define (o estado de uma camada sem o que uma camada depois dela
+    /// mudou no estado normal; veja [`Theme::resolve`]).
+    fn without(&self, mask: &StyleProps) -> StyleProps {
+        let mut out = self.clone();
+        if mask.fill.is_some() {
+            out.fill = None;
+        }
+        if mask.text.is_some() {
+            out.text = None;
+        }
+        if mask.border_color.is_some() {
+            out.border_color = None;
+        }
+        if mask.border_width.is_some() {
+            out.border_width = None;
+        }
+        if mask.radius.is_some() {
+            out.radius = None;
+        }
+        if mask.padding.is_some() {
+            out.padding = None;
+        }
+        if mask.font.is_some() {
+            out.font = None;
+        }
+        if mask.opacity.is_some() {
+            out.opacity = None;
+        }
+        if mask.transition.is_some() {
+            out.transition = None;
+        }
+        if mask.shadow.is_some() {
+            out.shadow = None;
+        }
+        if mask.material.is_some() {
+            out.material = None;
+        }
+        if mask.reveal.is_some() {
+            out.reveal = None;
+        }
+        if mask.reveal_color.is_some() {
+            out.reveal_color = None;
+        }
+        if mask.reveal_radius.is_some() {
+            out.reveal_radius = None;
+        }
+        if mask.text_case.is_some() {
+            out.text_case = None;
+        }
+        if mask.letter_spacing.is_some() {
+            out.letter_spacing = None;
+        }
+        if mask.border_sides.is_some() {
+            out.border_sides = None;
+        }
+        if mask.border_style.is_some() {
+            out.border_style = None;
+        }
+        if mask.line_height.is_some() {
+            out.line_height = None;
+        }
+        if mask.font_weight.is_some() {
+            out.font_weight = None;
+        }
+        if mask.font_size.is_some() {
+            out.font_size = None;
+        }
+        if mask.italic.is_some() {
+            out.italic = None;
+        }
+        if mask.gap.is_some() {
+            out.gap = None;
+        }
+        if mask.icon_size.is_some() {
+            out.icon_size = None;
+        }
+        if mask.icon_color.is_some() {
+            out.icon_color = None;
+        }
+        if mask.icon_gap.is_some() {
+            out.icon_gap = None;
+        }
+        if mask.width.is_some() {
+            out.width = None;
+        }
+        if mask.item_height.is_some() {
+            out.item_height = None;
+        }
+        if mask.separator_height.is_some() {
+            out.separator_height = None;
+        }
+        if mask.thumb.is_some() {
+            out.thumb = None;
+        }
+        out
+    }
+
     /// Copia para `self` tudo que está definido em `other`.
     pub fn merge(&mut self, other: &StyleProps) {
         if other.fill.is_some() {
@@ -1223,14 +1320,33 @@ impl Theme {
         for s in &layers {
             acc.merge(&s.base);
         }
+        // O que as camadas depois de cada uma mudam no estado normal (`later[k]`: das camadas
+        // depois da `k`). O estado de uma camada não cobre isso: o `Button.accent` troca a cor
+        // e só a opacidade no hover, e o hover do `Button` (o azul do `primary_hover`) cobria o
+        // roxo. A variante que quiser outra cor no estado diz no estado dela. Só no hover e no
+        // apertado (a resposta ao mouse): o foco (o anel), o desabilitado e o marcado do estilo
+        // de baixo continuam valendo por cima da variante.
+        let mut later = vec![StyleProps::default(); layers.len()];
+        for k in (0..layers.len().saturating_sub(1)).rev() {
+            let mut m = later[k + 1].clone();
+            m.merge(&layers[k + 1].base);
+            m.scroll_bar = None;
+            later[k] = m;
+        }
         let active = [state.hover, state.pressed, state.focused, state.checked, state.disabled];
         // Marcado sem estilo próprio (um botão `checkable` num tema que não pinta o
         // `checked`): fica com cara de apertado.
         let checked_as_pressed = state.checked && layers.iter().all(|s| s.checked == StyleProps::default());
         for (i, on) in active.into_iter().enumerate() {
             if on {
-                for s in &layers {
-                    acc.merge(s.state(if i == 3 && checked_as_pressed { 1 } else { i }));
+                let index = if i == 3 && checked_as_pressed { 1 } else { i };
+                for (k, s) in layers.iter().enumerate() {
+                    let state = s.state(index);
+                    if index > 1 || later[k] == StyleProps::default() {
+                        acc.merge(state);
+                    } else {
+                        acc.merge(&state.without(&later[k]));
+                    }
                 }
             }
         }

@@ -253,7 +253,7 @@ impl App {
         // Windows: as mensagens da janela passam pelos ganchos do app e pela barra de
         // tarefas.
         #[cfg(windows)]
-        win32::attach(&window, form, &self.win_proxy);
+        win32::attach(&window, form);
         // A escala de agora (o `form_scale`) e, no X11, a janela para o `form_at_screen`.
         self.report_new_window(&window, form);
         // Sempre por cima: o aviso de quando outra janela sempre por cima passa à frente.

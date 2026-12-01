@@ -606,7 +606,7 @@ impl Edit {
             at
         };
         self.menu_open = true;
-        crate::text_menu::popup(ctx, menu, at, Self::menu_closed);
+        crate::text_menu::popup(ctx, menu, at, self.base.bounds(), Self::menu_closed);
         ctx.repaint();
         true
     }

@@ -92,7 +92,10 @@ fn act(ui: &mut Ui, field: ComponentId, closed: MenuClosed, key: char) {
 
 /// Abre o menu em `at` (local do campo). Quando ele fecha sem escolha (Esc, toque fora), o
 /// foco volta ao campo se ninguém ficou com ele, com a mesma seleção.
-pub(crate) fn popup(ctx: &mut EventCtx<'_>, menu: ComponentId, at: PointF, closed: MenuClosed) {
+/// `bounds`: o retângulo do campo no pai (o `self.base.bounds()`). Durante o evento o campo
+/// está fora do `Ui`, e o `absolute_rect` dele não o acharia: o menu abria no ponto do clique
+/// contado do canto do form, longe do campo.
+pub(crate) fn popup(ctx: &mut EventCtx<'_>, menu: ComponentId, at: PointF, bounds: aylis_core::RectF, closed: MenuClosed) {
     let field = ctx.id;
     ctx.ui.on(menu, "on_close", move |ui, _, _| {
         if !ui.contains(field) {
@@ -105,7 +108,7 @@ pub(crate) fn popup(ctx: &mut EventCtx<'_>, menu: ComponentId, at: PointF, close
         closed(ui, field);
         ui.request_repaint();
     });
-    let origin = ctx.ui.absolute_rect(field).map_or(PointF::ZERO, |r| r.origin());
+    let origin = ctx.ui.to_form(field, bounds).origin();
     crate::PopupMenu::popup(ctx.ui, menu, PointF::new(origin.x + at.x, origin.y + at.y));
 }
 

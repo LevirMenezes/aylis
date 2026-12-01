@@ -9,5 +9,23 @@
     { "cameras": 16, "size": "480x270", "create_ms": 2.46, "reuse_ms": 1.62, "bitmaps_create": 9600, "bitmaps_reuse": 32 },
     { "cameras": 36, "size": "320x180", "create_ms": 7.26, "reuse_ms": 1.69, "bitmaps_create": 21600, "bitmaps_reuse": 72 }
   ],
-  "rule": "reaproveita quando largura * altura * 4 <= 1 MiB; acima disso, cria (o CopyFromMemory num bitmap grande custa mais)"
+  "rule": "reaproveita quando largura * altura * 4 <= 1 MiB; acima disso, cria (o CopyFromMemory num bitmap grande custa mais)",
+  "player_30_11": {
+    "_": "30/11: com o quadro anterior solto dentro da pintura seguinte, como o VideoPlayer faz (AYLIS_FRAMES_PLAYER=1), o reaproveitamento não acontecia: o insert do quadro novo no cache descartava o bitmap do anterior antes de ele virar reserva (um bitmap por quadro, como com o limite em 0). Corrigido no remember_frame (keep_dropped_frames antes do insert); teste crates/aylis-d2d/tests/frame_reuse.rs. ms por pintura de 81 (ou 16) quadros novos, 2 rodadas alternadas; 'reuse_kb_0' é o limite em 0 (o mesmo custo de antes da correção no fluxo do player).",
+    "cases": [
+      { "cameras": 81, "size": "160x80", "window": "1440x720", "reuse_kb_0_ms": [4.78, 4.80], "reuse_ms": [1.82, 2.28], "bitmaps_reuse_kb_0": 24300, "bitmaps_reuse": 162 },
+      { "cameras": 81, "size": "320x180", "window": "2880x1620", "reuse_kb_0_ms": [20.37, 16.25], "reuse_ms": [6.98, 6.42], "bitmaps_reuse_kb_0": 16200, "bitmaps_reuse": 162 },
+      { "cameras": 16, "size": "640x360", "window": "2560x1440", "reuse_kb_0_ms": [4.84], "reuse_ms": [4.80], "bitmaps_reuse_kb_0": 3200, "bitmaps_reuse": 32 }
+    ],
+    "many_videos": "many_videos -- 81 15 0 <max_paint_rate> com AYLIS_RENDERER=d2d: bitmaps criados por segundo, de ~1.190 para 92 (sem max_paint_rate) e 16 a 21 (com 15)"
+  },
+  "skia_30_11": {
+    "_": "30/11: o Skia lê os quadros em pixels direto da imagem do app, sem a cópia para um sk::Data (a imagem desenhada fica segura até a pintura seguinte do renderizador, depois do flush); frame_reuse_kb 0 desliga. crates/aylis-skia/examples/frame_buffers.rs (Skia da CPU, render_to_pixels, o fluxo do player), ms por pintura, 2 rodadas alternadas. Um buffer nosso reaproveitado (a primeira tentativa) tirava as alocações (~1.180/s para 19/s no many_videos) mas não o tempo: a cópia continuava.",
+    "cpu": [
+      { "videos": 81, "size": "160x80", "window": "1440x720", "copy_ms": [1.19, 1.21], "no_copy_ms": [1.04, 1.02] },
+      { "videos": 81, "size": "320x180", "window": "2880x1620", "copy_ms": [8.55, 8.33], "no_copy_ms": [6.54, 6.55] },
+      { "videos": 16, "size": "640x360", "window": "2560x1440", "copy_ms": [7.14], "no_copy_ms": [5.08] }
+    ],
+    "gpu_many_videos": "many_videos -- 81 15 0 15, AYLIS_RENDERER=gpu, perfil da thread da tela (% do tempo, 2 rodadas): pintura 12,1/12,7 -> 10,8/11,4; a cópia para o sk::Data 4,3/5,3 -> 0; a subida da textura 2,9/2,6 -> 4,8/4,4 (lê da memória da thread do vídeo, fria); o trabalho total igual dentro do ruído (14,9/15,5 -> 13,8/15,7)"
+  }
 }

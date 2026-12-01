@@ -19,7 +19,7 @@ use windows::Win32::UI::Shell::{
     THB_TOOLTIP, THBF_ENABLED, THBN_CLICKED, THUMBBUTTON, TBPF_ERROR, TBPF_INDETERMINATE, TBPF_NOPROGRESS, TBPF_NORMAL, TBPF_PAUSED,
 };
 use windows::Win32::UI::Shell::Common::{IObjectArray, IObjectCollection};
-use windows::Win32::UI::WindowsAndMessaging::{CreateIconFromResourceEx, DestroyIcon, HICON, LR_DEFAULTCOLOR, RegisterWindowMessageW, WM_COMMAND};
+use windows::Win32::UI::WindowsAndMessaging::{CreateIconFromResourceEx, DestroyIcon, GetQueueStatus, HICON, KillTimer, LR_DEFAULTCOLOR, QS_INPUT, RegisterWindowMessageW, SetTimer, WM_COMMAND, WM_TIMER};
 use windows::core::{GUID, HSTRING, Interface, PCWSTR};
 
 /// Uma mensagem do Windows para a janela de um form.
@@ -255,7 +255,34 @@ pub fn hwnd(form: ComponentId) -> Option<isize> {
 /// (re)criado.
 static THUMB_CLICKS: Mutex<Vec<(u64, usize)>> = Mutex::new(Vec::new());
 static BUTTON_CREATED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
-static WAKE: Mutex<Option<winit::event_loop::EventLoopProxy<()>>> = Mutex::new(None);
+/// Acorda o laço (os pedidos se juntam com os `post` do `Ui`; veja `aylis_core::post`).
+static WAKE: Mutex<Option<aylis_core::Poster>> = Mutex::new(None);
+
+/// Acorda o laço sem esperar o acorde pendente (o timer do arraste da janela).
+static LOOP_WAKE: Mutex<Option<winit::event_loop::EventLoopProxy<()>>> = Mutex::new(None);
+
+/// O timer que, com a janela sendo arrastada ou redimensionada, dá a vez ao trabalho de outras
+/// threads (veja o `WM_ENTERSIZEMOVE` no `subclass`).
+const SIZE_MOVE_TIMER: usize = 0x4159_4C53;
+
+/// Quem acorda o laço quando um gancho da janela anota algo para o `about_to_wait`, e o laço
+/// em si (para o timer do arraste).
+pub(crate) fn set_wake(poster: aylis_core::Poster, proxy: winit::event_loop::EventLoopProxy<()>) {
+    if let Ok(mut w) = WAKE.lock() {
+        *w = Some(poster);
+    }
+    if let Ok(mut w) = LOOP_WAKE.lock() {
+        *w = Some(proxy);
+    }
+}
+
+/// Há mouse, teclado, toque ou entrada bruta esperando na fila desta thread (a palavra alta do
+/// `GetQueueStatus`: o que está na fila agora, não só o que chegou desde a última pergunta).
+pub(crate) fn input_waiting() -> bool {
+    // SAFETY: só consulta a fila da thread que chama.
+    let status = unsafe { GetQueueStatus(QS_INPUT) };
+    (status >> 16) & QS_INPUT.0 != 0
+}
 
 /// Intercepta as mensagens do Windows da janela do form `form` (na thread da interface,
 /// antes do processamento normal). Vários ganchos: o primeiro que não devolver `Default`
@@ -363,10 +390,9 @@ fn taskbar_created() -> u32 {
 }
 
 fn wake() {
-    if let Ok(w) = WAKE.lock() {
-        if let Some(p) = w.as_ref() {
-            let _ = p.send_event(());
-        }
+    let poster = WAKE.lock().ok().and_then(|w| w.clone());
+    if let Some(p) = poster {
+        p.wake();
     }
 }
 
@@ -436,9 +462,21 @@ unsafe extern "system" fn subclass(hwnd: HWND, message: u32, wparam: WPARAM, lpa
         wake();
     } else if message == WM_ENTERSIZEMOVE {
         SIZE_MOVE.with(|s| s.borrow_mut().insert(form as u64));
+        // Arrastando a janela, o Windows fica no laço dele e o `about_to_wait` não vem: o
+        // trabalho de outras threads (os vídeos, o backend), que espera a entrada, ficaria parado
+        // até soltar. O `WM_TIMER` só chega com a fila sem entrada, e acorda o laço para ele.
+        // SAFETY: a janela é deste form; o timer sai no `WM_EXITSIZEMOVE`.
+        unsafe { SetTimer(Some(hwnd), SIZE_MOVE_TIMER, 15, None) };
+    } else if message == WM_TIMER && wparam.0 == SIZE_MOVE_TIMER {
+        if let Some(p) = LOOP_WAKE.lock().ok().and_then(|w| w.clone()) {
+            let _ = p.send_event(());
+        }
+        return LRESULT(0);
     } else if message == WM_EXITSIZEMOVE || message == msg::WM_DISPLAYCHANGE {
         if message == WM_EXITSIZEMOVE {
             MOVE_ENDS.with(|m| m.borrow_mut().push(form as u64));
+            // SAFETY: o timer posto no `WM_ENTERSIZEMOVE` desta janela.
+            let _ = unsafe { KillTimer(Some(hwnd), SIZE_MOVE_TIMER) };
         }
         SIZE_MOVE.with(|s| s.borrow_mut().remove(&(form as u64)));
         GPU_CHECKS.with(|g| g.borrow_mut().push((form as u64, message == msg::WM_DISPLAYCHANGE)));
@@ -585,12 +623,7 @@ pub(crate) fn take_dialog_closed() -> bool {
 }
 
 /// A janela de um form: põe a subclass (uma vez).
-pub(crate) fn attach(window: &winit::window::Window, form: ComponentId, proxy: &winit::event_loop::EventLoopProxy<()>) {
-    if let Ok(mut w) = WAKE.lock() {
-        if w.is_none() {
-            *w = Some(proxy.clone());
-        }
-    }
+pub(crate) fn attach(window: &winit::window::Window, form: ComponentId) {
     taskbar_created();
     if let Some(hwnd) = hwnd_of(window) {
         HWNDS.with(|h| h.borrow_mut().insert(form, hwnd.0 as isize));

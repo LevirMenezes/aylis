@@ -675,9 +675,18 @@ impl Ui {
     /// enquanto o alvo está fora da parte visível. Chame depois de pôr a posição dele.
     pub fn follow(&mut self, id: ComponentId, target: ComponentId) {
         if let Some(cb) = self.cb_mut(id) {
-            cb.follow = Some((target, None));
+            cb.follow = Some(crate::component::Follow { target, at: None, hidden: false });
         }
         self.invalidate();
+    }
+
+    /// Solta o controle preso por [`Ui::follow`]: para de acompanhar o alvo e o layout não
+    /// mexe mais na posição nem na visibilidade dele. Chame ao fechar um flutuante que fica
+    /// vivo depois de fechado (o `Popover`).
+    pub fn unfollow(&mut self, id: ComponentId) {
+        if let Some(cb) = self.cb_mut(id) {
+            cb.unfollow();
+        }
     }
 
     /// A parte do controle que aparece (recortada pelos contêineres que recortam os filhos),
@@ -700,16 +709,26 @@ impl Ui {
 
     fn place_followers(&mut self, root: ComponentId) {
         for child in self.children(root).to_vec() {
-            let Some((target, at)) = self.cb(child).and_then(|cb| cb.follow) else { continue };
+            let Some(follow) = self.cb(child).and_then(|cb| cb.follow) else { continue };
+            let target = follow.target;
             let Some(t) = self.absolute_rect(target) else { continue };
             // A distância é a da posição pedida ao abrir (o alvo ainda onde estava).
-            let at = at.unwrap_or_else(|| self.cb(child).map_or(PointF::ZERO, |cb| PointF::new(cb.left() - t.x, cb.top() - t.y)));
+            let at = follow.at.unwrap_or_else(|| self.cb(child).map_or(PointF::ZERO, |cb| PointF::new(cb.left() - t.x, cb.top() - t.y)));
             let shown = self.shown_rect(target).is_some();
             if let Some(cb) = self.cb_mut(child) {
                 let size = cb.bounds.size();
                 cb.bounds = RectF::new(t.x + at.x, t.y + at.y, size.width, size.height);
-                cb.set_visible(shown);
-                cb.follow = Some((target, Some(at)));
+                // Esconde enquanto o alvo está fora da vista e mostra de novo só o que ele
+                // mesmo escondeu: fechado pelo dono (`set_visible(false)`) continua fechado.
+                let mut hidden = follow.hidden;
+                if !shown && cb.visible() {
+                    cb.set_visible(false);
+                    hidden = true;
+                } else if shown && hidden {
+                    cb.set_visible(true);
+                    hidden = false;
+                }
+                cb.follow = Some(crate::component::Follow { target, at: Some(at), hidden });
             }
         }
     }

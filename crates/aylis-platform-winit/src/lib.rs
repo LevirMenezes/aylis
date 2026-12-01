@@ -236,7 +236,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, Ime, MouseScrollDelta, TouchPhase, WindowEvent};
 use winit::event::StartCause;
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{Window, WindowAttributes, WindowButtons, WindowId};
 
 pub type Error = Box<dyn std::error::Error>;
@@ -459,15 +459,18 @@ pub fn run(ui: Ui, form: ComponentId) -> Result<(), Error> {
 }
 
 /// Acorda a interface a partir de qualquer thread (para ela rodar a [`Pump`]).
+///
+/// Os pedidos se juntam com os do [`aylis_core::Poster`]: enquanto um acorde espera, os outros
+/// não mandam mensagem nova ao sistema.
 #[derive(Clone)]
 pub struct Waker {
-    proxy: EventLoopProxy<()>,
+    poster: aylis_core::Poster,
 }
 
 impl Waker {
     /// Pede para a interface rodar a bomba de mensagens assim que puder.
     pub fn wake(&self) {
-        let _ = self.proxy.send_event(());
+        self.poster.wake();
     }
 }
 
@@ -611,7 +614,17 @@ fn run_on(
     options: Options,
     make_pump: impl FnOnce(Waker) -> Pump,
 ) -> Result<(), Error> {
-    let pump = make_pump(Waker { proxy: event_loop.create_proxy() });
+    // `ui.poster()`: outras threads agendam funções e acordam a interface. Antes da bomba, para
+    // um acorde dela não se perder.
+    let proxy = std::sync::Mutex::new(event_loop.create_proxy());
+    ui.set_wake(std::sync::Arc::new(move || {
+        if let Ok(p) = proxy.lock() {
+            let _ = p.send_event(());
+        }
+    }));
+    #[cfg(windows)]
+    win32::set_wake(ui.poster(), event_loop.create_proxy());
+    let pump = make_pump(Waker { poster: ui.poster() });
     // iOS: o teclado mudou de tamanho, a área segura muda junto.
     #[cfg(target_os = "ios")]
     {
@@ -628,13 +641,6 @@ fn run_on(
         // SAFETY: só ajusta a resolução do relógio do sistema; cada begin tem o seu end.
         let _ = unsafe { if on { windows::Win32::Media::timeBeginPeriod(1) } else { windows::Win32::Media::timeEndPeriod(1) } };
     });
-    // `ui.poster()`: outras threads agendam funções e acordam a interface.
-    let proxy = std::sync::Mutex::new(event_loop.create_proxy());
-    ui.set_wake(std::sync::Arc::new(move || {
-        if let Ok(p) = proxy.lock() {
-            let _ = p.send_event(());
-        }
-    }));
     // `AYLIS_LATENCY=1`: a latência da entrada ao quadro, impressa ao fechar.
     if diag::diagnostic_setting("AYLIS_LATENCY").is_some() {
         ui.set_measure_input_latency(true);
@@ -756,8 +762,6 @@ fn run_on(
         web_access: None,
         #[cfg(windows)]
         taskbars: Default::default(),
-        #[cfg(windows)]
-        win_proxy: event_loop.create_proxy(),
         #[cfg(native_tray)]
         trays: Default::default(),
         #[cfg(native_tray)]
@@ -765,6 +769,8 @@ fn run_on(
         #[cfg(native_tray)]
         tray_next: None,
         pump,
+        woken: false,
+        posted_at: 0.0,
         wakes: setting("AYLIS_WAKE_TRACE").filter(|v| !v.is_empty() && v != "0").map(|_| WakeTrace::default()),
         display_hz: std::cell::Cell::new(None),
         #[cfg(web)]
@@ -1028,13 +1034,11 @@ struct App {
     /// da janela.
     #[cfg(windows)]
     taskbars: win32::Taskbars,
-    #[cfg(windows)]
-    win_proxy: EventLoopProxy<()>,
     /// Ícones na bandeja (TrayIcon) e quem acorda o laço com os cliques neles.
     #[cfg(native_tray)]
     trays: tray::Trays,
     #[cfg(native_tray)]
-    tray_proxy: EventLoopProxy<()>,
+    tray_proxy: winit::event_loop::EventLoopProxy<()>,
     /// Quando a animação de um ícone da bandeja pede o próximo quadro.
     #[cfg(native_tray)]
     tray_next: Option<f64>,
@@ -1054,6 +1058,10 @@ struct App {
     /// Os arquivos do sistema passando por cima de uma janela agora.
     hovered_files: Vec<String>,
     pump: Pump,
+    /// Um `Waker` (ou um `post`) acordou o laço e o trabalho ainda não rodou (veja `run_posted`).
+    woken: bool,
+    /// Quando o trabalho de outras threads rodou pela última vez (segundos desde `started`).
+    posted_at: f64,
     /// `AYLIS_WAKE_TRACE`: por que o laço acordou, contado por segundo (para achar o que
     /// gasta CPU com o app parado).
     wakes: Option<WakeTrace>,
@@ -1339,6 +1347,52 @@ impl App {
             }
         }
         Ok(())
+    }
+
+    /// Roda o que outras threads mandaram (os `post`, a bomba do backend) e o `user_event`
+    /// marcou. O acorde pendente é desligado no `process_posted`, antes de esvaziar a fila: o que
+    /// for postado daqui em diante acorda de novo.
+    fn run_posted(&mut self) {
+        if let Some(w) = self.wakes.as_mut() {
+            w.count("trabalho de outras threads");
+        }
+        self.woken = false;
+        self.ui.set_time(self.started.elapsed().as_secs_f64());
+        self.ui.process_posted();
+        (self.pump)(&mut self.ui);
+        self.after_input();
+        self.posted_at = self.started.elapsed().as_secs_f64();
+    }
+
+    /// Fora do `about_to_wait`, o trabalho marcado roda quando não há entrada esperando na
+    /// fila do sistema ou quando já espera um quadro do monitor: numa enxurrada de entrada (o
+    /// mouse de 1000 Hz arrastando) e no laço do Windows ao arrastar a borda (que não chama o
+    /// `about_to_wait`), os vídeos e o backend continuam andando, um quadro por vez, e a
+    /// entrada continua passando entre um e outro. Depois, pinta se falta um quadro.
+    fn run_posted_if_due(&mut self, event_loop: &ActiveEventLoop) {
+        if self.woken {
+            let waited = self.started.elapsed().as_secs_f64() - self.posted_at;
+            if !input_waiting() || waited >= self.frame_interval() {
+                self.run_posted();
+                if self.ui.close_requested() {
+                    event_loop.exit();
+                    return;
+                }
+            }
+        }
+        #[cfg(not(web))]
+        self.paint_if_starved(event_loop);
+    }
+
+    /// Um quadro do monitor mais rápido (o mais curto que a pintura sem fila vazia espera).
+    #[cfg(not(web))]
+    fn frame_interval(&self) -> f64 {
+        1.0 / self.display_hz()
+    }
+
+    #[cfg(web)]
+    fn frame_interval(&self) -> f64 {
+        1.0 / 60.0
     }
 
     /// Uma enxurrada de entrada (um mouse de 1000 a 8000 Hz arrastando) nunca deixa a fila
@@ -1651,7 +1705,13 @@ impl ApplicationHandler for App {
         }
     }
 
-    /// Um `Waker` acordou a interface: processa as mensagens pendentes.
+    /// Um `Waker` (ou um `post`) acordou a interface: marca que há trabalho. Ele roda no
+    /// `about_to_wait`, que só vem com a fila vazia (a entrada já atendida), ou aqui mesmo se
+    /// não há entrada esperando ou se já esperou um quadro (veja `run_posted_if_due`).
+    ///
+    /// Rodar sempre aqui deixava a entrada para trás: no Windows, as mensagens postadas passam
+    /// à frente do mouse e do teclado, e com dezenas de vídeos ao vivo sempre havia um acorde
+    /// novo na fila antes de a volta acabar (o soltar do mouse chegava segundos depois).
     fn user_event(&mut self, event_loop: &ActiveEventLoop, _event: ()) {
         if let Some(w) = self.wakes.as_mut() {
             w.count("waker (bomba)");
@@ -1663,17 +1723,8 @@ impl ApplicationHandler for App {
         for index in 0..self.windows.len() {
             self.update_safe_area(index);
         }
-        self.ui.process_posted();
-        (self.pump)(&mut self.ui);
-        self.after_input();
-        if self.ui.close_requested() {
-            event_loop.exit();
-            return;
-        }
-        // Um backend que manda sem parar (ou um `post` atrás do outro) também nunca deixa a
-        // fila vazia: pinta no meio, como na enxurrada de entrada.
-        #[cfg(not(web))]
-        self.paint_if_starved(event_loop);
+        self.woken = true;
+        self.run_posted_if_due(event_loop);
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
@@ -1740,8 +1791,18 @@ impl ApplicationHandler for App {
                 self.follow_monitor(index, false);
                 self.windows[index].window.request_redraw();
             }
-            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.window_resized(index),
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                self.window_resized(index);
+                // Arrastando a borda, o Windows fica no laço dele e o `about_to_wait` não vem.
+                if self.woken {
+                    self.run_posted_if_due(event_loop);
+                }
+            }
             WindowEvent::Moved(_) => {
+                // Arrastando a janela, o Windows fica no laço dele e o `about_to_wait` não vem.
+                if self.woken {
+                    self.run_posted_if_due(event_loop);
+                }
                 self.store_placement(index);
                 self.follow_monitor(index, false);
                 // A janela de um form `dockable` arrastada pela barra de título: o destino sob o
@@ -1771,8 +1832,7 @@ impl ApplicationHandler for App {
             }
             other => {
                 self.handle_input(index, &other);
-                #[cfg(not(web))]
-                self.paint_if_starved(event_loop);
+                self.run_posted_if_due(event_loop);
             }
         }
     }
@@ -1836,6 +1896,10 @@ impl ApplicationHandler for App {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if let Some(w) = self.wakes.as_mut() {
             w.report(&self.ui);
+        }
+        // O trabalho de outras threads, com a entrada já atendida (veja `user_event`).
+        if self.woken {
+            self.run_posted();
         }
         // Sem form aberto, o app acaba, a não ser que viva na bandeja (P12).
         if self.ui.close_requested() || (self.started_once && self.ui.open_forms().is_empty() && !self.ui.has_tray_icon()) {
@@ -2066,6 +2130,20 @@ impl ApplicationHandler for App {
                 None => event_loop.set_control_flow(ControlFlow::Wait),
             }
         }
+    }
+}
+
+/// Há entrada (mouse, teclado, toque) esperando na fila da thread. No Windows pergunta ao
+/// sistema; nos outros não há como saber, e a resposta é "sim" (o trabalho de outras threads
+/// espera o `about_to_wait` ou um quadro).
+fn input_waiting() -> bool {
+    #[cfg(windows)]
+    {
+        win32::input_waiting()
+    }
+    #[cfg(not(windows))]
+    {
+        true
     }
 }
 

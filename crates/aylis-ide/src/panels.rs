@@ -1183,7 +1183,8 @@ fn strip_of(ui: &mut Ui, state: &Shared, ids: &Ids) -> ComponentId {
                 actions::close_tab(ui, &state3, &ids3, *i);
                 if let Some(file) = file.filter(|_| !form_modified) {
                     if crate::codewindow::embedded_tabs(ui).iter().any(|(f, m)| *f == file && !m) {
-                        crate::codewindow::close_embedded(ui, &file);
+                        // Reabrir o form (Ctrl+Shift+T) basta: o código dele volta com a aba.
+                        crate::closedtabs::quietly(|| crate::codewindow::close_embedded(ui, &file));
                     }
                 }
             }

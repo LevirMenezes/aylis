@@ -10,6 +10,7 @@
 //! aylis-tool translations [--apply tabela.tsv] [--templates]
 //! aylis-tool new <pasta> <nome> [linguagem]
 //! aylis-tool generate <projeto.aylisproj>
+//! aylis-tool rename-project <projeto.aylisproj> <nome novo> [--new-identifier]
 //! aylis-tool script <projeto.aylisproj> <roteiro.json> [--language go] [--output estado.json] [--profile]
 //! aylis-tool setup <linguagem>... | --all  instala o compilador, o depurador e o servidor de linguagem
 //! aylis-tool ibge <pasta> [--offline]     os dados do exemplo do IBGE (examples/IBGE/assets/dados)
@@ -310,6 +311,13 @@ fn main() -> ExitCode {
                 }
             }
             _ => Err("uso: aylis-tool new <pasta> <nome> [Rust|Python|TypeScript|C#|Java|Go|C++|Pascal]".into()),
+        },
+        // Renomeia o projeto (o .aylisproj, o pacote e o executável do Rust), como Projeto →
+        // Renomear projeto da IDE: aylis-tool rename-project <projeto.aylisproj> <nome novo>
+        // [--new-identifier]. Sem a opção, o identificador do app no celular fica o mesmo.
+        Some("rename-project") => match (args.get(1), args.get(2)) {
+            (Some(path), Some(name)) => rename_project(std::path::Path::new(path), name, args.iter().any(|a| a == "--new-identifier")),
+            _ => Err("uso: aylis-tool rename-project <projeto.aylisproj> <nome novo> [--new-identifier]".into()),
         },
         // A ponte do MCP para o Claude Desktop e o Claude Code: stdio ↔ o servidor da IDE, com o
         // token lido de %LOCALAPPDATA%\aylis\mcp.json (nunca na configuração deles).
@@ -900,6 +908,23 @@ fn packages_run(args: &[String], utf16: bool) -> Result<(), String> {
         }
         _ => Err(PACKAGES_USAGE.into()),
     }
+}
+
+/// O `rename-project`: recusa o projeto aberto numa IDE (ela gravaria por cima com o nome
+/// antigo; lá, é o Projeto → Renomear projeto) e mostra o que mudou e o que ficou.
+fn rename_project(path: &std::path::Path, name: &str, new_identifier: bool) -> Result<(), String> {
+    if aylis_tools::instances::list().iter().any(|i| i.project.as_deref().is_some_and(|p| aylis_tools::instances::same_path(p, path))) {
+        return Err(format!("{} está aberto numa IDE do Aylis: renomeie por lá (Projeto → Renomear projeto) ou feche o projeto antes", path.display()));
+    }
+    let report = aylis_project::rename::rename(path, name, aylis_project::rename::RenameOptions { new_identifier })?;
+    for line in &report.changed {
+        println!("mudou: {line}");
+    }
+    for line in &report.kept {
+        println!("ficou: {line}");
+    }
+    println!("pronto: {}", report.path.display());
+    Ok(())
 }
 
 fn value_of(args: &[String], flag: &str) -> Option<String> {

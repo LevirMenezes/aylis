@@ -1911,9 +1911,16 @@ impl DeviceCache {
             s.3 += 1;
             s.3 <= 2
         });
+        self.keep_dropped_frames();
+        self.bitmaps.forget_dropped();
+    }
+
+    /// Os bitmaps dos quadros que o app soltou viram reserva (os pequenos, pelo
+    /// `frame_reuse_kb`), com idade 0: só servem a partir da pintura seguinte (a placa pode
+    /// ainda estar desenhando com eles).
+    fn keep_dropped_frames(&mut self) {
         let small = self.frames.drain_dropped().into_iter().filter(|(_, w, h)| reuses_frame(*w, *h, self.frame_reuse));
         self.spare_frames.extend(small.map(|(b, w, h)| (b, w, h, 0)));
-        self.bitmaps.forget_dropped();
     }
 
     /// Um bitmap de reserva de `w × h` (de um quadro já solto).
@@ -3103,6 +3110,11 @@ impl D2dCanvas<'_> {
 
     /// Guarda os pixels crus enviados à placa, até o limite `pixels_mb` do projeto.
     fn remember_frame(&mut self, image: &Image, bitmap: &ID2D1Bitmap, w: u32, h: u32) {
+        // Antes do `insert`, que solta o que é de imagens mortas: o quadro anterior de um
+        // `VideoPlayer` morre no meio da pintura (quando o player troca de quadro), e o `insert`
+        // do quadro novo o descartava antes de ele virar reserva. O Direct2D criava um bitmap na
+        // placa por quadro, e o `frame_reuse_kb` não valia (81 vídeos: ~1.200 por segundo).
+        self.cache.keep_dropped_frames();
         let max = aylis_core::image_cache::limits().pixels_bytes();
         self.cache.frames.insert(image, (bitmap.clone(), w, h), w as usize * h as usize * 4, usize::MAX, max);
     }

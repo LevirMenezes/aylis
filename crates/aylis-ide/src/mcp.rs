@@ -1735,6 +1735,12 @@ pub fn run_tool(ui: &mut Ui, state: &Shared, ids: &Ids, name: &str, args: &Value
             }
             Ok(Value::String(format!("form {form} removido do projeto")))
         }
+        "rename_project" => {
+            let name = arg(args, "name");
+            let new_identifier = args.get("new_identifier").and_then(Value::as_bool).unwrap_or(false);
+            let report = crate::actions::rename_project(ui, state, ids, name, new_identifier)?;
+            Ok(json!({ "path": report.path.display().to_string(), "changed": report.changed, "kept": report.kept }))
+        }
         "set_main_form" => {
             let form = arg(args, "name");
             if state.borrow().project.as_ref().and_then(|p| p.form(form)).is_none() {

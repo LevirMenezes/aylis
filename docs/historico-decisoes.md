@@ -552,3 +552,44 @@ igual"; o botão do meio, "Ficou igual").
 | O primeiro dente depois de um tempo parado pulava | Depois de meio segundo parado, o deslize vale mesmo com o custo guardado alto (o da pintura inteira ao abrir) (`Ui::smooth_scrolling`). |
 | A posição fracionária no meio do deslize | Fica no pixel da tela, e o quadro copia o que já estava pintado em vez de repintar a área inteira (`snap_to_pixel`). |
 | A rolagem pelo botão do meio (achada na comparação: "a página do aylis não tem a movimentação com botão do meio do mouse") | No núcleo, para tudo o que rola com a roda (`input/middle_scroll.rs`): a marca na origem, o cursor de mover, mais rápido quanto mais longe; arrastando, para ao soltar; com um clique, segue até o próximo clique ou tecla. O controle que usa o botão do meio fica com ele. Segue a plataforma: ligada no Windows e no navegador (`ScrollOptions::middle_button`, no projeto `scroll.middle_button`). |
+
+## 26. O servidor MCP ligado por padrão na IDE (30/11)
+
+Uma IDE aberta pelo exe, e não pela ponte do MCP, vinha com o servidor desligado (sem escolha
+guardada, nascia fechado), e o agente não a achava. O autor reclamou e decidiu.
+
+| Pedido | Decisão |
+|---|---|
+| O MCP desligado na IDE aberta à mão: "Ligado por padrão" (30/11) | Sem escolha guardada, a IDE abre com o servidor MCP ligado (só em `127.0.0.1`, com token, recusando `Origin` de outro site). O "desligar" do menu Ferramentas → Servidor MCP é lembrado. Exceção à diretriz "o que mexe em segurança nasce fechado", aprovada pelo autor. Os testes, o gerador da documentação, o `--png` e o `--headless` não ligam sozinhos. |
+| Um jeito de o MCP abrir uma IDE nova para um projeto | Já existia: o `open_project` usa a IDE que tem o projeto, senão uma livre na tela inicial, senão abre uma nova; nunca troca o projeto de outra IDE. Nada a fazer. |
+
+## 27. A faixa das barras de rolagem do Memo (30/11)
+
+Num `Memo` sem quebra, a barra horizontal ficava por cima da última linha. O autor pediu que
+isso fosse configurável ("em alguns casos eu possa querer que a scroll ocupe a área interna do
+memo") e que se conferisse se dá para ter barras largas.
+
+| Pedido | Decisão |
+|---|---|
+| A barra por cima do texto ou ao lado dele: "Faixa reservada" (30/11) | Propriedade `scroll_gutter` no `Memo`, `true` por padrão: a faixa de cada barra que aparece sai da área do texto. Com `false`, as barras passam por cima, como antes. Nos dois modos, a rolagem vertical termina com a última linha acima da barra horizontal. O nome não é `gutter`, como no `ScrollBox`, porque no Memo a calha é a coluna dos números de linha. |
+| Barras largas em vez das finas | Já existia, pelo tema: o `ScrollBar` (todas as barras) e o `scroll_bar` do estilo de um controle ou variante (`width`, cores, raio). Nada novo. |
+
+## 28. Renomear o projeto (30/11)
+
+Uma sessão disse que a IDE não tinha como renomear o projeto. Havia só o campo Nome das Opções do
+projeto, que trocava a chave `name` e deixava o resto com o nome antigo. O autor perguntou por
+que, e aprovou fazer ("Sim, faça").
+
+| Pedido | Decisão |
+|---|---|
+| Renomear o projeto por inteiro | `aylis_project::rename`, com o `aylis-tool rename-project`, o Projeto → Renomear projeto… e o `rename_project` do MCP por cima (nada só da IDE). Mudam o nome, o arquivo `.aylisproj` e, no Rust, o pacote, o `[[bin]]` e quem chama a biblioteca pelo nome (`main.rs`, `tests`, `examples`), só quando saíram do nome antigo. A pasta fica, porque o git, o OneDrive e os caminhos guardados apontam para ela. As outras linguagens usam nomes fixos (`app`, `App`). |
+| O identificador do app no celular | Fica o de antes, fixado no `publish.identifier` do projeto: trocar o nome não instala outro app no celular. Trocar o identificador é uma escolha explícita (`--new-identifier`, a caixa no diálogo, `new_identifier` no MCP). |
+
+## 29. A cor da variante no hover (30/11)
+
+O `Button.accent` (roxo) ficava azul no hover e no apertado: o tema juntava o hover de todas as
+camadas por cima do normal, e o hover do `Button` cobria a cor da variante.
+
+| Pedido | Decisão |
+|---|---|
+| Cada variante dizer a cor no hover, ou uma regra no `resolve`: "Regra no resolve" (30/11) | No `Theme::resolve`, no hover e no apertado, o estado de uma camada não cobre o que uma camada depois dela mudou no estado normal. Vale para as variantes dos temas do usuário, sem cada uma repetir a cor no estado. Foco, desabilitado e marcado continuam vindo de baixo: uma variante que troca a borda no normal (o `secondary`) não perde o anel de foco. |

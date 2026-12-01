@@ -13,6 +13,78 @@ leitor NFC, um aparelho Bluetooth, um controle, um Mac, uma placa NVIDIA, outro 
 depois; os itens feitos que só esperam a confirmação dele são conferidos primeiro, pelo
 [roteiro de conferência](roteiro-de-conferencia.md), e saem daqui para os concluídos.
 
+**Correção de 30/11/2026: a variante do botão muda de cor no hover**
+
+O `Button.accent` (roxo) ficava azul ao passar o mouse e ao apertar, e o `success` e o
+`positive` também. O tema junta o hover de todas as camadas por cima do normal, e o hover do
+`Button` (`primary_hover`) cobria a cor que a variante pôs no normal. A regra nova, decidida
+pelo autor ("Regra no resolve"), fica no `Theme::resolve`: no hover e no apertado, o estado de
+uma camada não cobre o que uma camada depois dela mudou no estado normal. A variante que quer
+outra cor no estado diz no estado dela, como o `danger`. Foco, desabilitado e marcado continuam
+vindo do estilo de baixo (o anel de foco do `Button` vale no `secondary`, que troca a borda).
+Vale também para as variantes dos temas do usuário. Feito, sem commit, esperando a conferência
+(roteiro, item 238). Teste: `crates/aylis-core/tests/variant_state_colors.rs` (accent, success e
+positive em todos os temas embutidos, o foco no `secondary`, o `danger` e uma variante de tema
+do usuário). Passaram as baterias do `aylis-core` e do `aylis-controls` (as cores de todos os
+controles, os catálogos, o `partial_paint`). **Falta:** os testes de imagem da IDE
+(`--test visual`, preso como os outros da IDE em 30/11) e o "Antes do commit".
+
+**Feito em 30/11/2026: renomear o projeto**
+
+Antes, só o campo Nome das Opções do projeto, que trocava a chave `name` e deixava o arquivo
+`.aylisproj`, o pacote e o executável do Rust com o nome antigo. Além disso, ele trocava sem
+aviso o identificador do app no celular (o padrão sai do nome). Feito, sem commit, esperando a
+conferência (roteiro, item 237):
+
+- `aylis_project::rename` (o mecanismo), `aylis-tool rename-project`, Projeto → Renomear
+  projeto… na IDE (salva, fecha, renomeia e abre de novo) e `rename_project` no MCP.
+- Testes: `crates/aylis-project/tests/rename_project.rs` (Rust: o arquivo, o pacote, o `[[bin]]`,
+  o `main.rs`, o identificador fixado e gerar de novo; o pacote escolhido fica; o
+  `new_identifier`; Python; as recusas) e os de unidade em `rename.rs`. Textos traduzidos.
+- **Falta:**
+  - Os testes da IDE (`--test ide`, o das traduções, e `--test mcp`). Em 30/11, o
+    `aylis-ide.exe` e o `aylis-tool.exe` estavam presos pelas IDEs abertas e pelas pontes do
+    MCP, e os testes da IDE não compilavam.
+  - O "Antes do commit".
+
+**Correção de 30/11/2026: o menu de texto longe do clique**
+
+O menu de texto do `Memo` e do `Edit` (Recortar, Copiar, Colar, Selecionar tudo) abria no ponto
+do clique contado do canto do campo, mas posto no form: só ficava no lugar com o campo colado
+no canto de cima à esquerda. Valia em qualquer form, com ou sem `Frame`. O `text_menu::popup`
+somava a posição do campo pelo `absolute_rect`, e durante o evento o campo está fora do `Ui`
+(a posição virava zero). Agora vem da posição do próprio controle (`Ui::to_form` com o
+`bounds`). Feito, sem commit, esperando a conferência (roteiro, item 236). Teste:
+`crates/aylis-controls/tests/text_menu_position.rs` (Memo e Edit, num form comum e num form
+embutido por `Frame`). Falta o "Antes do commit".
+
+**Correção de 30/11/2026: a última linha do Memo embaixo da barra horizontal**
+
+Num `Memo` sem quebra, com uma linha mais larga que a caixa, rolar até o fim deixava a última
+linha embaixo da barra horizontal: a rolagem vertical contava a altura inteira. O autor decidiu
+que a barra deve ficar configurável, e que o padrão é reservar a faixa ("Faixa reservada").
+Feito, sem commit, esperando a conferência (roteiro, item 235):
+
+- **`scroll_gutter`** (propriedade nova do `Memo`, `true` por padrão): a faixa de cada barra que
+  aparece sai da área do texto. A vertical encurta a largura (com quebra, o texto quebra antes
+  dela), a horizontal encurta a altura, e o texto é recortado antes delas. Com o minimapa do
+  editor de código, a vertical já fica na faixa dele. `false`: as barras passam por cima do
+  texto, como antes.
+- **Nos dois modos**, a rolagem vertical (o fim, o cursor seguido, o `go_to_line`/`reveal`, a
+  roda, o PageUp/PageDown) conta só a altura acima da barra horizontal, e a última linha fica
+  inteira acima dela. Quem estava no fim quando a barra aparece (um log rolado até o fim que
+  recebe o foco, o `trimming` desligado) continua no fim, como num terminal.
+- **A largura da barra** já vinha do tema: o `ScrollBar` (todas) e o `scroll_bar` do estilo do
+  controle ou da variante (`"Memo.larga": { "scroll_bar": { "width": 16 } }`).
+- Teste: `crates/aylis-controls/tests/memo_hbar.rs` (o `go_to_line` e a roda até o fim, nos dois
+  modos; o recorte antes da barra com a faixa reservada). Catálogo refeito e rótulo traduzido.
+- **Falta:**
+  - O `aylis-tool docs`, para a página do Memo ganhar a propriedade, e os testes de imagem da
+    IDE (`--test visual`). O editor de código da IDE sem minimapa também reserva a faixa. Os
+    dois esperam o `aylis-tool.exe` e o `aylis-ide.exe` estarem livres: em 30/11 estavam presos
+    pelas IDEs abertas e pelas pontes do MCP.
+  - O "Antes do commit" (`test-all`, `giant_screen`, Android).
+
 **Correção de 26/11/2026: a janela fantasma (a imagem da janela escondida volta à tela)**
 
 Relatado pelo NoOBS: depois do print, a imagem da janela principal (escondida na bandeja)
@@ -99,6 +171,112 @@ Feito, sem commit, esperando a conferência (roteiro, item 214):
 - **Testes:** `node_graph_glides_to_the_grid` e `node_graph_keeps_nodes_in_their_zones`
   (`aylis-controls`, `tests/modern.rs`).
 
+**Correção de 30/11: a entrada parava de chegar com muitos vídeos ao vivo**
+
+Com dezenas de `VideoPlayer` alimentados por `FrameSink` (81 a 15 quadros por segundo), no
+Windows o mouse e o teclado paravam de chegar ao `Ui` por segundos ou minutos (um arrasto não
+soltava). Cada `post` virava um `PostMessage` (~1.200 por segundo), o Windows entrega as
+mensagens postadas antes da entrada, e o trabalho rodava no próprio `user_event`: a fila de
+postadas nunca esvaziava. Feito, sem commit, esperando a conferência (roteiro, item 233):
+
+- **Os acordes se juntam** (`aylis_core::post`): um acorde pendente na `PostQueue`; o `post` e o
+  `wake` só chamam a função da plataforma com ele desligado, e o `process_posted` o desliga antes
+  de esvaziar a fila (o que for postado depois acorda de novo). Valem por ele também o `Waker`
+  público e o acorde dos ganchos da janela do Windows (`win32::wake`). Testes:
+  `many_posts_wake_once_until_processed`, `wake_before_set_wake_is_not_lost`.
+- **O `process_posted` roda só o que já estava na fila:** o postado durante a volta (por outra
+  thread ou pela própria função) fica para a próxima, que ele mesmo acorda. Com as threads
+  postando mais rápido do que a tela roda, a volta não acabava. Teste:
+  `a_job_that_reposts_itself_does_not_hold_the_loop`.
+- **A entrada primeiro** (`aylis-platform-winit`): o `user_event` só marca que há trabalho; os
+  `post`, a bomba e o `after_input` rodam no `about_to_wait` (a fila vazia, a entrada já
+  atendida) ou, antes dele, quando não há entrada esperando na fila (`GetQueueStatus(QS_INPUT)`
+  no Windows) ou quando já esperam um quadro do monitor (a enxurrada de entrada e o laço do
+  Windows ao mover ou redimensionar a janela, que não chama o `about_to_wait`: o `Moved` e o
+  `Resized` dão a vez, e um timer de 15 ms entre o `WM_ENTERSIZEMOVE` e o `WM_EXITSIZEMOVE`
+  acorda o laço com o mouse parado, já que o `WM_TIMER` só chega sem entrada na fila). O
+  `paint_if_starved` continua depois deles. Sem o `Moved`, os vídeos paravam enquanto a janela
+  era arrastada pela barra de título com o mouse em movimento (achado na conferência de 30/11;
+  com o arraste por `SendInput` durante 5 s, depois: ~1.100 voltas e ~160 quadros por segundo).
+- **Medido** (`medicoes/muitos_videos.json`, exemplo `many_videos` do `aylis-media`, release,
+  Direct2D): com 200 vídeos a 30 fps, antes nenhum clique chegava e o laço não voltava em 200 s;
+  depois, o soltar chega em 3 ms (máximo 4,7) com ~650 acordes por segundo. Com 81 a 60 fps, de
+  4.879 para 1.129 acordes por segundo e o soltar de 32 para 1,9 ms no pior caso. Com 81 a 15
+  fps, nesta máquina rápida o antes já respondia (o pior caso precisa de uma máquina mais lenta
+  ou de mais trabalho por quadro).
+- **Teste com o mouse de verdade:** `cargo test -p aylis-platform-winit --features cpu --test
+  input_under_posts` (fora do `test-all`): 81 threads postando a cada 2 ms, e o soltar mandado
+  pelo `SendInput` chega ao `on_pointer_up` em menos de 100 ms (0,8 a 1,8 ms em debug; no
+  código de antes, nenhum dos 5 cliques chegou em 10 s). Pula se
+  a janela não ficar em primeiro plano sob o cursor.
+- **O `max_paint_rate` do form passou a valer com vídeos ao vivo** (`window_input.rs`): o
+  `after_input`, que roda a cada volta do trabalho de outras threads, pedia quadro a todas as
+  janelas com algo mudado, sem perguntar se a pintura esperava a vez (`forms_to_paint`). Com 81
+  vídeos e o `max_paint_rate` em 15, a janela recebia ~940 pedidos de quadro por segundo para só
+  15 pinturas; agora recebe 15. Medido com a máquina parada (`medicoes/muitos_videos.json`,
+  `many_videos -- 81 15 0 <max_paint_rate>`): a thread da tela cai de ~27% para ~22% de um núcleo
+  com o ritmo em 15, e o processo de ~50% para ~42% (a variação entre rodadas iguais chega a 7
+  pontos). Pintar 10 vezes menos economiza pouco porque a maior parte do custo da tela é
+  pintar cada quadro novo, e não as pinturas em si; o resto do processo são os produtores
+  sintéticos do exemplo.
+- **Onde vai o tempo da tela com muitos vídeos** (perfil da pilha, `many_videos` com
+  `AYLIS_STACKS`, `medicoes/muitos_videos.json`): receber os quadros (as voltas de trabalho dos
+  `post`) é pouco (~13% do tempo ocupado). O custo é de cada quadro novo chegar à placa: no
+  Direct2D, um `CreateBitmap` novo por quadro (67% do tempo ocupado com o `max_paint_rate` em
+  15, quase tudo alocando memória na placa); no Skia na GPU, a cópia dos pixels para o `sk::Data`
+  (52%) e a subida da textura (15%). Liberar o quadro (230 KB, devolvidos ao sistema a cada vez)
+  leva ~10%. Sem o `max_paint_rate`, no Direct2D a thread da tela passa 76% do tempo parada no
+  `present` esperando o monitor (~155 apresentações por segundo).
+- **O reaproveitamento do bitmap do quadro anterior (o `frame_reuse_kb`, de 14/11) não valia com
+  o `VideoPlayer`** (`aylis-d2d`, `remember_frame`): o player solta o quadro anterior no meio da
+  pintura, ao trocar de quadro, e o `insert` do quadro novo no cache soltava os bitmaps das
+  imagens mortas antes de eles virarem reserva. O Direct2D criava um bitmap na placa por quadro
+  (81 vídeos: ~1.190 por segundo). Corrigido: os quadros mortos viram reserva antes do `insert`
+  (`keep_dropped_frames`). No `many_videos` (Direct2D): de ~1.190 para 92 bitmaps por segundo,
+  16 a 21 com o `max_paint_rate` em 15. No `camera_frames` com o fluxo do player
+  (`AYLIS_FRAMES_PLAYER=1`, `medicoes/d2d_frames.json`): 81 quadros de 320×180 por pintura, de
+  16–20 ms para 6,4–7 ms; de 160×80, de 4,8 para 1,8–2,3 ms; de 640×360 (16), igual (perto do
+  limite de 1 MB, copiar custa o mesmo que criar). Desliga como antes: `frame_reuse_kb` 0 no
+  projeto (`image_cache`, o `RenderSettings` em execução), no form (`frame_reuse_kb`; -1 é o do
+  projeto) ou `AYLIS_FRAME_REUSE_KB=0` no diagnóstico. Teste:
+  `aylis-d2d/tests/frame_reuse.rs` (o fluxo do player reaproveita; com 0, um bitmap por quadro).
+- **O Skia lê os quadros em pixels sem cópia** (`aylis-skia`, `PixelImage`): antes, cada
+  quadro novo era copiado para um `sk::Data` (81 vídeos: ~1.180 cópias de 230 KB por segundo).
+  Nas pinturas do próprio renderizador (`draw_area`/`draw_areas`, que enviam à placa antes da
+  seguinte), o Skia lê os pixels da imagem do app (`Data::new_bytes`), e a imagem desenhada
+  fica segura até a pintura seguinte começar (o Skia na GPU sobe a textura só no `flush`, e o
+  `VideoPlayer` solta o quadro anterior no meio da pintura). Num canvas de fora
+  (`SkiaRenderer::canvas`, que pode guardar o desenho), uma cópia, como antes. Desliga com o
+  `frame_reuse_kb` do projeto em 0 (no Skia não há o limite por tamanho nem o do form: a leitura
+  sem cópia é melhor em qualquer tamanho). Medido (`medicoes/d2d_frames.json`, `skia_30_11`):
+  no Skia da CPU, 81 quadros de 320×180 por pintura de 8,4 para 6,5 ms, 16 de 640×360 de 7,1
+  para 5,1 ms; no Skia na GPU, a pintura cai ~1 ponto, porque a subida da textura passa a ler
+  da memória fria da thread do vídeo. Testes: `aylis-skia/tests/frame_reuse.rs` (sem cópia; com
+  0, uma por quadro; a cor de cada quadro) e, na GPU, `aylis-platform-winit/tests/
+  skia_frame_reuse.rs` (fora do `test-all`; inclui a imagem solta antes do `flush`). Tentado
+  antes: um buffer nosso reaproveitado tirava as alocações, mas não o tempo (a cópia ficava).
+  **Falta:** reaproveitar os buffers dos quadros no `FrameSink` (as alocações do app).
+- **Falta:** conferir num app com dezenas de câmeras ao vivo (o arrasto solta na hora), e no Mac
+  e no celular (testes-em-dispositivos).
+
+**Correção de 30/11: o Popover fechado voltava a aparecer**
+
+Aberto por `Popover::popup`, o popover fica preso à âncora (`Ui::follow`), e nenhum jeito de
+fechar (`close`, o clique fora, o `Esc`) o soltava: a passada de layout seguinte
+(`place_followers`) o mostrava de novo com a visibilidade da âncora. Feito, sem commit,
+esperando a conferência (roteiro, item 231):
+
+- **`Ui::unfollow`** (e `ControlBase::unfollow`, para dentro de um evento): o `Popover` solta a
+  âncora no `close` e no `hide` (o clique fora e o `Esc`).
+- **O layout não reabre o que o dono fechou:** o `place_followers` só mostra de novo o seguidor
+  que ele mesmo escondeu (a âncora saiu da parte visível); o `set_visible` do dono desfaz essa
+  marca. Vale para qualquer seguidor mantido vivo depois de fechado.
+- Testes: `aylis-controls-base`, `tests/popover_follow.rs` (fechar pelos três caminhos, abrir de
+  novo, seguir a âncora na rolagem, e a defesa do núcleo); os do combo, das datas e do
+  autocomplete continuam passando.
+- **Falta conferir rodando:** o popover num form de verdade, fechado pelos três caminhos, e a
+  lista do combo e o calendário de um campo de data sumindo e voltando com a rolagem.
+
 **Correção de 29/11 (relatada pelo audioroute): o Snackbar inativo engolia os cliques**
 
 O `Snackbar` com `active: false` não pinta nada, mas o retângulo dele continuava recebendo o
@@ -116,6 +294,18 @@ automático vale até a vista ser enquadrada uma vez com conteúdo (pelo `resize
 `fit()` do código); depois, mudar de tamanho mantém o `pan` e o `zoom` (o canto de cima à
 esquerda fica parado). O botão de enquadrar e o `fit()` continuam como antes. Teste:
 `node_graph_keeps_the_view_when_resized_after_fitting` (`aylis-controls`, `tests/modern.rs`).
+
+**Pedido de 30/11: o Claude Desktop abria com o MCP do Aylis quebrado**
+
+O Claude Desktop mostrava "spawn C:\Users\Eduar\.aylis\target\debug\aylis-tool.exe ENOENT": a
+entrada `aylis` do `claude_desktop_config.json` é gravada uma vez (Opções da IDE → MCP) e
+continuou na pasta de compilação antiga depois da mudança para `F:\aylis\target` (22/11). A
+entrada desta máquina foi corrigida à mão (cópia em `claude_desktop_config.json.bak-aylis`). Feito
+em 30/11, sem commit (roteiro, item 230): ao abrir, a IDE corrige sozinha a entrada que aponta para
+um `aylis-tool` que não existe mais, passando para o que está ao lado dela
+(`aylis_tools::mcp::repair_claude_desktops`). Não cria a entrada e não mexe na que aponta para
+outro `aylis-tool` que existe. Teste:
+`a_claude_desktop_entry_pointing_to_a_missing_aylis_tool_is_repaired`.
 
 **Pedido de 29/11: o suporte a Windows ARM (`aarch64-pc-windows-msvc`)**
 

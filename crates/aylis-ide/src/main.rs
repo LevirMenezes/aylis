@@ -60,6 +60,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // E todo o Rust da máquina passa a compilar na mesma pasta (o padrão; desliga nas Opções).
     std::thread::spawn(|| {
         let _ = aylis_tools::cargo_config::apply();
+        // O Claude Desktop configurado com um `aylis-tool` que sumiu (a pasta de compilação
+        // mudou) passa a usar o que está ao lado desta IDE.
+        if let Ok(exe) = std::env::current_exe() {
+            aylis_tools::mcp::repair_claude_desktops(&exe.with_file_name(format!("aylis-tool{}", std::env::consts::EXE_SUFFIX)));
+        }
         aylis_tools::cleanup::automatic(&aylis_tools::shared_target_dir())
     });
     // Dois cliques num projeto já aberto em outra IDE (ou com uma na tela inicial): ele vai
@@ -75,6 +80,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         && aylis_tools::instances::send(Path::new(target))
     {
         return Ok(());
+    }
+    if png.is_some() || headless {
+        actions::no_mcp_autostart();
     }
     let state = shared(Document::new());
     actions::load_config(&state);

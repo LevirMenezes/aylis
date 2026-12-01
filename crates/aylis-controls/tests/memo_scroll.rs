@@ -261,3 +261,36 @@ fn the_change_carries_the_text_only_when_someone_listens() {
     ui.process_events();
     assert_eq!(got.borrow().last().map(String::as_str), Some("xyabc"), "{:?}", got.borrow());
 }
+
+/// O alto da primeira linha e o fundo da mais baixa, desenhadas.
+fn drawn_lines(ui: &mut Ui, form: ComponentId) -> (f32, f32) {
+    let mut canvas = RecordingCanvas::new(None);
+    ui.request_repaint();
+    ui.paint(form, &mut canvas);
+    let rects = canvas.ops.iter().filter_map(|op| if let Op::Text { text, rect, .. } = op { text.starts_with("linha").then_some(*rect) } else { None });
+    rects.fold((f32::MAX, 0.0f32), |(top, bottom), r| (top.min(r.y), bottom.max(r.bottom())))
+}
+
+#[test]
+fn with_the_scroll_inside_a_line_the_lowest_line_is_still_painted() {
+    // O deslize para no pixel da tela, no meio de uma linha: a linha que aparece só em parte
+    // embaixo também é pintada. Sem ela, a faixa nova da rolagem ficava vazia, a cópia a
+    // levava para cima, e o quadro seguinte pintava só a parte de baixo da linha.
+    let mut ui = Ui::new();
+    aylis_controls::register(&mut ui);
+    let form = ui.add_root(Form::new("f", 400.0, 300.0));
+    let text: Vec<String> = (1..=200).map(|i| format!("linha {i}")).collect();
+    let memo = ui.add(Memo::new(text.join("
+")), form);
+    ui.control_mut(memo).unwrap().set_rect(10.0, 10.0, 380.0, 280.0);
+    ui.layout();
+    // Sem rolar, a primeira linha está no alto da área do texto (a caixa menos o padding).
+    let (top, _) = drawn_lines(&mut ui, form);
+    let bottom = 290.0 - (top - 10.0);
+    let mut worst = f32::MAX;
+    for _ in 0..40 {
+        ui.wheel(form, WheelEvent { position: PointF::new(100.0, 100.0), delta: PointF::new(0.0, -1.7), touch: true, ..Default::default() });
+        worst = worst.min(drawn_lines(&mut ui, form).1);
+    }
+    assert!(worst >= bottom, "a linha de baixo, cortada pela caixa, também é pintada: {worst} < {bottom}");
+}

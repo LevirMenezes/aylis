@@ -26,6 +26,7 @@ pub mod i18n;
 pub mod new_project;
 pub mod packages;
 pub mod render;
+pub mod rename;
 pub mod symbols;
 pub mod sync;
 

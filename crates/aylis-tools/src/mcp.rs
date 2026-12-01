@@ -54,7 +54,7 @@ coverage;
 - depurar: debug, breakpoint, breakpoint_condition, debug_command, debug_state, debug_variables, \
 debug_frame;
 - projeto: project_settings, set_project_setting, get_theme, set_theme, translations, \
-set_translations, set_app_icon, resolve_conflict, close_project;
+set_translations, set_app_icon, resolve_conflict, rename_project, close_project;
 - o resto da IDE: ide_menus e menu, com os dialog_* para o diálogo que abrir; status.
 
 Código do Aylis: componentes pelo acesso tipado (self.btnSalvar, frmCliente.edtNome), nunca \
@@ -869,6 +869,27 @@ pub fn add_to_claude_desktop(path: &Path, aylis_tool: &Path) -> Result<(), Strin
     std::fs::write(path, text + "\n").map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// O aylis do Claude Desktop em `path` aponta para um `aylis-tool` que não existe mais (a pasta
+/// de compilação mudou, como em 22/11, e o Claude abria com "spawn ... ENOENT"): passa a apontar
+/// para `aylis_tool`. Só muda a entrada que já existe e está quebrada; quem apontou para outro
+/// `aylis-tool` que existe fica como está. `true` se mudou.
+pub fn repair_claude_desktop(path: &Path, aylis_tool: &Path) -> Result<bool, String> {
+    let Ok(text) = std::fs::read_to_string(path) else { return Ok(false) };
+    let Ok(config) = serde_json::from_str::<Value>(&text) else { return Ok(false) };
+    let Some(command) = config["mcpServers"]["aylis"]["command"].as_str() else { return Ok(false) };
+    if Path::new(command).is_file() || Path::new(command) == aylis_tool || !aylis_tool.is_file() {
+        return Ok(false);
+    }
+    add_to_claude_desktop(path, aylis_tool)?;
+    Ok(true)
+}
+
+/// [`repair_claude_desktop`] em todas as configurações do Claude Desktop desta máquina
+/// ([`claude_desktop_configs`]): as que mudaram.
+pub fn repair_claude_desktops(aylis_tool: &Path) -> Vec<PathBuf> {
+    claude_desktop_configs().into_iter().filter(|p| repair_claude_desktop(p, aylis_tool).unwrap_or(false)).collect()
+}
+
 /// O comando que registra o aylis no Claude Code (para todos os projetos do usuário).
 pub fn claude_code_args(aylis_tool: &Path) -> Vec<String> {
     ["mcp", "add", "--scope", "user", "aylis", "--"].iter().map(|s| s.to_string()).chain([aylis_tool.display().to_string(), "mcp".into()]).collect()
@@ -1029,6 +1050,7 @@ pub fn ide_tools() -> Vec<Value> {
         tool("ide_menus", "Todos os itens dos menus da IDE (e da janela de código): o caminho e o `id` para `menu`, o atalho, se está habilitado e marcado. Os menus de contexto (clique direito) vêm uma vez só, com o lugar na frente (\"Object Inspector › (propriedade) › Ligar a campo…\") e `context` true. O que o usuário faz pelos menus, o agente faz com `menu` e os `dialog_*`.", json!({}), &[]),
         tool("new_project", "Cria um projeto e abre: `dir` é onde criar (a pasta do projeto nasce dentro; `here`: direto em `dir`), `language` uma das 8 (padrão Rust). Crie onde ele vai ficar: a confiança é pela pasta. Grava o guia para agentes de IA (AGENTS.md, CLAUDE.md e .mcp.json; os que existem ficam), salvo com `agent_guide` false.", json!({ "dir": s("pasta onde criar"), "name": s("nome do projeto"), "language": s("linguagem (padrão Rust)"), "here": { "type": "boolean", "description": "o projeto direto em `dir` (sem a pasta com o nome)" }, "agent_guide": { "type": "boolean", "description": "o guia para agentes de IA (padrão true)" } }), &["dir", "name"]),
         tool("close_project", "Fecha o projeto (volta à tela inicial).", json!({}), &[]),
+        tool("rename_project", "Renomeia o projeto aberto: o nome, o arquivo .aylisproj (a pasta fica) e, no Rust, o pacote, o executável e o `main.rs` que saíram do nome. Salva, fecha e abre de novo: nas chamadas seguintes, `project` é o `path` devolvido. O identificador do app (`com.empresa.app`) fica o de antes, para o app no celular continuar o mesmo; `new_identifier` true deixa ele seguir o nome (vira outro app). Devolve o que mudou e o que ficou.", json!({ "name": s("nome novo do projeto"), "new_identifier": { "type": "boolean", "description": "o identificador do app segue o nome novo (padrão false)" } }), &["name"]),
         tool("resolve_conflict", "Resolve um arquivo aberto na IDE que mudou no disco e também tem alterações não salvas (as outras ferramentas recusam com o diff até lá): `keep` \"disk\" recarrega do disco, \"ide\" fica com a da IDE.", json!({ "file": s("o arquivo (como veio no aviso, ou relativo ao projeto)"), "keep": { "type": "string", "enum": ["disk", "ide"] } }), &["file", "keep"]),
         tool("new_form", "Cria um form (com `data_module`, um DataModule) e abre no designer. `folder`: subpasta de forms/ (cadastros); `file`: o arquivo inteiro (forms/painel/inicio.json); sem eles, forms/ com o nome do form.", json!({ "name": s("nome do form (frmClientes)"), "data_module": { "type": "boolean" }, "folder": s("subpasta de forms/, opcional (cadastros)"), "file": s("arquivo do form, opcional (forms/painel/inicio.json)") }), &["name"]),
         tool(
@@ -1202,6 +1224,44 @@ mod tests {
         let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(v["mcpServers"]["aylis"]["command"], "C:/aylis/aylis-tool.exe");
         assert_eq!(v["preferences"]["x"], 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod repair_tests {
+    use super::*;
+
+    /// A pasta de compilação mudou: a entrada que aponta para o `aylis-tool` que sumiu passa
+    /// para o de agora; a que aponta para um que existe, e a que não existe, ficam.
+    #[test]
+    fn a_claude_desktop_entry_pointing_to_a_missing_aylis_tool_is_repaired() {
+        let dir = std::env::temp_dir().join(format!("aylis_claude_repair_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let tool = dir.join("aylis-tool.exe");
+        std::fs::write(&tool, b"").unwrap();
+        let gone = dir.join("antiga").join("aylis-tool.exe");
+        let path = dir.join("claude_desktop_config.json");
+        let entry = |command: &Path| json!({ "mcpServers": { "aylis": { "command": command.display().to_string(), "args": ["mcp"] }, "outro": { "command": "x" } }, "theme": "dark" });
+        std::fs::write(&path, entry(&gone).to_string()).unwrap();
+        assert!(repair_claude_desktop(&path, &tool).unwrap());
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(v["mcpServers"]["aylis"]["command"], tool.display().to_string());
+        assert_eq!(v["mcpServers"]["outro"]["command"], "x");
+        assert_eq!(v["theme"], "dark");
+        assert!(!repair_claude_desktop(&path, &tool).unwrap(), "já certa: nada muda");
+
+        // Outro `aylis-tool` que existe (o instalado, de propósito): fica.
+        let other = dir.join("instalado.exe");
+        std::fs::write(&other, b"").unwrap();
+        std::fs::write(&path, entry(&other).to_string()).unwrap();
+        assert!(!repair_claude_desktop(&path, &tool).unwrap());
+        // Sem a entrada do aylis, ou sem o arquivo: nada é criado.
+        std::fs::write(&path, r#"{"mcpServers":{"outro":{"command":"x"}}}"#).unwrap();
+        assert!(!repair_claude_desktop(&path, &tool).unwrap());
+        assert!(!repair_claude_desktop(&dir.join("nao_existe.json"), &tool).unwrap());
+        assert!(!dir.join("nao_existe.json").exists());
         let _ = std::fs::remove_dir_all(dir);
     }
 }
