@@ -9,19 +9,19 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-aylis-core = { version = "0.13.0", path = "../aylis-core" }
-aylis-json = { version = "0.13.0", path = "../aylis-json" }
-aylis-data = { version = "0.13.0", path = "../aylis-data" }
-aylis-controls = { version = "0.13.0", path = "../aylis-controls" }
-aylis-dbcontrols = { version = "0.13.0", path = "../aylis-dbcontrols" }
+aylis-core = { version = "0.14.0", path = "../aylis-core" }
+aylis-json = { version = "0.14.0", path = "../aylis-json" }
+aylis-data = { version = "0.14.0", path = "../aylis-data" }
+aylis-controls = { version = "0.14.0", path = "../aylis-controls" }
+aylis-dbcontrols = { version = "0.14.0", path = "../aylis-dbcontrols" }
 # Com as tags pelo lofty e os clientes de rede: a tela das outras linguagens (o `aylis-host`)
 # tem todas as classes.
-aylis-providers = { version = "0.13.0", path = "../aylis-providers", features = ["tags", "http", "websocket"] }
-aylis-media = { version = "0.13.0", path = "../aylis-media" }
-aylis-vector = { version = "0.13.0", path = "../aylis-vector" }
-aylis-markdown = { version = "0.13.0", path = "../aylis-markdown" }
-aylis-webview = { version = "0.13.0", path = "../aylis-webview" }
-aylis-project = { version = "0.13.0", path = "../aylis-project" }
+aylis-providers = { version = "0.14.0", path = "../aylis-providers", features = ["tags", "http", "websocket"] }
+aylis-media = { version = "0.14.0", path = "../aylis-media" }
+aylis-vector = { version = "0.14.0", path = "../aylis-vector" }
+aylis-markdown = { version = "0.14.0", path = "../aylis-markdown" }
+aylis-webview = { version = "0.14.0", path = "../aylis-webview" }
+aylis-project = { version = "0.14.0", path = "../aylis-project" }
 serde_json = { version = "1", features = ["preserve_order"] }
 # A compactação entre a ponte e a tela (Rust puro: vale no navegador também).
 miniz_oxide = "0.8"

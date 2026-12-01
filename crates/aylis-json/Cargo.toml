@@ -9,7 +9,7 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-aylis-core = { version = "0.13.0", path = "../aylis-core" }
+aylis-core = { version = "0.14.0", path = "../aylis-core" }
 serde_json = { version = "1", features = ["preserve_order"] }
 
 [dev-dependencies]
