@@ -38,6 +38,25 @@ pub(crate) struct PostQueue {
     wake: Mutex<Option<WakeFn>>,
     /// Já pediu para acordar e o `process_posted` ainda não rodou: não pede de novo.
     wake_pending: AtomicBool,
+    /// Os controles com quadro novo vindo de outra thread ([`Poster::frame_ready`]), lidos pela
+    /// tela uma vez por quadro dela ([`Ui::take_ready_frames`]).
+    frames: Mutex<Vec<crate::ComponentId>>,
+    /// A tela já foi acordada pelos quadros e ainda não desenhou: os quadros seguintes só marcam.
+    frames_armed: AtomicBool,
+    /// Como acordar a tela pelos quadros (o canal de prioridade baixa da plataforma; sem ele, o
+    /// acorde comum).
+    frame_wake: Mutex<Option<WakeFn>>,
+}
+
+impl PostQueue {
+    /// Acorda a tela pelos quadros: o canal da plataforma ou, sem ele, o acorde comum.
+    fn wake_for_frames(self: &Arc<Self>) {
+        let wake = self.frame_wake.lock().ok().and_then(|w| w.clone());
+        match wake {
+            Some(wake) => wake(),
+            None => Poster(self.clone()).wake(),
+        }
+    }
 }
 
 /// Entrega funções para a thread da interface. Barato de clonar; vale de qualquer thread.
@@ -68,6 +87,26 @@ impl Poster {
             None => self.0.wake_pending.store(false, Ordering::SeqCst),
         }
     }
+
+    /// O controle `id` tem um quadro novo (vídeo, câmera, uma textura feita em outra thread): ele
+    /// é repintado no próximo quadro da tela, sem um `post` nem um acorde por quadro.
+    ///
+    /// A tela lê as marcas uma vez por quadro dela (no ritmo do monitor, ou do `max_paint_rate`
+    /// do form), e o controle pinta o que tiver de mais recente: os quadros do meio não custam
+    /// nada à thread da tela. Só a primeira marca depois de um quadro desenhado acorda a tela, e
+    /// pelo canal de prioridade baixa da plataforma (no Windows, o `WM_PAINT`, que o sistema só
+    /// entrega com o mouse e o teclado atendidos). Com 81 câmeras a 15 quadros por segundo, eram
+    /// ~1.200 avisos por segundo na fila; agora, no máximo um por quadro da tela.
+    pub fn frame_ready(&self, id: crate::ComponentId) {
+        if let Ok(mut frames) = self.0.frames.lock()
+            && !frames.contains(&id)
+        {
+            frames.push(id);
+        }
+        if !self.0.frames_armed.swap(true, Ordering::SeqCst) {
+            self.0.wake_for_frames();
+        }
+    }
 }
 
 impl Ui {
@@ -83,6 +122,50 @@ impl Ui {
         }
     }
 
+    /// A plataforma diz como acordar a interface pelos quadros novos ([`Poster::frame_ready`]):
+    /// um canal que não passa na frente da entrada (no Windows, o `WM_PAINT`). Sem ele, o acorde
+    /// comum ([`Ui::set_wake`]).
+    pub fn set_frame_wake(&mut self, wake: WakeFn) {
+        if let Ok(mut w) = self.posted.frame_wake.lock() {
+            *w = Some(wake);
+        }
+    }
+
+    /// Marca para a pintura os controles com quadro novo ([`Poster::frame_ready`]). A plataforma
+    /// chama antes de decidir se pinta; o [`Ui::process_posted`] também. Devolve se havia algum.
+    pub fn take_ready_frames(&mut self) -> bool {
+        let ids = self.posted.frames.lock().map(|mut f| std::mem::take(&mut *f)).unwrap_or_default();
+        for &id in &ids {
+            if self.contains(id) {
+                self.damage(id);
+            }
+        }
+        // Nada a pintar (os controles escondidos, ou já fora da tela): nenhum quadro vai sair
+        // para rearmar, e os quadros seguintes acordam por conta própria.
+        if !ids.is_empty() && !self.needs_repaint() {
+            self.posted.frames_armed.store(false, Ordering::SeqCst);
+        }
+        !ids.is_empty()
+    }
+
+    /// Um quadro foi desenhado. Sem quadros esperando, o próximo quadro novo volta a acordar a
+    /// tela. Com quadros esperando (chegaram enquanto este saía), nada acorda: a tela está
+    /// andando e os lê na próxima volta, no ritmo dela ([`Ui::has_ready_frames`]); acordar já
+    /// faria a tela pintar a cada quadro que chega, e não a cada quadro do monitor.
+    pub(crate) fn rearm_frames(&mut self) {
+        self.posted.frames_armed.store(false, Ordering::SeqCst);
+        // Um quadro que chegou entre a conferência e o desarme não acordou ninguém: continua
+        // armado, e a tela o lê na próxima volta.
+        if self.has_ready_frames() {
+            self.posted.frames_armed.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Há controles com quadro novo esperando a tela ([`Poster::frame_ready`]).
+    pub fn has_ready_frames(&self) -> bool {
+        self.posted.frames.lock().is_ok_and(|f| !f.is_empty())
+    }
+
     /// Roda o que outras threads agendaram. Devolve quantas funções rodaram.
     ///
     /// Só as que já estavam na fila: as postadas enquanto estas rodam (de outra thread ou por
@@ -92,6 +175,9 @@ impl Ui {
     pub fn process_posted(&mut self) -> usize {
         // Antes de esvaziar a fila: um `post` feito daqui em diante acorda de novo.
         self.posted.wake_pending.store(false, Ordering::SeqCst);
+        // Os quadros novos, se a plataforma não leu antes (sem o canal dos quadros, eles acordam
+        // por aqui).
+        self.take_ready_frames();
         let waiting = self.posted.jobs.lock().map_or(0, |jobs| jobs.len());
         let mut count = 0;
         while count < waiting {

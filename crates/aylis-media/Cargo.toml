@@ -14,6 +14,8 @@ default = ["http"]
 # rustls; o mesmo que o aylis-platform-winit já usa). Sem ela, no Windows o Media Foundation
 # ainda abre o endereço.
 http = ["dep:ureq"]
+# Liga o teste `busy_ui_thread`, que mexe no mouse de verdade e abre janelas (fora do `test-all`).
+real-input = []
 
 [dependencies]
 aylis-core = { version = "0.14.0", path = "../aylis-core" }
@@ -84,3 +86,16 @@ aylis-skia = { path = "../aylis-skia" }
 # O `many_videos` conta os bitmaps de quadro que o Direct2D criou na placa.
 [target.'cfg(windows)'.dev-dependencies]
 aylis-d2d = { path = "../aylis-d2d" }
+# O `many_videos` e o `busy_ui_thread`: a segunda janela na tela (não encoberta) e o mouse.
+windows = { version = "0.62", features = ["Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+
+# A entrada e as janelas com 81 vídeos ao vivo e a thread da tela ocupada: o mouse de verdade.
+[[test]]
+name = "busy_ui_thread"
+harness = false
+required-features = ["real-input"]
+
+# As janelas, os timers e os vídeos com a thread da tela ocupada (sem mouse: roda no `test-all`).
+[[test]]
+name = "busy_windows"
+harness = false

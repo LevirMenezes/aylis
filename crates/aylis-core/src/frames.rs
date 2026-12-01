@@ -79,6 +79,8 @@ impl Ui {
                 }
             }
         }
+        // Os quadros de vídeo que chegaram enquanto este saía acordam a tela de novo.
+        self.rearm_frames();
         let now = self.time;
         self.frames.times.push_back(now);
         while self.frames.times.front().is_some_and(|&t| now - t > 1.0) {

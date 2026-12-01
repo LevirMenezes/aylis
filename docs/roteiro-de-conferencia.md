@@ -1260,6 +1260,18 @@ foram aprovados os itens 38, 41, 48, 59 e 67. Os números dos itens continuam os
      *Esperado:* a mesma cor do normal (roxo, verde), um pouco mais clara ou mais escura, e não
      azul. Um botão `secondary` com o foco (Tab) mostra o anel de foco. Um `danger` fica no
      vermelho mais forte no hover, como antes.
+239. **O clique e as janelas com a tela ocupada** (01/12). Rode `cargo test --release -p
+     aylis-media --test busy_windows` e `cargo test --release -p aylis-media --features
+     real-input --test busy_ui_thread` sem tocar no mouse (81 vídeos de até 1920×1080, a pintura
+     da grade gastando 18 ms; o cursor volta ao lugar no fim). *Esperado:* os dois passam: a
+     segunda janela aparece e some em dezenas de milissegundos, o `Maximize` vale, o timer vence,
+     os cliques chegam em dezenas de milissegundos e "andou: true" (antes, nenhum clique em 10 s e
+     a janela não aparecia). Depois, `$env:AYLIS_WAKE_TRACE="1"; cargo run --release -p aylis-media
+     --example many_videos -- 81 15 0`: nenhum "waker (bomba)" e o "pintado" perto da taxa do
+     monitor (antes, ~930 acordes por segundo). Clique na faixa de cima e arraste o quadrado
+     laranja, arraste a janela pela barra do sistema e redimensione pela borda: os vídeos não param.
+     Num app com dezenas de câmeras ao vivo: abrir e fechar um form, arrastar e maximizar uma janela
+     de barra própria (`TitleBar`) respondem na hora, e os vídeos continuam andando.
 
 ## Os ajustes de 08/11 que faltam conferir
 

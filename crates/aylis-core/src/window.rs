@@ -133,6 +133,12 @@ impl Ui {
         self.active_form.filter(|&f| self.is_open(f))
     }
 
+    /// Há pedidos à janela esperando a plataforma (ela os aplica fora da volta do laço também,
+    /// sem esperar a fila vazia).
+    pub fn has_window_commands(&self) -> bool {
+        !self.window_commands.is_empty()
+    }
+
     /// Os pedidos à janela desde a última vez (a plataforma chama a cada volta do laço).
     pub fn take_window_commands(&mut self) -> Vec<(ComponentId, WindowCommand)> {
         std::mem::take(&mut self.window_commands)

@@ -6,10 +6,15 @@
 //! segundos depois (o arrasto não soltava).
 //!
 //! ```text
-//! AYLIS_WAKE_TRACE=1 AYLIS_LATENCY=1 cargo run --release -p aylis-media --example many_videos -- [videos] [fps] [cliques] [max_paint_rate]
+//! AYLIS_WAKE_TRACE=1 AYLIS_LATENCY=1 cargo run --release -p aylis-media --example many_videos -- [videos] [fps] [cliques] [max_paint_rate] [custo_ms] [janelas]
 //! ```
 //!
-//! Padrão: 81 vídeos a 15 quadros por segundo, 10 cliques. A última linha, `AYLIS_MANY_VIDEOS`,
+//! Padrão: 81 vídeos a 15 quadros por segundo, 10 cliques. `custo_ms` (01/12): quanto a pintura
+//! da área dos vídeos gasta na thread da tela, uma vez por quadro (como um app que compõe dezenas
+//! de texturas: ~18 ms por volta deixam a thread sempre ocupada). `janelas` (01/12): depois dos
+//! cliques, quantas vezes abrir uma segunda janela (`show`), arrastá-la pela `TitleBar` com o
+//! mouse de verdade e fechá-la (`close`); mede quanto ela leva para aparecer e para sumir, e se
+//! andou com o arrasto. A última linha, `AYLIS_MANY_VIDEOS`,
 //! é o JSON da rodada (para `medicoes/muitos_videos.json`); o `AYLIS_WAKE_TRACE` imprime, a cada
 //! segundo, quantas vezes o laço acordou por outra thread (`waker (bomba)`). O cursor do mouse
 //! volta ao lugar no fim. Com `cliques` 0, nada é clicado sozinho e a janela fica aberta: aperte
@@ -43,10 +48,16 @@ mod windows_main {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         INPUT, INPUT_0, INPUT_MOUSE, MOUSE_EVENT_FLAGS, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT, SendInput,
     };
-    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetCursorPos, SetCursorPos, SetForegroundWindow};
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, GA_ROOT, GetAncestor, GetCursorPos, GetForegroundWindow, GetWindowRect, IsWindowVisible, SetCursorPos, SetForegroundWindow, WindowFromPoint,
+    };
     use windows::core::PCWSTR;
 
     const TITLE: &str = "aylis — muitos videos";
+    /// A segunda janela (o `show` e o `close` com os vídeos rodando).
+    const SECOND: &str = "aylis — muitos videos, a segunda janela";
     /// A faixa de cima, sem vídeo, onde os cliques caem (pixels lógicos).
     const STRIP: f32 = 80.0;
 
@@ -72,6 +83,75 @@ mod windows_main {
             std::thread::sleep(Duration::from_micros(200));
         }
         None
+    }
+
+    /// A janela de título `title`, se existe e está na tela: visível e não encoberta (o Aylis
+    /// mostra a janela encoberta e a descobre com o primeiro quadro).
+    fn visible_window(title: &str) -> Option<HWND> {
+        let title: Vec<u16> = title.encode_utf16().chain([0]).collect();
+        // SAFETY: o título é uma string UTF-16 terminada em zero; só consultas, com o `u32` local
+        // do tamanho que o `DWMWA_CLOAKED` escreve.
+        unsafe {
+            let h = FindWindowW(PCWSTR::null(), PCWSTR(title.as_ptr())).ok().filter(|h| !h.is_invalid())?;
+            let mut cloaked = 0u32;
+            let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, (&mut cloaked as *mut u32).cast(), 4);
+            (IsWindowVisible(h).as_bool() && cloaked == 0).then_some(h)
+        }
+    }
+
+    /// Espera `cond` valer (a cada 1 ms, até `limit`); devolve quanto levou, em ms.
+    fn wait_until(limit: Duration, mut cond: impl FnMut() -> bool) -> Option<f64> {
+        let t = Instant::now();
+        while t.elapsed() < limit {
+            if cond() {
+                return Some(t.elapsed().as_secs_f64() * 1000.0);
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        None
+    }
+
+    fn window_rect(h: HWND) -> RECT {
+        let mut r = RECT::default();
+        // SAFETY: só lê o retângulo da janela do exemplo.
+        let _ = unsafe { GetWindowRect(h, &mut r) };
+        r
+    }
+
+    /// Uma rodada da segunda janela: `show`, arrastar pela barra de título e `close`. Devolve
+    /// (aparecer em ms, andou com o arrasto, sumir em ms).
+    fn second_window_round(poster: &Poster, second: ComponentId) -> (Option<f64>, bool, Option<f64>) {
+        poster.post(move |ui| {
+            let _ = ui.show(second);
+        });
+        let shown = wait_until(Duration::from_secs(30), || visible_window(SECOND).is_some());
+        let mut moved = false;
+        if let Some(h) = visible_window(SECOND) {
+            std::thread::sleep(Duration::from_millis(300));
+            // SAFETY: a janela é do próprio exemplo.
+            let _ = unsafe { SetForegroundWindow(h) };
+            std::thread::sleep(Duration::from_millis(200));
+            let before = window_rect(h);
+            // Na barra de título própria, longe dos botões.
+            let (x, y) = (before.left + 120, before.top + 16);
+            // SAFETY: o cursor sobre a barra de título da janela do exemplo.
+            let _ = unsafe { SetCursorPos(x, y) };
+            std::thread::sleep(Duration::from_millis(50));
+            mouse(MOUSEEVENTF_LEFTDOWN);
+            for step in 1..=20 {
+                std::thread::sleep(Duration::from_millis(15));
+                // SAFETY: arrasta o cursor (o mouse continua apertado).
+                let _ = unsafe { SetCursorPos(x + step * 6, y + step * 3) };
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            mouse(MOUSEEVENTF_LEFTUP);
+            moved = wait_until(Duration::from_secs(2), || window_rect(h).left != before.left).is_some();
+        }
+        poster.post(move |ui| {
+            ui.close(second);
+        });
+        let gone = wait_until(Duration::from_secs(30), || visible_window(SECOND).is_none());
+        (shown, moved, gone)
     }
 
     fn percentile(v: &[f64], q: f64) -> f64 {
@@ -144,6 +224,8 @@ mod windows_main {
         let clicks: usize = args.next().and_then(|n| n.parse().ok()).unwrap_or(10);
         // O `max_paint_rate` do form (0: desligado, cada quadro que chega pinta na volta seguinte).
         let paint_rate: f32 = args.next().and_then(|n| n.parse().ok()).unwrap_or(0.0);
+        let paint_cost_ms: u64 = args.next().and_then(|n| n.parse().ok()).unwrap_or(0);
+        let window_rounds: usize = args.next().and_then(|n| n.parse().ok()).unwrap_or(0);
 
         let mut ui = Ui::new();
         aylis_controls::register(&mut ui);
@@ -154,6 +236,29 @@ mod windows_main {
         let columns = (count as f32).sqrt().ceil().max(1.0) as usize;
         let rows = count.div_ceil(columns).max(1);
         let (cw, ch) = (width / columns as f32, (height - STRIP) / rows as f32);
+        // Embaixo dos vídeos, a área deles: a pintura gasta o `custo_ms` (uma vez a cada 4 ms; a
+        // área pode ser pintada em pedaços no mesmo quadro).
+        if paint_cost_ms > 0 {
+            let area = ui.add(Rectangle::new(width, height - STRIP), form);
+            ui.control_mut(area).unwrap().set_position(0.0, STRIP);
+            ui.set_prop(area, "fill", Color::rgb(16, 16, 20))?;
+            let last: std::cell::Cell<Option<Instant>> = std::cell::Cell::new(None);
+            ui.on_paint(area, move |c, ctx, base| {
+                base(c, ctx);
+                if last.get().is_some_and(|t| t.elapsed() < Duration::from_millis(4)) {
+                    return;
+                }
+                let end = Instant::now() + Duration::from_millis(paint_cost_ms);
+                while Instant::now() < end {
+                    std::hint::spin_loop();
+                }
+                last.set(Some(Instant::now()));
+            });
+        }
+        // A segunda janela: barra de título própria, para arrastar pelo `StartDrag`.
+        let second = ui.add_root(Form::new(SECOND, 520.0, 320.0));
+        ui.set_prop(second, "border_style", PropValue::Enum("custom".into()))?;
+        ui.add(aylis_controls::TitleBar::default(), second);
         let mut players = Vec::new();
         for i in 0..count {
             let p = ui.add(VideoPlayer::default(), form);
@@ -169,6 +274,9 @@ mod windows_main {
         let square = ui.add(Rectangle::new(40.0, 40.0), form);
         ui.control_mut(square).unwrap().set_position(20.0, 20.0);
         ui.set_prop(square, "fill", Color::rgb(230, 120, 40))?;
+        // O clique atravessa o texto e o quadrado e chega ao form (em qualquer escala do monitor).
+        ui.set_prop(status, "hit_test", false)?;
+        ui.set_prop(square, "hit_test", false)?;
         let pressed = Arc::new(AtomicBool::new(false));
 
         let seen: Arc<Mutex<Seen>> = Arc::default();
@@ -248,27 +356,50 @@ mod windows_main {
                     // SAFETY: põe o cursor sobre a faixa de cima da janela do exemplo.
                     let _ = unsafe { SetCursorPos(at.x, at.y) };
                     std::thread::sleep(Duration::from_millis(50));
+                    // Só com a janela do exemplo em primeiro plano sob o cursor: o clique não cai
+                    // em outro programa.
+                    // SAFETY: só consultas sobre janelas.
+                    if unsafe { GetForegroundWindow() != hwnd || GetAncestor(WindowFromPoint(at), GA_ROOT) != hwnd } {
+                        eprintln!("many_videos: a janela não está em primeiro plano sob o cursor; clique pulado");
+                        lost += 2;
+                        continue;
+                    }
                     let t = Instant::now();
                     mouse(MOUSEEVENTF_LEFTDOWN);
-                    match wait_for(&s, |s| s.down, Duration::from_secs(30)) {
+                    match wait_for(&s, |s| s.down, Duration::from_secs(10)) {
                         Some(seen) => downs.push(seen.duration_since(t).as_secs_f64() * 1000.0),
                         None => lost += 1,
                     }
                     std::thread::sleep(Duration::from_millis(200));
                     let t = Instant::now();
                     mouse(MOUSEEVENTF_LEFTUP);
-                    match wait_for(&s, |s| s.up, Duration::from_secs(30)) {
+                    match wait_for(&s, |s| s.up, Duration::from_secs(10)) {
                         Some(seen) => ups.push(seen.duration_since(t).as_secs_f64() * 1000.0),
                         None => lost += 1,
                     }
                     std::thread::sleep(Duration::from_millis(300));
                 }
+                let r = |v: f64| (v * 100.0).round() / 100.0;
+                let (mut shown, mut gone, mut moved, mut missing) = (Vec::new(), Vec::new(), 0usize, 0usize);
+                for _ in 0..window_rounds {
+                    let (s, m, g) = second_window_round(&poster, second);
+                    match s {
+                        Some(ms) => shown.push(ms),
+                        None => missing += 1,
+                    }
+                    match g {
+                        Some(ms) => gone.push(ms),
+                        None => missing += 1,
+                    }
+                    moved += m as usize;
+                    std::thread::sleep(Duration::from_millis(300));
+                }
                 // SAFETY: devolve o cursor aonde estava.
                 let _ = unsafe { SetCursorPos(back.x, back.y) };
-                let r = |v: f64| (v * 100.0).round() / 100.0;
-                let json = serde_json::json!({
+                let mut json = serde_json::json!({
                     "videos": count,
                     "fps": fps,
+                    "custo_ms": paint_cost_ms,
                     "cliques": clicks,
                     "perdidos": lost,
                     "apertar_p50_ms": r(percentile(&downs, 0.5)),
@@ -276,6 +407,15 @@ mod windows_main {
                     "soltar_p50_ms": r(percentile(&ups, 0.5)),
                     "soltar_max_ms": r(percentile(&ups, 1.0)),
                 });
+                if window_rounds > 0 {
+                    json["janelas"] = serde_json::json!({
+                        "rodadas": window_rounds,
+                        "nao_vieram": missing,
+                        "aparecer_max_ms": r(percentile(&shown, 1.0)),
+                        "sumir_max_ms": r(percentile(&gone, 1.0)),
+                        "arrastadas": moved,
+                    });
+                }
                 println!("AYLIS_MANY_VIDEOS {json}");
                 stop_clicks.store(true, Ordering::Relaxed);
                 poster.post(|ui| ui.request_close());

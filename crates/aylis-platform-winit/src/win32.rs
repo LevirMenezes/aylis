@@ -117,6 +117,11 @@ pub(crate) fn set_maximize_button(form: ComponentId, rect: Option<(i32, i32, i32
     });
 }
 
+/// Há mouse da moldura da barra própria esperando o `caption_buttons`.
+pub(crate) fn caption_input_pending() -> bool {
+    CAPTION_INPUT.with(|c| !c.borrow().is_empty())
+}
+
 /// O que o mouse fez no botão maximizar desde a última vez.
 pub(crate) fn take_caption_input() -> Vec<(ComponentId, CaptionInput, i32, i32)> {
     CAPTION_INPUT.with(|c| std::mem::take(&mut *c.borrow_mut())).into_iter().map(|(f, k, x, y)| (ComponentId::from_u64(f), k, x, y)).collect()
@@ -282,6 +287,34 @@ pub(crate) fn input_waiting() -> bool {
     // SAFETY: só consulta a fila da thread que chama.
     let status = unsafe { GetQueueStatus(QS_INPUT) };
     (status >> 16) & QS_INPUT.0 != 0
+}
+
+thread_local! {
+    /// O timer de `wake_after_input` armado (o número que o `SetTimer` deu), se há.
+    static AFTER_INPUT_TIMER: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// O acorde deixou o trabalho para depois da entrada na fila: acorda o laço de novo quando ela
+/// tiver passado. O `WM_TIMER` só chega com a fila sem entrada nem mensagem postada, e o
+/// timer da thread (sem janela) vale também dentro dos laços do sistema (um menu, o arrastar
+/// de arquivos), onde o `about_to_wait` não vem. Acorda pelo laço direto: o acorde do `Ui`
+/// continua pendente (é por isso que nada novo foi postado) e não acordaria.
+pub(crate) fn wake_after_input() {
+    if AFTER_INPUT_TIMER.get() != 0 {
+        return;
+    }
+    // SAFETY: timer da thread, com a função abaixo; sai nela mesma.
+    let id = unsafe { SetTimer(None, 0, 16, Some(after_input_timer)) };
+    AFTER_INPUT_TIMER.set(id);
+}
+
+unsafe extern "system" fn after_input_timer(_: HWND, _: u32, id: usize, _: u32) {
+    // SAFETY: o timer da thread armado em `wake_after_input`.
+    let _ = unsafe { KillTimer(None, id) };
+    AFTER_INPUT_TIMER.set(0);
+    if let Some(p) = LOOP_WAKE.lock().ok().and_then(|w| w.clone()) {
+        let _ = p.send_event(());
+    }
 }
 
 /// Intercepta as mensagens do Windows da janela do form `form` (na thread da interface,
@@ -1009,6 +1042,40 @@ pub(crate) fn set_opacity(window: &winit::window::Window, opacity: f32) {
         }
         let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), (opacity.clamp(0.0, 1.0) * 255.0).round() as u8, LWA_ALPHA);
     }
+}
+
+/// O próximo `WM_PAINT` veio dos quadros novos ([`wake_for_frames`]), e não do sistema.
+static FRAMES_PAINT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// O `WM_PAINT` que chegou foi pedido pelos quadros novos (e desliga a marca).
+pub(crate) fn take_frames_paint() -> bool {
+    FRAMES_PAINT.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// A janela que recebe o `WM_PAINT` dos quadros novos de outras threads (0: nenhuma na tela).
+static PAINT_TARGET: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// A janela do app que acorda a tela pelos quadros novos: uma visível e não minimizada (`None`:
+/// nenhuma, e os quadros acordam pelo acorde comum).
+pub(crate) fn set_paint_target(window: Option<&winit::window::Window>) {
+    let hwnd = window.and_then(hwnd_of).map_or(0, |h| h.0 as isize);
+    PAINT_TARGET.store(hwnd, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Acorda a tela pelos quadros novos com prioridade baixa (de qualquer thread): um `WM_PAINT`
+/// na janela de [`set_paint_target`], que o Windows só entrega com o mouse, o teclado e as
+/// mensagens postadas atendidos. Antes, cada quadro virava um `PostMessage`, que passa na
+/// frente da entrada. Devolve `false` sem janela para isso (o chamador usa o acorde comum).
+pub(crate) fn wake_for_frames() -> bool {
+    use windows::Win32::Graphics::Gdi::{RDW_INTERNALPAINT, RedrawWindow};
+    let hwnd = PAINT_TARGET.load(std::sync::atomic::Ordering::Relaxed);
+    if hwnd == 0 {
+        return false;
+    }
+    FRAMES_PAINT.store(true, std::sync::atomic::Ordering::Relaxed);
+    // SAFETY: o `RedrawWindow` vale de qualquer thread; o `RDW_INTERNALPAINT` só pede um
+    // `WM_PAINT` à thread dona. Se a janela acabou de ser destruída, o sistema recusa e devolve 0.
+    unsafe { RedrawWindow(Some(HWND(hwnd as *mut _)), None, None, RDW_INTERNALPAINT) }.as_bool()
 }
 
 pub(crate) fn hwnd_of(window: &winit::window::Window) -> Option<HWND> {

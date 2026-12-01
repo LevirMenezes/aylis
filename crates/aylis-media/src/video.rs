@@ -439,29 +439,13 @@ pub(crate) struct Frames {
     /// O app pediu os pixels ([`VideoPlayer::current_frame`](crate::VideoPlayer::current_frame))
     /// ou o canvas recusou a textura: quadros na CPU daqui em diante.
     pub(crate) cpu_only: bool,
-    /// Já foi pedido à tela que repinte o controle (um aviso até a próxima pintura, e não um
-    /// por quadro: 15 câmeras a 15 quadros por segundo mandavam ~950 mensagens por segundo).
-    pub(crate) repaint_pending: bool,
 }
 
-/// Avisa a tela de um quadro novo em `frames`: marca só o controle `id` (a área dele, na
-/// janela dele), e no máximo um aviso fica pendente até ele ser atendido. Antes, cada quadro
-/// pedia a repintura inteira de todas as janelas (`request_repaint`).
-pub(crate) fn notify_frame(frames: &Arc<Mutex<Frames>>, poster: &Poster, id: aylis_core::ComponentId) {
-    let post = frames.lock().map_or(true, |mut f| !std::mem::replace(&mut f.repaint_pending, true));
-    if !post {
-        return;
-    }
-    let frames = frames.clone();
-    poster.post(move |ui| {
-        // Antes de marcar: um quadro que chegar daqui em diante pede de novo.
-        if let Ok(mut f) = frames.lock() {
-            f.repaint_pending = false;
-        }
-        if ui.contains(id) {
-            ui.damage(id);
-        }
-    });
+/// Avisa a tela de um quadro novo do controle `id`: ele é marcado para o próximo quadro da tela
+/// ([`Poster::frame_ready`]), sem um `post` por quadro. A tela lê as marcas no ritmo dela e o
+/// player pinta o último quadro da fila (os do meio são descartados ao chegar).
+pub(crate) fn notify_frame(poster: &Poster, id: aylis_core::ComponentId) {
+    poster.frame_ready(id);
 }
 
 /// Entrega quadros prontos ao `VideoPlayer`, de qualquer thread (câmera, rede, um codec
@@ -485,7 +469,7 @@ impl FrameSink {
             }
             f.queue.push_back(frame);
         }
-        notify_frame(&self.frames, &self.poster, self.id);
+        notify_frame(&self.poster, self.id);
     }
 }
 

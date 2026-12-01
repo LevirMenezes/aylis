@@ -251,8 +251,9 @@ fn frames_pushed_from_another_thread_are_shown() {
     })
     .join()
     .unwrap();
-    // Um aviso até a tela atender (não um por quadro: veja tests/repaint.rs).
-    assert_eq!(ui.process_posted(), 1, "os três quadros pedem uma repintura só");
+    // Nenhuma mensagem: a tela lê o quadro novo no ritmo dela (veja tests/repaint.rs).
+    assert_eq!(ui.process_posted(), 0, "os quadros não põem nada na fila");
+    assert!(ui.needs_repaint(), "o player marcado para a pintura");
     assert_eq!(shown(&mut ui, form), Some(30), "mostra o último");
 }
 

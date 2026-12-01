@@ -171,6 +171,77 @@ Feito, sem commit, esperando a conferência (roteiro, item 214):
 - **Testes:** `node_graph_glides_to_the_grid` e `node_graph_keeps_nodes_in_their_zones`
   (`aylis-controls`, `tests/modern.rs`).
 
+**Correção de 01/12/2026: a entrada e as janelas com a thread da tela ocupada (o desenho novo)**
+
+A terceira vez do mesmo travamento (30/11 e a correção da 0.14.0 abaixo). Com dezenas de vídeos ao
+vivo e a thread da tela ocupada (~18 ms de composição por volta, como num app de vídeo de verdade),
+no Windows o clique ficava na fila por dezenas de segundos e as janelas não nasciam, não sumiam e
+não se moviam. A causa de fundo era o desenho: cada quadro de vídeo empurrava um aviso para a tela
+(um `PostMessage`, que o Windows entrega antes do mouse e do teclado), e as janelas, os timers e
+o resto do `about_to_wait` esperavam a fila esvaziar. O autor aprovou o desenho dos frameworks
+maduros (o compositor de vídeo do Chromium, o `markFrameAvailable` do Flutter, o `WM_PAINT` e o
+`WM_TIMER` do próprio Windows). Feito, sem commit, esperando a conferência (roteiro, item 239):
+
+- **A tela puxa os quadros no ritmo dela** (`aylis-core`, `post.rs`; vale em todas as
+  plataformas). `Poster::frame_ready(id)` (novo) só marca o controle: nenhum `post`, nenhum
+  acorde por quadro. A tela lê as marcas uma vez por quadro dela (`Ui::take_ready_frames`, no
+  `process_posted`, no `WM_PAINT`, no `about_to_wait` e no `paint_if_starved`), e o player pinta o
+  quadro mais recente (os do meio já eram descartados ao chegar). Só a primeira marca depois de um
+  quadro desenhado acorda a tela; com quadros esperando, o `frame_drawn` não acorda (a tela está
+  andando e os lê na próxima volta). O `FrameSink::push_frame` e a `CameraView` usam isso; a API
+  deles não mudou. Medido (`many_videos -- 81 15 0`, `AYLIS_WAKE_TRACE`): de ~930 acordes por
+  segundo para nenhum, ~153 pinturas por segundo num monitor de 160 Hz, e o processo de 35–52%
+  para 31–34% de um núcleo (com o `max_paint_rate` em 15: de 28–38% para 20–25%).
+- **O acorde dos quadros tem prioridade baixa** (`aylis-platform-winit`, `win32::wake_for_frames`;
+  `Ui::set_frame_wake`, novo). No Windows é um `WM_PAINT` (`RedrawWindow` com
+  `RDW_INTERNALPAINT`, que vale de qualquer thread) numa janela do app na tela, que o sistema só
+  entrega com a entrada e as mensagens postadas atendidas; sem janela na tela (o app na bandeja),
+  o acorde comum. Esse `WM_PAINT` antes de dar um quadro do monitor só marca, e a pintura sai na
+  vez dela. Nas outras plataformas, o acorde comum (o `about_to_wait` delas vem a cada volta).
+- **A entrada passa na frente do trabalho de outras threads** (`run_posted_if_due`, com `Turn`).
+  No Windows, a vez do acorde não roda o trabalho nem pinta com entrada na fila: o acorde fica
+  pendente, nada novo é postado, e a entrada vem na volta seguinte (o que o Qt faz com o
+  `GetQueueStatus`). O trabalho roda depois dela, no `about_to_wait` ou por um timer da thread de
+  16 ms (`win32::wake_after_input`, que só chega sem entrada na fila e vale nos laços do sistema).
+- **Janelas e o trabalho da fila vazia não esperam a fila esvaziar.** O `sync_windows`, o mouse
+  da moldura da barra própria e os pedidos à janela (`apply_window_commands`; `Ui::has_window_commands`,
+  novo) rodam também na vez do acorde e na da entrada, só com algo pendente: o `StartDrag` e o
+  `StartResize` saem no próprio `pointer_down`, com o botão apertado. O resto do `about_to_wait`
+  (timers, quadros com hora marcada, bandeja, barra de tarefas, monitores, WebView, o fim do
+  arrasto da janela) virou o `idle_work`, que também roda fora dele quando ele não vem há 100 ms
+  (`IDLE_EVERY`). Na vez do mover e redimensionar (o laço do sistema que move a janela), as
+  janelas continuam para o `about_to_wait`.
+- **Medido** (`medicoes/muitos_videos.json`, `tela_ocupada_01_12`, release, Direct2D, mouse de
+  verdade): num app de 81 câmeras sintéticas (704×480 e 1280×720, 15 qps) com a pintura da grade
+  gastando 18 ms, antes nenhum clique chegava em 10 s e a janela extra nunca era pedida; depois, os
+  cliques chegam em 1 a 48 ms, a janela nasce 11 ms depois do `show` (na tela em 30 a 61 ms do
+  clique), arrasta pela barra própria e some em 30 a 63 ms. No pior caso medido (2 núcleos, 196
+  vídeos, 40 ms de pintura), cliques até ~1,1 s e a janela em ~0,9 s, com os 196 produtores
+  sintéticos copiando ~8 GB/s e disputando os dois núcleos com a thread da tela. Sem regressão: os
+  cliques do `many_videos` em poucos milissegundos (81 a 15 e a 60 qps, 200 a 30), o
+  `max_paint_rate` em 15 dá 15 quadros por segundo, e a enxurrada de entrada continua a ~155
+  quadros por segundo. Arrastando a janela pela barra do sistema, os vídeos andam a ~127 quadros
+  por segundo (antes, ~155: no laço do sistema, a vez do monitor vem pelo `paint_if_starved`).
+- **Testes que impedem a volta** (cada um falha no código de antes):
+  - `aylis-media/tests/repaint.rs`, `many_cameras_wake_the_screen_once_per_drawn_frame` (no
+    `test-all`): 81 players empurrando quadros de 81 threads não postam nada, não usam o acorde
+    comum e acordam a tela uma vez enquanto ela anda;
+  - `aylis-media/tests/busy_windows.rs` (no `test-all`; abre duas janelas por alguns segundos, sem
+    mouse): a cena das 81 câmeras com 18 ms de pintura (`tests/busy/mod.rs`), três `show`/`close` em
+    menos de 2 s, `Maximize`/`Restore` em menos de 2 s, um timer de 50 ms em menos de 1 s, e a grade
+    pintada 10 vezes por segundo ou mais. Antes: a janela do `show` não aparecia em 10 s;
+  - `aylis-media/tests/busy_ui_thread.rs` (feature `real-input`, nova, fora do `test-all`: mexe no
+    mouse): o clique em menos de 300 ms e o arrasto pela `TitleBar` sob a mesma carga. Antes:
+    nenhum clique em 10 s. Para o "Antes do commit" de quem mexer no laço:
+    `cargo test --release -p aylis-media --features real-input --test busy_ui_thread`.
+  - O `input_under_posts` continua passando. O `media.rs` e o `repaint.rs` passaram a esperar
+    nenhuma mensagem pelos quadros (antes, uma por player).
+- O `many_videos` ganhou o custo da pintura e a rodada da segunda janela
+  (`-- 81 15 5 0 18 2`); o `AYLIS_WAKE_TRACE` passou a contar os quadros pintados de fato
+  ("pintado"; o "quadro" conta os pedidos).
+- **Falta:** o "Antes do commit" (`test-all`, `giant_screen`); o Mac, o Linux e o celular de
+  verdade ([testes-em-dispositivos.md](testes-em-dispositivos.md)).
+
 **Correção de 30/11: a entrada parava de chegar com muitos vídeos ao vivo**
 
 Com dezenas de `VideoPlayer` alimentados por `FrameSink` (81 a 15 quadros por segundo), no

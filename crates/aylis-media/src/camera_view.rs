@@ -272,7 +272,7 @@ impl CameraView {
                         f.queue.push_back(frame);
                     }
                     // Só a área desta câmera, e um aviso até a tela atender.
-                    crate::video::notify_frame(&frames, &poster, id);
+                    crate::video::notify_frame(&poster, id);
                 }
             });
             match spawned {

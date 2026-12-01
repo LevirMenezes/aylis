@@ -1,9 +1,9 @@
 {
   "_": "aylis-tool test-all: o resultado de cada alvo de teste do workspace (sem os tempos: duas rodadas boas dão o mesmo arquivo).",
   "summary": {
-    "targets": 380,
+    "targets": 381,
     "failed": 0,
-    "tests": 1928
+    "tests": 1929
   },
   "targets": {
     "abas/arrastar": {
@@ -1243,10 +1243,13 @@
       "ignored": 0
     },
     "aylis-host/bridge": {
-      "status": "ok",
+      "status": "instável",
       "passed": 8,
       "failed": 0,
-      "ignored": 0
+      "ignored": 0,
+      "failures": [
+        "sessions_in_cpp"
+      ]
     },
     "aylis-host/debug_languages": {
       "status": "ok",
@@ -1602,6 +1605,12 @@
       "failed": 0,
       "ignored": 0
     },
+    "aylis-media/busy_windows": {
+      "status": "ok",
+      "passed": 0,
+      "failed": 0,
+      "ignored": 0
+    },
     "aylis-media/camera": {
       "status": "ok",
       "passed": 1,
@@ -1640,7 +1649,7 @@
     },
     "aylis-media/repaint": {
       "status": "ok",
-      "passed": 4,
+      "passed": 5,
       "failed": 0,
       "ignored": 0
     },

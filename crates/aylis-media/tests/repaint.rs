@@ -1,7 +1,10 @@
 //! Quadros de câmera e a repintura (relatado em 13/11 por um app com várias câmeras e duas
 //! janelas): cada quadro empurrado pedia a repintura inteira de todas as janelas, com uma
 //! mensagem por quadro para a thread da interface. Agora é só a área do player, na janela
-//! dele, e um aviso até a tela atender.
+//! dele, e nenhuma mensagem: a tela lê os quadros novos no ritmo dela (01/12).
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use aylis_controls::{Form, Label};
 use aylis_core::*;
@@ -39,7 +42,7 @@ fn camera_frames_repaint_only_the_player_in_its_window() {
         sink.push_frame(frame(i as f64 / 15.0));
     }
     let messages = ui.process_posted();
-    assert_eq!(messages, 1, "um aviso até a tela atender, não um por quadro");
+    assert_eq!(messages, 0, "nenhuma mensagem: a tela lê o quadro novo no ritmo dela");
     assert!(ui.needs_repaint());
     assert_eq!(ui.forms_to_paint(&[a, b]), vec![a], "só a janela do player");
     match ui.take_frame(a) {
@@ -49,10 +52,81 @@ fn camera_frames_repaint_only_the_player_in_its_window() {
         }
         other => panic!("a janela inteira: {other:?}"),
     }
-    // Atendido, o próximo quadro pede de novo.
+    // Atendido, o próximo quadro marca de novo.
     sink.push_frame(frame(3.0));
-    assert_eq!(ui.process_posted(), 1);
+    assert_eq!(ui.process_posted(), 0);
     assert_eq!(ui.forms_to_paint(&[a, b]), vec![a]);
+}
+
+/// 81 câmeras a empurrar quadros não põem nada na fila da tela: nenhum `post`, nenhum acorde
+/// comum (o `PostMessage` do Windows, que passa na frente do mouse) e um só acorde de quadro
+/// enquanto a tela anda (ela lê os quadros no ritmo dela). Antes, cada player postava até ser atendido: 81 mensagens por
+/// volta, com a tela ocupada sempre uma na fila, e o clique e as janelas esperando.
+#[test]
+fn many_cameras_wake_the_screen_once_per_drawn_frame() {
+    let mut ui = Ui::new();
+    let form = ui.add_root(Form::new("Câmeras", 1280.0, 800.0));
+    let players: Vec<ComponentId> = (0..81)
+        .map(|i| {
+            let p = ui.add(VideoPlayer::default(), form);
+            ui.control_mut(p).unwrap().set_position((i % 9) as f32 * 140.0, (i / 9) as f32 * 88.0).set_size(130.0, 80.0);
+            p
+        })
+        .collect();
+    ui.show(form).unwrap();
+    ui.update_layout();
+    let _ = ui.take_frame(form);
+    let (wakes, frame_wakes) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let w = wakes.clone();
+    ui.set_wake(Arc::new(move || {
+        w.fetch_add(1, Ordering::SeqCst);
+    }));
+    let w = frame_wakes.clone();
+    ui.set_frame_wake(Arc::new(move || {
+        w.fetch_add(1, Ordering::SeqCst);
+    }));
+    let push_all = |ui: &Ui, rounds: usize| {
+        let threads: Vec<_> = players
+            .iter()
+            .map(|&p| {
+                let sink = VideoPlayer::sink(ui, p).unwrap();
+                std::thread::spawn(move || {
+                    for i in 0..rounds {
+                        sink.push_frame(frame(i as f64 / 15.0));
+                    }
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+    };
+    push_all(&ui, 30);
+    assert_eq!(wakes.load(Ordering::SeqCst), 0, "nenhum acorde comum pelos quadros");
+    assert_eq!(frame_wakes.load(Ordering::SeqCst), 1, "um acorde de quadro só");
+    // A tela lê as marcas: os 81 players, e nada na fila.
+    assert!(ui.take_ready_frames());
+    assert_eq!(ui.process_posted(), 0);
+    match ui.take_frame(form) {
+        FrameDamage::Parts { areas, .. } => assert!(!areas.is_empty(), "as áreas dos players"),
+        FrameDamage::Whole => {}
+    }
+    // Mais quadros antes de a tela desenhar: só marcam.
+    push_all(&ui, 30);
+    assert_eq!(frame_wakes.load(Ordering::SeqCst), 1, "sem quadro desenhado, nenhum acorde novo");
+    // A tela desenhou com quadros esperando: ela está andando e os lê na próxima volta, no ritmo
+    // dela, sem acorde (acordar já seria pintar a cada quadro que chega).
+    ui.frame_drawn();
+    assert_eq!(frame_wakes.load(Ordering::SeqCst), 1);
+    assert!(ui.has_ready_frames());
+    assert!(ui.take_ready_frames());
+    // Lidos e desenhados, sem quadro novo: o próximo quadro acorda de novo, uma vez.
+    let _ = ui.take_frame(form);
+    ui.frame_drawn();
+    assert_eq!(frame_wakes.load(Ordering::SeqCst), 1);
+    push_all(&ui, 5);
+    assert_eq!(frame_wakes.load(Ordering::SeqCst), 2);
+    assert_eq!(wakes.load(Ordering::SeqCst), 0);
 }
 
 #[test]

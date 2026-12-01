@@ -29,5 +29,48 @@
     "d2d_0":       { "ocupada": 99.9, "esperando_o_present": 76.4, "criar_bitmap_por_quadro": 12.3 },
     "d2d_15":      { "ocupada": 17.3, "criar_bitmap_por_quadro": 67.0, "alocacao_na_placa": 25.9, "liberar_o_quadro": 10.8, "esperando_o_present": 5.7 }
   },
-  "teste": "cargo test -p aylis-platform-winit --features cpu --test input_under_posts (81 threads postando a cada 2 ms; o soltar em menos de 100 ms): antes, nenhum dos 5 cliques chegou em 10 s (o teste falha); depois, 0,8 a 1,8 ms em debug"
+  "teste": "cargo test -p aylis-platform-winit --features cpu --test input_under_posts (81 threads postando a cada 2 ms; o soltar em menos de 100 ms): antes, nenhum dos 5 cliques chegou em 10 s (o teste falha); depois, 0,8 a 1,8 ms em debug",
+  "tela_ocupada_01_12": {
+    "_sobre": "A entrada e as janelas com a thread da tela ocupada (01/12), o desenho novo. 'antes': a 0.14.0 (fc8117f2): cada quadro de vídeo virava um aviso postado (PostMessage, que o Windows entrega antes da entrada), e as janelas, os timers e o resto do about_to_wait esperavam a fila vazia. 'depois': a tela puxa os quadros no ritmo dela (Poster::frame_ready, sem post por quadro), o acorde dos quadros é um WM_PAINT (prioridade baixa), o acorde comum não roda o trabalho nem pinta com entrada na fila, e as janelas e o idle_work rodam também fora do about_to_wait. Release, Direct2D, mouse de verdade (SendInput), na máquina do autor (16 núcleos, monitor de 160 Hz). Os tempos de clique incluem a espera de uma pintura em andamento.",
+    "app_81_cameras_custo_18": {
+      "_sobre": "Um app de 81 câmeras sintéticas (44 de 704x480, 35 de 1280x720, uma de 1920x1080 e uma de 1024x768, 15 qps, cada uma no seu tempo), a pintura da grade gastando 18 ms na thread da tela, uma janela extra de barra própria aberta por um botão. 'cliques_ms': do SendInput ao pointer_down na grade (lido do log do app, conferido a cada 2 ms). 'nasceu_ms': do show ao on_window_created; 'janela_na_tela_ms': do clique no botão até a janela visível e não encoberta; 'sumiu_ms': do clique em Fechar até a janela sair da tela. Pior caso: a mesma cena com a pintura em 40 ms, com 196 câmeras, e com o processo preso a 2 núcleos (ProcessorAffinity).",
+      "antes": { "cliques_ms": [null, null, null, null, null], "nota": "nenhum clique chegou em 10 s (duas rodadas); o botão de abrir a janela também não, e a janela nunca foi pedida" },
+      "depois": [
+        { "cliques_ms": [7, 1, 1, 1, 2], "nasceu_ms": 11, "janela_na_tela_ms": 30, "arrastada_pela_barra": true, "sumiu_ms": 63 },
+        { "cliques_ms": [7, 1, 1, 1, 1], "nasceu_ms": 11, "janela_na_tela_ms": 61, "arrastada_pela_barra": true, "sumiu_ms": 30 },
+        { "cliques_ms": [48, 1, 1, 1, 1], "nasceu_ms": 12, "janela_na_tela_ms": 31, "arrastada_pela_barra": true, "sumiu_ms": 62 }
+      ],
+      "pior_caso_depois": {
+        "custo_40": { "cliques_ms": [112, 2, 1, 1, 1], "nasceu_ms": 11, "janela_na_tela_ms": 78, "arrastada_pela_barra": true, "sumiu_ms": 46 },
+        "196_cameras": { "cliques_ms": [265, 62, 62, 62, 32], "nasceu_ms": 12, "janela_na_tela_ms": 234, "arrastada_pela_barra": true, "sumiu_ms": 107 },
+        "2_nucleos": { "cliques_ms": [64, 1, 1, 1, 16], "nasceu_ms": 13, "janela_na_tela_ms": 79, "arrastada_pela_barra": true, "sumiu_ms": 45 },
+        "2_nucleos_196_cameras_custo_40": { "cliques_ms": [1087, 16, 219, 1, 234], "nasceu_ms": 18, "janela_na_tela_ms": 913, "arrastada_pela_barra": false, "sumiu_ms": 608, "nota": "os 196 produtores sintéticos copiam ~8 GB/s de quadros e disputam os 2 núcleos com a thread da tela; o arrasto de 300 ms do roteiro terminou antes de o apertar ser atendido" }
+      }
+    },
+    "teste_busy_ui_thread": {
+      "_sobre": "cargo test --release -p aylis-media --features real-input --test busy_ui_thread: as mesmas 81 câmeras e o mesmo custo; 4 cliques na faixa livre, depois show, arrastar pela TitleBar e close de uma segunda janela. Limites: clique 300 ms, janela 2 s. O primeiro clique inclui a ativação da janela.",
+      "antes": { "apertar_ms": "nenhum em 10 s", "soltar_ms": "nenhum em 10 s", "janela_apareceu": "não em 10 s", "andou": false },
+      "depois": { "apertar_ms": [103.2, 26.4, 36.6, 25.1], "soltar_ms": [14.4, 9.9, 9.7, 5.4], "apareceu_ms": 80.8, "sumiu_ms": 20.6, "andou": true }
+    },
+    "teste_busy_windows": {
+      "_sobre": "cargo test --release -p aylis-media --test busy_windows (no test-all, sem mouse): a mesma cena; três show/close, Maximize/Restore, um set_timeout de 50 ms e as pinturas da grade por segundo.",
+      "antes": { "apareceu_ms": [null, null, null], "nota": "a janela do show não apareceu em 10 s nas três rodadas" },
+      "depois": { "apareceu_ms": [55.6, 58.1, 51.5], "sumiu_ms": [39.5, 28.0, 24.1], "maximize_ms": 124.6, "restore_ms": 2.0, "timer_50_ms": 60.2, "pinturas_por_s": 18.0 }
+    },
+    "many_videos": {
+      "_sobre": "many_videos (quadros de 320x180). 'acordes': o 'waker (bomba)' do AYLIS_WAKE_TRACE por segundo; 'pinturas': os quadros pintados ('pintado' depois; antes, o 'quadro', que era só pintura); 'cpu': o processo em % de um núcleo, 8 s depois de 5 s no ar, duas rodadas.",
+      "81_15": { "antes": { "acordes": [912, 927], "pinturas": [156, 152], "cpu": [51.5, 34.7] }, "depois": { "acordes": [0, 0], "pinturas": [153, 153], "cpu": [33.7, 31.2] } },
+      "81_15_max_paint_rate_15": { "antes": { "acordes": [908, 898], "pinturas": [15, 15], "cpu": [37.7, 28.3] }, "depois": { "acordes": [0, 0], "pinturas": [15, 15], "cpu": [19.5, 24.8] } },
+      "81_15_custo_18": { "antes": { "acordes": [332, 328], "pinturas": [74, 74] }, "depois": { "acordes": [0, 0], "pinturas": [78, 78] } },
+      "200_30": { "depois": { "acordes": [0, 0], "pinturas": [149, 150] } },
+      "cliques_depois": {
+        "81_15_custo_0": { "apertar_p50_ms": 0.52, "apertar_max_ms": 8.23, "soltar_p50_ms": 1.22, "soltar_max_ms": 1.55, "perdidos": 0 },
+        "81_60_custo_0": { "apertar_p50_ms": 1.97, "apertar_max_ms": 2.9, "soltar_p50_ms": 0.76, "soltar_max_ms": 4.03, "perdidos": 0 },
+        "200_30_custo_0": { "apertar_p50_ms": 0.96, "apertar_max_ms": 5.41, "soltar_p50_ms": 1.79, "soltar_max_ms": 3.13, "perdidos": 0 },
+        "81_15_custo_18_janelas_2": { "apertar_p50_ms": 0.62, "apertar_max_ms": 18.5, "soltar_p50_ms": 11.64, "soltar_max_ms": 14.47, "aparecer_max_ms": 30.48, "sumir_max_ms": 2.66, "arrastadas": 2, "perdidos": 0 }
+      },
+      "arrasto_da_janela_pelo_sistema_5_s": { "_sobre": "81 15 0: a barra de título do sistema apertada e o mouse indo e vindo por 5 s; uma linha do AYLIS_WAKE_TRACE cobre o laço do Windows inteiro (~5,3 s)", "antes": { "pinturas": 823 }, "depois": { "pinturas": 671 } },
+      "mouse_correndo_sobre_a_janela": { "antes": { "pinturas_por_s": "152 a 159" }, "depois": { "pinturas_por_s": "151 a 163" } }
+    }
+  }
 }

@@ -624,6 +624,19 @@ fn run_on(
     }));
     #[cfg(windows)]
     win32::set_wake(ui.poster(), event_loop.create_proxy());
+    // Os quadros novos de vídeo e câmera (`Poster::frame_ready`) acordam pelo `WM_PAINT`, que não
+    // passa na frente da entrada; sem janela na tela, pelo acorde comum.
+    #[cfg(windows)]
+    {
+        let proxy = std::sync::Mutex::new(event_loop.create_proxy());
+        ui.set_frame_wake(std::sync::Arc::new(move || {
+            if !win32::wake_for_frames()
+                && let Ok(p) = proxy.lock()
+            {
+                let _ = p.send_event(());
+            }
+        }));
+    }
     let pump = make_pump(Waker { poster: ui.poster() });
     // iOS: o teclado mudou de tamanho, a área segura muda junto.
     #[cfg(target_os = "ios")]
@@ -771,6 +784,7 @@ fn run_on(
         pump,
         woken: false,
         posted_at: 0.0,
+        idle_at: 0.0,
         wakes: setting("AYLIS_WAKE_TRACE").filter(|v| !v.is_empty() && v != "0").map(|_| WakeTrace::default()),
         display_hz: std::cell::Cell::new(None),
         #[cfg(web)]
@@ -1062,6 +1076,9 @@ struct App {
     woken: bool,
     /// Quando o trabalho de outras threads rodou pela última vez (segundos desde `started`).
     posted_at: f64,
+    /// Quando o trabalho da fila vazia (`idle_work`) rodou pela última vez (segundos desde
+    /// `started`).
+    idle_at: f64,
     /// `AYLIS_WAKE_TRACE`: por que o laço acordou, contado por segundo (para achar o que
     /// gasta CPU com o app parado).
     wakes: Option<WakeTrace>,
@@ -1319,6 +1336,10 @@ impl App {
         }
         self.ui.frame_cost_measured(elapsed / 1000.0);
         self.ui.frame_drawn();
+        // O `AYLIS_WAKE_TRACE`: os quadros pintados de fato (o "quadro" conta os pedidos).
+        if let Some(w) = self.wakes.as_mut() {
+            w.count("pintado");
+        }
         // A janela mostrada encoberta aparece já com este quadro.
         #[cfg(windows)]
         if let Some(w) = self.windows.get_mut(index).filter(|w| w.uncloak_after_draw) {
@@ -1368,20 +1389,333 @@ impl App {
     /// fila do sistema ou quando já espera um quadro do monitor: numa enxurrada de entrada (o
     /// mouse de 1000 Hz arrastando) e no laço do Windows ao arrastar a borda (que não chama o
     /// `about_to_wait`), os vídeos e o backend continuam andando, um quadro por vez, e a
-    /// entrada continua passando entre um e outro. Depois, pinta se falta um quadro.
-    fn run_posted_if_due(&mut self, event_loop: &ActiveEventLoop) {
+    /// entrada continua passando entre um e outro. Depois, as janelas acompanham os forms
+    /// (`sync_window_changes`) e pinta se falta um quadro.
+    ///
+    /// No Windows, a vez do acorde (`Turn::Woken`) nunca roda o trabalho com entrada na fila,
+    /// nem depois de um quadro: rodar desliga o acorde pendente, o próximo `post` de um vídeo
+    /// posta outro, e o Windows entrega a mensagem postada antes da entrada. Com a thread da
+    /// tela ocupada (~18 ms por volta), o acorde sempre vencia, e o clique ficava na fila por
+    /// dezenas de segundos. Sem rodar, o acorde fica pendente, nada novo é postado, e a entrada
+    /// vem na volta seguinte; o trabalho roda depois dela (`Turn::Input`), no `about_to_wait` ou
+    /// pelo timer de `win32::wake_after_input` (num laço do sistema, como o de um menu).
+    fn run_posted_if_due(&mut self, event_loop: &ActiveEventLoop, turn: Turn) {
+        // A vez do acorde deu lugar à entrada: nem o quadro sai aqui (ele sai na vez da
+        // entrada, logo depois), para o clique não esperar uma pintura inteira.
+        let mut yielded = false;
         if self.woken {
             let waited = self.started.elapsed().as_secs_f64() - self.posted_at;
-            if !input_waiting() || waited >= self.frame_interval() {
+            let patient = cfg!(windows) && turn == Turn::Woken;
+            if !input_waiting() || (!patient && waited >= self.frame_interval()) {
                 self.run_posted();
                 if self.ui.close_requested() {
                     event_loop.exit();
                     return;
                 }
+            } else if patient {
+                yielded = true;
+                #[cfg(windows)]
+                win32::wake_after_input();
             }
         }
+        // No laço do sistema que move a janela, as janelas ficam para o `about_to_wait`.
+        if turn != Turn::SizeMove && self.sync_window_changes(event_loop) {
+            return;
+        }
+        // O `about_to_wait` não vem há um tempo (a fila não esvazia): o trabalho dele roda aqui,
+        // e os timers, a bandeja e o resto não ficam esperando a fila esvaziar.
+        let now = self.started.elapsed().as_secs_f64();
+        if turn != Turn::SizeMove && !yielded && self.started_once && now - self.idle_at >= IDLE_EVERY {
+            self.idle_at = now;
+            if !self.idle_work(event_loop) {
+                return;
+            }
+            // Com a fila cheia, o `ResumeTimeReached` dos quadros com hora também não vem.
+            self.paint_due_frames();
+        }
         #[cfg(not(web))]
-        self.paint_if_starved(event_loop);
+        if !yielded {
+            self.paint_if_starved(event_loop);
+        }
+        #[cfg(web)]
+        let _ = yielded;
+    }
+
+    /// As janelas acompanham os forms também fora do `about_to_wait`, que o winit só chama com a
+    /// fila vazia: com dezenas de vídeos ao vivo e a thread da tela ocupada, sempre há um acorde
+    /// novo na fila, e um form aberto ficava sem janela (o fechado, na tela) por dezenas de
+    /// segundos. Aqui: criar e destruir as janelas (`sync_windows`), o mouse que veio pela
+    /// moldura da barra própria e os pedidos à janela (`apply_window_commands`). O `StartDrag` e o
+    /// `StartResize` saem assim no próprio `pointer_down` que os pediu, com o botão ainda
+    /// apertado (o Windows não começa a mover depois que o botão foi solto). Só o que está
+    /// pendente: parado, não custa nada. Devolve `true` se o app acabou (o último form fechou).
+    fn sync_window_changes(&mut self, event_loop: &ActiveEventLoop) -> bool {
+        if !self.started_once || SINGLE_SURFACE {
+            return false; // no celular e no navegador, a tela é uma só e não fica sem o `about_to_wait`
+        }
+        let open = self.ui.open_forms();
+        let out_of_sync = open.iter().any(|&f| self.window_of(f).is_none()) || self.windows.iter().any(|w| !open.contains(&w.form));
+        if out_of_sync {
+            if open.is_empty() && !self.ui.has_tray_icon() {
+                self.quit(event_loop);
+                return true;
+            }
+            self.sync_windows(event_loop);
+        }
+        #[cfg(windows)]
+        if win32::caption_input_pending() {
+            self.caption_buttons();
+        }
+        let commands = self.ui.has_window_commands();
+        if commands {
+            self.apply_window_commands();
+        }
+        if self.ui.close_requested() {
+            self.quit(event_loop);
+            return true;
+        }
+        if out_of_sync || commands {
+            self.update_paint_target();
+        }
+        false
+    }
+
+    /// A janela que recebe o acorde dos quadros novos (no Windows, o `WM_PAINT`): a primeira na
+    /// tela e não minimizada. Sem nenhuma (o app na bandeja), os quadros acordam pelo acorde comum.
+    fn update_paint_target(&self) {
+        #[cfg(windows)]
+        {
+            let target = self.windows.iter().find(|w| !w.is_extra() && w.window.is_visible() != Some(false) && w.window.is_minimized() != Some(true));
+            win32::set_paint_target(target.map(|w| &*w.window));
+        }
+    }
+
+    /// O que o laço faz com a fila vazia (no `about_to_wait`): o trabalho de outras threads, as
+    /// janelas, os timers, a bandeja, os monitores, a barra de tarefas, o WebView. Devolve
+    /// `false` se o app acabou ou ficou sem janela (o resto do `about_to_wait` não roda).
+    ///
+    /// Também roda fora dele quando ele demora (`IDLE_EVERY`, veja `run_posted_if_due`): com a
+    /// thread da tela ocupada e outras threads postando sem parar, a fila do Windows não esvazia
+    /// e o `about_to_wait` não vinha, e com ele paravam os timers, os ícones da bandeja, o fim do
+    /// arrasto da janela, os navegadores embutidos acompanhando o layout.
+    fn idle_work(&mut self, event_loop: &ActiveEventLoop) -> bool {
+        // O trabalho de outras threads, com a entrada já atendida (veja `user_event`).
+        if self.woken {
+            self.run_posted();
+        }
+        // Sem form aberto, o app acaba, a não ser que viva na bandeja (P12).
+        if self.ui.close_requested() || (self.started_once && self.ui.open_forms().is_empty() && !self.ui.has_tray_icon()) {
+            self.quit(event_loop);
+            return false;
+        }
+        if self.started_once && !(cfg!(target_os = "android") && self.windows.is_empty()) {
+            // Forms abertos ou fechados por código (show, show_modal, close).
+            self.sync_windows(event_loop);
+        }
+        if self.windows.is_empty() {
+            return false;
+        }
+        #[cfg(windows)]
+        self.caption_buttons();
+        // O teclado preso (o `KeyboardCapture`) segue a janela em foco; os cursores de imagem
+        // pedidos no `after_input` são criados aqui (o winit pede o `ActiveEventLoop`).
+        self.sync_keyboard_capture();
+        if self.cursor_images.create_missing(event_loop) {
+            self.after_input();
+        }
+        self.settle_deactivations();
+        self.apply_window_commands();
+        self.update_paint_target();
+        self.ui.take_ready_frames();
+        self.refresh_monitors(event_loop, false);
+        // Os forms em vários monitores: viram (ou deixam de ser) uma janela por monitor.
+        if !self.span_checks.is_empty() {
+            self.check_spans(event_loop);
+        }
+        #[cfg(not(any(web, mobile)))]
+        self.placements.flush_if_due();
+        if self.ui.take_zoom_changed() {
+            for index in 0..self.windows.len() {
+                self.sync_form_size(index);
+                self.windows[index].window.request_redraw();
+            }
+            // Com outro zoom, os pedaços mudam de lugar no form.
+            let spanned: Vec<ComponentId> = self.spans.keys().copied().collect();
+            self.span_checks.extend(spanned);
+        }
+        #[cfg(windows)]
+        {
+            let windows: Vec<(ComponentId, &Window)> = self.windows.iter().filter(|w| !w.is_extra()).map(|w| (w.form, &*w.window)).collect();
+            self.taskbars.sync(&mut self.ui, &windows);
+        }
+        #[cfg(all(native_gpu, target_os = "linux"))]
+        self.follow_feedback();
+        // O tema mudou entre claro e escuro: a barra de título do sistema acompanha (J04).
+        let dark = self.ui.theme().dark;
+        for w in &mut self.windows {
+            if w.dark_title != dark {
+                w.dark_title = dark;
+                w.window.set_theme(Some(if dark { winit::window::Theme::Dark } else { winit::window::Theme::Light }));
+            }
+        }
+        // A janela de um form `dockable` foi solta: entra no destino sob o mouse, se havia.
+        #[cfg(windows)]
+        for form in win32::take_move_ends() {
+            self.ui.window_drag_end(form);
+            // Soltou a borda depois de redimensionar: o `on_resize_end`.
+            self.ui.form_resize_released(form);
+        }
+        // O mouse foi tomado no meio de um gesto (outro programa capturou, a troca de janela com
+        // o botão apertado): o soltar não vai chegar, e o arrasto acaba como no Esc.
+        #[cfg(windows)]
+        for form in win32::take_capture_losses() {
+            self.gesture_lost(form);
+        }
+        // A composição do sistema mudou: o desfoque (`WindowSettings.blur`) é refeito com um
+        // compositor novo.
+        // A sessão mudou (bloqueio, desbloqueio, a sessão remota conectando ou saindo): o
+        // `on_session_change` do `Screen`.
+        #[cfg(windows)]
+        if win32::take_session_changed() {
+            if let Some((locked, connected)) = win32::session_state() {
+                self.ui.set_system_session(locked, connected);
+            }
+        }
+        #[cfg(windows)]
+        if win32::take_composition_changed() {
+            // Os "Efeitos de transparência" podem ter mudado (o `on_transparency_change` do `Screen`).
+            if let Some(on) = win32::transparency_effects() {
+                self.ui.set_system_transparency(on);
+            }
+            if win32::reset_blurs() {
+                for index in 0..self.windows.len() {
+                    self.apply_shape(index);
+                }
+            }
+        }
+        // Outra janela sempre por cima passou à frente de um form `topmost`: o evento leva quem
+        // cobriu (o registro `TopmostLost`, em JSON).
+        #[cfg(windows)]
+        for (form, by) in win32::take_topmost_lost() {
+            if self.ui.contains(form) {
+                self.ui.fire(form, "on_topmost_lost", &aylis_core::EventArgs::Text(by));
+                self.ui.process_events();
+            }
+        }
+        // A janela HDR relê o branco do SDR e o brilho do monitor; se mudou, repinta inteira.
+        #[cfg(native_d2d)]
+        for form in win32::take_hdr_checks() {
+            let mut changed = false;
+            for w in self.windows.iter_mut().filter(|w| w.form == form) {
+                #[allow(irrefutable_let_patterns)] // quando só o Direct2D está ligado
+                if let Backend::D2d(d2d) = &mut w.backend {
+                    changed |= d2d.recheck_hdr();
+                }
+            }
+            if changed && self.ui.contains(form) {
+                self.ui.invalidate_form(form);
+            }
+        }
+        #[cfg(native_d2d)]
+        for (form, force) in win32::take_gpu_checks() {
+            // Todas as janelas do form (os pedaços de um form em vários monitores também).
+            let indices: Vec<usize> = (0..self.windows.len()).filter(|&i| self.windows[i].form == form).collect();
+            for index in indices {
+                self.follow_monitor(index, force);
+            }
+        }
+        #[cfg(native_tray)]
+        {
+            let scale = self.windows.first().map_or(1.0, |w| w.window.scale_factor() as f32);
+            let now = self.started.elapsed().as_secs_f64();
+            self.tray_next = self.trays.sync(&mut self.ui, &self.tray_proxy, now, scale);
+        }
+        #[cfg(any(native_webview, web_webview, android_webview))]
+        {
+            #[cfg_attr(not(web), allow(unused_mut))]
+            // Num form em vários monitores, os navegadores embutidos ficam na janela principal
+            // (com a origem dela no form).
+            let mut windows: Vec<(ComponentId, Rc<Window>, aylis_core::PointF, bool)> = self
+                .windows
+                .iter()
+                .filter(|w| !w.is_extra())
+                .map(|w| {
+                    let origin = match (w.span, self.spans.contains_key(&w.form)) {
+                        (Some(s), true) => {
+                            let scale = self.input_scale(self.index_of(w.window.id()).unwrap_or(0));
+                            aylis_core::PointF::new((-s.piece.origin_x as f64 / scale) as f32, (-s.piece.origin_y as f64 / scale) as f32)
+                        }
+                        _ => aylis_core::PointF::new(0.0, 0.0),
+                    };
+                    (w.form, w.window.clone(), origin, true)
+                })
+                .collect();
+            // Navegador com janelas: os forms abertos por cima ficam no canvas do principal.
+            #[cfg(web)]
+            if self.floating_mode() {
+                if let Some(w) = self.windows.first() {
+                    let (base, window) = (w.form, w.window.clone());
+                    let canvas = self.ui.control(base).map_or(aylis_core::SizeF::default(), |cb| aylis_core::SizeF::new(cb.width(), cb.height()));
+                    windows = self.floating.origins(&mut self.ui, base, canvas).into_iter().map(|(form, at, shown)| (form, window.clone(), at, shown)).collect();
+                }
+            }
+            self.native.sync(&mut self.ui, &windows);
+        }
+        // Navegador: a descrição da tela para o leitor de tela (elementos ARIA). Aqui, e não
+        // na pintura, para valer também com a aba em segundo plano (sem quadros).
+        #[cfg(web)]
+        if let Some(w) = self.windows.first() {
+            if self.web_access.is_none() {
+                use winit::platform::web::WindowExtWebSys;
+                if let Some(canvas) = w.window.canvas() {
+                    self.web_access = web_access::WebAccess::new(canvas, self.ui.poster());
+                }
+            }
+            let (form, ui, now) = (w.form, &self.ui, self.started.elapsed().as_secs_f64());
+            if let Some(a) = self.web_access.as_mut() {
+                a.update(now, || access::tree(ui, form, 1.0));
+            }
+        }
+        // Timers (on_timer) e toques longos vencidos.
+        // Timer `exact` a menos de `SPIN` do prazo: espera ativa até ele.
+        if let Some(due) = self.ui.exact_timer_due() {
+            let at = self.started + Duration::from_secs_f64(due.max(0.0));
+            if at.saturating_duration_since(Instant::now()) <= aylis_core::timing::SPIN {
+                while Instant::now() < at {
+                    std::hint::spin_loop();
+                }
+            }
+        }
+        self.ui.set_time(self.started.elapsed().as_secs_f64());
+        self.ui.run_timers();
+        // Um `on_timer` pode ter pedido para fechar: a conferência do começo já passou, e
+        // nada acordaria o laço para a próxima (o relatório do Tabernáculo, R02).
+        if self.ui.close_requested() {
+            self.quit(event_loop);
+            return false;
+        }
+        // Os pedidos à janela feitos pelos timers (o `Show` do form escondido) valem já: com as
+        // janelas escondidas, nada mais acordaria o laço para a próxima volta.
+        self.apply_window_commands();
+        true
+    }
+
+    /// Os quadros pedidos para uma hora que já chegou (o vídeo de um arquivo, o cursor piscando,
+    /// uma animação): quem pediu é marcado e a janela dele pede o quadro. Vem do
+    /// `ResumeTimeReached`, que o winit só entrega com a fila vazia, e do `idle_work`, que roda
+    /// também com ela cheia.
+    fn paint_due_frames(&mut self) {
+        let now = self.started.elapsed().as_secs_f64() + 0.001;
+        if !self.ui.next_paint_wake().is_some_and(|at| at <= now) {
+            return;
+        }
+        // Quem pediu o quadro desta hora (o vídeo, o cursor) é marcado, e só a janela dele
+        // pinta, só a área dele. Sem dono (um pedido de fora de um controle), todas, como antes.
+        let forms: Vec<ComponentId> = self.windows.iter().map(|w| w.form).collect();
+        let paint = if self.ui.take_due_frames(now) { self.ui.forms_to_paint(&forms) } else { forms };
+        for w in self.windows.iter().filter(|w| paint.contains(&w.form) && !w.is_extra()) {
+            w.window.request_redraw();
+        }
     }
 
     /// Um quadro do monitor mais rápido (o mais curto que a pintura sem fila vazia espera).
@@ -1402,6 +1736,7 @@ impl App {
     /// mesmo, no meio da entrada.
     #[cfg(not(web))]
     fn paint_if_starved(&mut self, event_loop: &ActiveEventLoop) {
+        self.ui.take_ready_frames();
         if !self.ui.needs_repaint() {
             return;
         }
@@ -1707,7 +2042,7 @@ impl ApplicationHandler for App {
 
     /// Um `Waker` (ou um `post`) acordou a interface: marca que há trabalho. Ele roda no
     /// `about_to_wait`, que só vem com a fila vazia (a entrada já atendida), ou aqui mesmo se
-    /// não há entrada esperando ou se já esperou um quadro (veja `run_posted_if_due`).
+    /// não há entrada esperando (veja `run_posted_if_due`).
     ///
     /// Rodar sempre aqui deixava a entrada para trás: no Windows, as mensagens postadas passam
     /// à frente do mouse e do teclado, e com dezenas de vídeos ao vivo sempre havia um acorde
@@ -1724,7 +2059,7 @@ impl ApplicationHandler for App {
             self.update_safe_area(index);
         }
         self.woken = true;
-        self.run_posted_if_due(event_loop);
+        self.run_posted_if_due(event_loop, Turn::Woken);
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
@@ -1795,13 +2130,13 @@ impl ApplicationHandler for App {
                 self.window_resized(index);
                 // Arrastando a borda, o Windows fica no laço dele e o `about_to_wait` não vem.
                 if self.woken {
-                    self.run_posted_if_due(event_loop);
+                    self.run_posted_if_due(event_loop, Turn::SizeMove);
                 }
             }
             WindowEvent::Moved(_) => {
                 // Arrastando a janela, o Windows fica no laço dele e o `about_to_wait` não vem.
                 if self.woken {
-                    self.run_posted_if_due(event_loop);
+                    self.run_posted_if_due(event_loop, Turn::SizeMove);
                 }
                 self.store_placement(index);
                 self.follow_monitor(index, false);
@@ -1818,6 +2153,18 @@ impl ApplicationHandler for App {
                 if let Some(w) = self.wakes.as_mut() {
                     w.count("quadro");
                 }
+                // Os quadros de vídeo novos entram neste quadro (o `WM_PAINT` é o acorde deles). Os
+                // de outras janelas só ficam marcados: o quadro delas sai no ritmo do monitor, pelo
+                // `about_to_wait` (pedir já faria pintar a cada quadro que chega).
+                self.ui.take_ready_frames();
+                // Acordada só pelos quadros antes de dar um quadro do monitor: marca e deixa a
+                // pintura para a vez dela (o `about_to_wait` espera o `frame_due`). Sem isso, com
+                // pinturas baratas, a tela pintava a cada quadro que chegava (~1.000 por segundo
+                // com 81 câmeras), e não a cada quadro do monitor.
+                #[cfg(windows)]
+                if win32::take_frames_paint() && self.frame_due().is_some() {
+                    return;
+                }
                 if let Err(e) = self.redraw(index) {
                     self.fail(event_loop, e);
                 }
@@ -1832,7 +2179,7 @@ impl ApplicationHandler for App {
             }
             other => {
                 self.handle_input(index, &other);
-                self.run_posted_if_due(event_loop);
+                self.run_posted_if_due(event_loop, Turn::Input);
             }
         }
     }
@@ -1858,18 +2205,7 @@ impl ApplicationHandler for App {
             // Só um quadro pedido na pintura (o cursor piscando) repinta; um timer vencido roda no
             // about_to_wait e pede repintura se mudar algo (repintar a cada tique de um timer
             // deixava o app parado gastando CPU).
-            let now = self.started.elapsed().as_secs_f64() + 0.001;
-            let due = self.ui.next_paint_wake().is_some_and(|at| at <= now);
-            if due {
-                // Quem pediu o quadro desta hora (o vídeo, o cursor) é marcado, e só a janela
-                // dele pinta, só a área dele. Sem dono (um pedido de fora de um controle),
-                // todas, como antes.
-                let forms: Vec<ComponentId> = self.windows.iter().map(|w| w.form).collect();
-                let paint = if self.ui.take_due_frames(now) { self.ui.forms_to_paint(&forms) } else { forms };
-                for w in self.windows.iter().filter(|w| paint.contains(&w.form) && !w.is_extra()) {
-                    w.window.request_redraw();
-                }
-            }
+            self.paint_due_frames();
         }
     }
 
@@ -1897,202 +2233,10 @@ impl ApplicationHandler for App {
         if let Some(w) = self.wakes.as_mut() {
             w.report(&self.ui);
         }
-        // O trabalho de outras threads, com a entrada já atendida (veja `user_event`).
-        if self.woken {
-            self.run_posted();
-        }
-        // Sem form aberto, o app acaba, a não ser que viva na bandeja (P12).
-        if self.ui.close_requested() || (self.started_once && self.ui.open_forms().is_empty() && !self.ui.has_tray_icon()) {
-            self.quit(event_loop);
+        self.idle_at = self.started.elapsed().as_secs_f64();
+        if !self.idle_work(event_loop) {
             return;
         }
-        if self.started_once && !(cfg!(target_os = "android") && self.windows.is_empty()) {
-            // Forms abertos ou fechados por código (show, show_modal, close).
-            self.sync_windows(event_loop);
-        }
-        if self.windows.is_empty() {
-            return;
-        }
-        #[cfg(windows)]
-        self.caption_buttons();
-        // O teclado preso (o `KeyboardCapture`) segue a janela em foco; os cursores de imagem
-        // pedidos no `after_input` são criados aqui (o winit pede o `ActiveEventLoop`).
-        self.sync_keyboard_capture();
-        if self.cursor_images.create_missing(event_loop) {
-            self.after_input();
-        }
-        self.settle_deactivations();
-        self.apply_window_commands();
-        self.refresh_monitors(event_loop, false);
-        // Os forms em vários monitores: viram (ou deixam de ser) uma janela por monitor.
-        if !self.span_checks.is_empty() {
-            self.check_spans(event_loop);
-        }
-        #[cfg(not(any(web, mobile)))]
-        self.placements.flush_if_due();
-        if self.ui.take_zoom_changed() {
-            for index in 0..self.windows.len() {
-                self.sync_form_size(index);
-                self.windows[index].window.request_redraw();
-            }
-            // Com outro zoom, os pedaços mudam de lugar no form.
-            let spanned: Vec<ComponentId> = self.spans.keys().copied().collect();
-            self.span_checks.extend(spanned);
-        }
-        #[cfg(windows)]
-        {
-            let windows: Vec<(ComponentId, &Window)> = self.windows.iter().filter(|w| !w.is_extra()).map(|w| (w.form, &*w.window)).collect();
-            self.taskbars.sync(&mut self.ui, &windows);
-        }
-        #[cfg(all(native_gpu, target_os = "linux"))]
-        self.follow_feedback();
-        // O tema mudou entre claro e escuro: a barra de título do sistema acompanha (J04).
-        let dark = self.ui.theme().dark;
-        for w in &mut self.windows {
-            if w.dark_title != dark {
-                w.dark_title = dark;
-                w.window.set_theme(Some(if dark { winit::window::Theme::Dark } else { winit::window::Theme::Light }));
-            }
-        }
-        // A janela de um form `dockable` foi solta: entra no destino sob o mouse, se havia.
-        #[cfg(windows)]
-        for form in win32::take_move_ends() {
-            self.ui.window_drag_end(form);
-            // Soltou a borda depois de redimensionar: o `on_resize_end`.
-            self.ui.form_resize_released(form);
-        }
-        // O mouse foi tomado no meio de um gesto (outro programa capturou, a troca de janela com
-        // o botão apertado): o soltar não vai chegar, e o arrasto acaba como no Esc.
-        #[cfg(windows)]
-        for form in win32::take_capture_losses() {
-            self.gesture_lost(form);
-        }
-        // A composição do sistema mudou: o desfoque (`WindowSettings.blur`) é refeito com um
-        // compositor novo.
-        // A sessão mudou (bloqueio, desbloqueio, a sessão remota conectando ou saindo): o
-        // `on_session_change` do `Screen`.
-        #[cfg(windows)]
-        if win32::take_session_changed() {
-            if let Some((locked, connected)) = win32::session_state() {
-                self.ui.set_system_session(locked, connected);
-            }
-        }
-        #[cfg(windows)]
-        if win32::take_composition_changed() {
-            // Os "Efeitos de transparência" podem ter mudado (o `on_transparency_change` do `Screen`).
-            if let Some(on) = win32::transparency_effects() {
-                self.ui.set_system_transparency(on);
-            }
-            if win32::reset_blurs() {
-                for index in 0..self.windows.len() {
-                    self.apply_shape(index);
-                }
-            }
-        }
-        // Outra janela sempre por cima passou à frente de um form `topmost`: o evento leva quem
-        // cobriu (o registro `TopmostLost`, em JSON).
-        #[cfg(windows)]
-        for (form, by) in win32::take_topmost_lost() {
-            if self.ui.contains(form) {
-                self.ui.fire(form, "on_topmost_lost", &aylis_core::EventArgs::Text(by));
-                self.ui.process_events();
-            }
-        }
-        // A janela HDR relê o branco do SDR e o brilho do monitor; se mudou, repinta inteira.
-        #[cfg(native_d2d)]
-        for form in win32::take_hdr_checks() {
-            let mut changed = false;
-            for w in self.windows.iter_mut().filter(|w| w.form == form) {
-                #[allow(irrefutable_let_patterns)] // quando só o Direct2D está ligado
-                if let Backend::D2d(d2d) = &mut w.backend {
-                    changed |= d2d.recheck_hdr();
-                }
-            }
-            if changed && self.ui.contains(form) {
-                self.ui.invalidate_form(form);
-            }
-        }
-        #[cfg(native_d2d)]
-        for (form, force) in win32::take_gpu_checks() {
-            // Todas as janelas do form (os pedaços de um form em vários monitores também).
-            let indices: Vec<usize> = (0..self.windows.len()).filter(|&i| self.windows[i].form == form).collect();
-            for index in indices {
-                self.follow_monitor(index, force);
-            }
-        }
-        #[cfg(native_tray)]
-        {
-            let scale = self.windows.first().map_or(1.0, |w| w.window.scale_factor() as f32);
-            let now = self.started.elapsed().as_secs_f64();
-            self.tray_next = self.trays.sync(&mut self.ui, &self.tray_proxy, now, scale);
-        }
-        #[cfg(any(native_webview, web_webview, android_webview))]
-        {
-            #[cfg_attr(not(web), allow(unused_mut))]
-            // Num form em vários monitores, os navegadores embutidos ficam na janela principal
-            // (com a origem dela no form).
-            let mut windows: Vec<(ComponentId, Rc<Window>, aylis_core::PointF, bool)> = self
-                .windows
-                .iter()
-                .filter(|w| !w.is_extra())
-                .map(|w| {
-                    let origin = match (w.span, self.spans.contains_key(&w.form)) {
-                        (Some(s), true) => {
-                            let scale = self.input_scale(self.index_of(w.window.id()).unwrap_or(0));
-                            aylis_core::PointF::new((-s.piece.origin_x as f64 / scale) as f32, (-s.piece.origin_y as f64 / scale) as f32)
-                        }
-                        _ => aylis_core::PointF::new(0.0, 0.0),
-                    };
-                    (w.form, w.window.clone(), origin, true)
-                })
-                .collect();
-            // Navegador com janelas: os forms abertos por cima ficam no canvas do principal.
-            #[cfg(web)]
-            if self.floating_mode() {
-                if let Some(w) = self.windows.first() {
-                    let (base, window) = (w.form, w.window.clone());
-                    let canvas = self.ui.control(base).map_or(aylis_core::SizeF::default(), |cb| aylis_core::SizeF::new(cb.width(), cb.height()));
-                    windows = self.floating.origins(&mut self.ui, base, canvas).into_iter().map(|(form, at, shown)| (form, window.clone(), at, shown)).collect();
-                }
-            }
-            self.native.sync(&mut self.ui, &windows);
-        }
-        // Navegador: a descrição da tela para o leitor de tela (elementos ARIA). Aqui, e não
-        // na pintura, para valer também com a aba em segundo plano (sem quadros).
-        #[cfg(web)]
-        if let Some(w) = self.windows.first() {
-            if self.web_access.is_none() {
-                use winit::platform::web::WindowExtWebSys;
-                if let Some(canvas) = w.window.canvas() {
-                    self.web_access = web_access::WebAccess::new(canvas, self.ui.poster());
-                }
-            }
-            let (form, ui, now) = (w.form, &self.ui, self.started.elapsed().as_secs_f64());
-            if let Some(a) = self.web_access.as_mut() {
-                a.update(now, || access::tree(ui, form, 1.0));
-            }
-        }
-        // Timers (on_timer) e toques longos vencidos.
-        // Timer `exact` a menos de `SPIN` do prazo: espera ativa até ele.
-        if let Some(due) = self.ui.exact_timer_due() {
-            let at = self.started + Duration::from_secs_f64(due.max(0.0));
-            if at.saturating_duration_since(Instant::now()) <= aylis_core::timing::SPIN {
-                while Instant::now() < at {
-                    std::hint::spin_loop();
-                }
-            }
-        }
-        self.ui.set_time(self.started.elapsed().as_secs_f64());
-        self.ui.run_timers();
-        // Um `on_timer` pode ter pedido para fechar: a conferência do começo já passou, e
-        // nada acordaria o laço para a próxima (o relatório do Tabernáculo, R02).
-        if self.ui.close_requested() {
-            self.quit(event_loop);
-            return;
-        }
-        // Os pedidos à janela feitos pelos timers (o `Show` do form escondido) valem já: com as
-        // janelas escondidas, nada mais acordaria o laço para a próxima volta.
-        self.apply_window_commands();
         if let Some(at) = self.frame_due().filter(|_| self.ui.needs_repaint()) {
             // Limite de FPS: espera a vez do próximo quadro.
             event_loop.set_control_flow(ControlFlow::WaitUntil(at));
@@ -2131,6 +2275,22 @@ impl ApplicationHandler for App {
             }
         }
     }
+}
+
+/// O mais que o trabalho da fila vazia (`App::idle_work`) espera o `about_to_wait`: depois disso,
+/// roda na vez seguinte de um acorde ou de uma entrada (segundos).
+const IDLE_EVERY: f64 = 0.1;
+
+/// Quem deu a vez de rodar o trabalho de outras threads (`App::run_posted_if_due`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Turn {
+    /// Um acorde (`user_event`): no Windows, espera a entrada que estiver na fila.
+    Woken,
+    /// Uma entrada atendida (mouse, teclado, toque, foco).
+    Input,
+    /// A janela mudou de lugar ou de tamanho (no Windows, pode ser o laço do sistema que a move:
+    /// as janelas ficam para o `about_to_wait`).
+    SizeMove,
 }
 
 /// Há entrada (mouse, teclado, toque) esperando na fila da thread. No Windows pergunta ao
