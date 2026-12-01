@@ -1,9 +1,9 @@
 // Gerado pelo Aylis: guarda a página no navegador para abrir rápido (e sem rede).
 const SCOPE = self.registration.scope;
 const PREFIX = "aylis:" + SCOPE + ":";
-const CACHE = PREFIX + "b7d01a21dd";
+const CACHE = PREFIX + "0a07b9fee7";
 // A página (a pasta, com a barra no fim) e o que ela carrega antes de desenhar.
-const PRECACHE = ["./", "./pkg/aylis_demos-b7d01a21dd.js", "./pkg/aylis_demos_bg-b7d01a21dd.wasm"];
+const PRECACHE = ["./", "./pkg/aylis_demos-0a07b9fee7.js", "./pkg/aylis_demos_bg-0a07b9fee7.wasm"];
 // Com o hash no nome: o conteúdo nunca muda.
 const IMMUTABLE = /-[0-9a-f]{10}\.(js|wasm)$/;
 
