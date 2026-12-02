@@ -60,6 +60,32 @@ pub(crate) fn register(scheme: &str, description: &str) -> Result<(), String> {
     if ok { Ok(()) } else { Err("o xdg-mime não está instalado (xdg-utils)".into()) }
 }
 
+/// O prefixo abre outro programa que ainda existe? O `.desktop` escolhido pelo `xdg-mime`
+/// (nas pastas do usuário e do sistema) e o programa do `Exec` dele (caminho ou no `PATH`).
+pub(crate) fn taken(scheme: &str) -> bool {
+    let Ok(out) = Command::new("xdg-mime").args(["query", "default", &format!("x-scheme-handler/{scheme}")]).output() else { return false };
+    let name = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if name.is_empty() || name == desktop_name(scheme) || name.contains('/') {
+        return false;
+    }
+    let data_dirs = std::env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".into());
+    let dirs = applications().into_iter().chain(data_dirs.split(':').filter(|d| !d.is_empty()).map(|d| PathBuf::from(d).join("applications")));
+    let Some(text) = dirs.map(|d| d.join(&name)).find_map(|p| std::fs::read_to_string(p).ok()) else { return false };
+    let Some(exec) = text.lines().find_map(|l| l.strip_prefix("Exec=")) else { return false };
+    let exec = exec.trim();
+    let program = match exec.strip_prefix('"') {
+        Some(rest) => rest.split('"').next().unwrap_or_default().replace("\\\\", "\\"),
+        None => exec.split(' ').next().unwrap_or_default().to_string(),
+    };
+    if program.is_empty() {
+        return false;
+    }
+    if program.contains('/') {
+        return std::path::Path::new(&program).exists();
+    }
+    std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|d| d.join(&program).exists()))
+}
+
 /// O prefixo abre este executável?
 pub(crate) fn registered(scheme: &str) -> bool {
     let Ok(out) = Command::new("xdg-mime").args(["query", "default", &format!("x-scheme-handler/{scheme}")]).output() else { return false };

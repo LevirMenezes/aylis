@@ -33,7 +33,7 @@ fn extension(file: &str) -> String {
 }
 
 /// Extensões que são só áudio: o `VideoPlayer` toca sem procurar imagem.
-const AUDIO_ONLY: [&str; 9] = ["mp3", "wav", "flac", "ogg", "oga", "opus", "m4a", "aac", "wma"];
+const AUDIO_ONLY: [&str; 10] = ["mp3", "wav", "flac", "ogg", "oga", "opus", "m4a", "aac", "wma", "weba"];
 
 /// O que a abertura em segundo plano do [`VideoPlayer`] entrega.
 struct Opened {
@@ -102,7 +102,7 @@ impl Listeners {
 pub struct MediaPlayer {
     /// Arquivo do aplicativo (`assets/audio/aviso.mp3`) ou caminho no disco.
     pub file: String,
-    /// O volume, de 0 (mudo) a 1 (o máximo).
+    /// O volume, de 0 (mudo) a 2 (o dobro): 1 é o volume do arquivo.
     pub volume: f32,
     /// Volta ao começo ao terminar, sem parar.
     pub looping: bool,
@@ -112,6 +112,9 @@ pub struct MediaPlayer {
     /// e atraso (a lista de [`crate::OUTPUT_SPEC_RECORD`]: `[{"name": "Alto-falantes"},
     /// {"name": "Fone BT", "volume": 0.8, "delay_ms": 180}]`). Veja [`crate::AudioOutput`].
     pub output: String,
+    /// A velocidade, de 0,25 a 3 (1: a normal; 2: o dobro), com o tom preservado. A `position`
+    /// fica no tempo do arquivo.
+    pub rate: f32,
     player: Option<AudioPlayer>,
     loaded: String,
     /// O arquivo que está abrindo em segundo plano (a saída de áudio pode levar segundos).
@@ -129,6 +132,7 @@ impl Default for MediaPlayer {
             looping: false,
             autoplay: false,
             output: String::new(),
+            rate: 1.0,
             player: None,
             loaded: String::new(),
             opening: None,
@@ -147,6 +151,7 @@ impl MediaPlayer {
         let Some(p) = &self.player else { return };
         match name {
             "volume" => p.set_volume(self.volume),
+            "rate" => p.set_rate(f64::from(self.rate)),
             "looping" => p.set_looping(self.looping),
             "output" => p.set_outputs(parse_outputs(&self.output)),
             "file" => self.player = None,
@@ -201,6 +206,7 @@ impl MediaPlayer {
             Ok(player) => {
                 player.set_volume(m.volume);
                 player.set_looping(m.looping);
+                player.set_rate(f64::from(m.rate));
                 m.listeners.attach(&player);
                 m.player = Some(player);
                 m.loaded = file.clone();
@@ -288,6 +294,7 @@ impl MediaPlayer {
         if let Some(m) = ui.get_mut::<MediaPlayer>(id) {
             player.set_volume(m.volume);
             player.set_looping(m.looping);
+            player.set_rate(f64::from(m.rate));
             m.listeners.attach(&player);
             m.player = Some(player);
             m.loaded = file.clone();
@@ -375,7 +382,8 @@ impl Component for MediaPlayer {
         volume: f32 => "Behavior",
         looping: bool => "Behavior",
         autoplay: bool => "Behavior",
-        output: String as RecordList(&crate::OUTPUT_SPEC_RECORD) => "Behavior";
+        output: String as RecordList(&crate::OUTPUT_SPEC_RECORD) => "Behavior",
+        rate: f32 => "Behavior";
         events: on_ready: (), on_end: (), on_error: String;
         on_set: sync
     }
@@ -420,9 +428,9 @@ impl Clock {
         if self.playing { self.base + (now - self.started).max(0.0) * self.speed() } else { self.base }
     }
 
-    /// O som acompanha só na velocidade normal; fora dela fica parado.
+    /// O som acompanha de 0,25x a 3x, com o tom preservado; fora disso fica parado.
     fn audio_follows(&self) -> bool {
-        (self.speed() - 1.0).abs() < 1e-6
+        (crate::stretch::TimeStretch::MIN_RATE..=crate::stretch::TimeStretch::MAX_RATE).contains(&self.speed())
     }
 }
 
@@ -444,7 +452,7 @@ pub struct VideoPlayer {
     pub autoplay: bool,
     /// Volta ao começo ao terminar, sem parar.
     pub looping: bool,
-    /// O volume, de 0 (mudo) a 1 (o máximo).
+    /// O volume, de 0 (mudo) a 2 (o dobro): 1 é o volume do arquivo; no navegador, até 1.
     pub volume: f32,
     /// Sem som, sem perder o `volume`.
     pub muted: bool,
@@ -453,9 +461,13 @@ pub struct VideoPlayer {
     pub fit: ImageFit,
     /// O raio dos cantos arredondados, em pontos (0: retos).
     pub radius: f32,
-    /// A velocidade: 1 é a normal, 2 o dobro, 0.5 a metade. Fora de 1 o som fica mudo
-    /// (volta no lugar certo em 1). Só áudio e o navegador tocam sempre em 1.
+    /// A velocidade: 1 é a normal, 2 o dobro, 0.5 a metade. De 0,25 a 3 o som acompanha com o
+    /// tom preservado; fora disso fica mudo (volta no lugar certo). A posição fica no tempo do
+    /// arquivo. No navegador, o `playbackRate` do `<video>` (com `preservesPitch`).
     pub rate: f32,
+    /// Espelha a imagem na horizontal (como no `CameraView`): o vídeo gravado com a câmera da
+    /// tela, que parece "ao contrário" sem ele.
+    pub mirror: bool,
     /// As saídas do som (como no [`MediaPlayer`]). No navegador, o `<video>` toca na saída
     /// padrão.
     pub output: String,
@@ -545,6 +557,7 @@ impl Default for VideoPlayer {
             fit: ImageFit::Contain,
             radius: 0.0,
             rate: 1.0,
+            mirror: false,
             output: String::new(),
             show_video: true,
             frames_ahead: 0,
@@ -744,6 +757,7 @@ impl VideoPlayer {
             if let Some(v) = ui.get_mut::<VideoPlayer>(id) {
                 web.set_volume(v.volume, v.muted);
                 web.set_looping(v.looping);
+                web.set_rate(v.rate);
                 v.web = Some(web);
                 v.loaded = file;
                 v.poster = Some(poster);
@@ -766,6 +780,9 @@ impl VideoPlayer {
                     // O decodificador abre e vive na thread de vídeo.
                     match DecodeThread::open(source.clone(), frames, poster.clone()) {
                         Ok((thread, audio_source)) => {
+                            // O sistema não decodificou o som (o Opus de um WebM no Windows sem
+                            // as extensões de mídia): o Symphonia, com a feature `opus`.
+                            let audio_source = audio_source.or_else(|| Self::symphonia_track(&source));
                             let audio = audio_source.and_then(|s| AudioPlayer::open_on(s, None, outputs).ok());
                             Ok(Opened { decoder: Some(thread), audio, audio_only: false })
                         }
@@ -776,6 +793,27 @@ impl VideoPlayer {
                 back.post(move |ui| Self::opened(ui, id, file, poster, opened));
         })?;
         Ok(false)
+    }
+
+    /// O som de um WebM/MKV/Ogg pelo Symphonia (o Opus e o Vorbis), quando o decodificador de
+    /// vídeo não entrega a trilha de áudio. Só com a feature `opus`.
+    fn symphonia_track(source: &MediaSource) -> Option<AudioOpener> {
+        if !cfg!(feature = "opus") {
+            return None;
+        }
+        let extension = match source {
+            MediaSource::Bytes { extension, .. } => extension.clone(),
+            MediaSource::File(path) => path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase(),
+        };
+        if !["webm", "mkv", "ogv", "ogg"].contains(&extension.as_str()) {
+            return None;
+        }
+        let source = match source {
+            MediaSource::Bytes { data, extension } => SymphoniaSource::open(data.as_ref().clone(), Some(extension)).ok()?,
+            MediaSource::File(path) if crate::video::is_url(path) => return None,
+            MediaSource::File(path) => SymphoniaSource::open_file(path).ok()?,
+        };
+        Some(Box::new(move || Ok(Box::new(source) as Box<dyn AudioSource>)))
     }
 
     /// Abre o arquivo só com o som (o mesmo motor do [`MediaPlayer`]), numa thread de fundo.
@@ -818,6 +856,7 @@ impl VideoPlayer {
             Ok(o) => {
                 if let Some(a) = &o.audio {
                     a.set_volume(if v.muted { 0.0 } else { v.volume });
+                    a.set_rate(f64::from(v.rate.max(0.0)));
                     if o.audio_only {
                         a.set_looping(v.looping);
                     }
@@ -1136,6 +1175,7 @@ impl Component for VideoPlayer {
         fit: ImageFit => "Appearance",
         radius: f32 => "Appearance",
         rate: f32 => "Behavior",
+        mirror: bool => "Appearance",
         output: String as RecordList(&crate::OUTPUT_SPEC_RECORD) => "Behavior",
         show_video: bool => "Appearance",
         frames_ahead: u32 => "Behavior",
@@ -1159,20 +1199,40 @@ impl Component for VideoPlayer {
         on_set: sync
     }
 
-    /// Nova velocidade: o relógio continua de onde está; o som para fora de 1 e volta
-    /// no lugar certo em 1.
+    /// Nova velocidade: o relógio continua de onde está; o som acompanha com o tom
+    /// preservado (de 0,25x a 3x), e fora disso para e volta no lugar certo.
     fn property_changed(&mut self, ctx: &mut aylis_core::EventCtx<'_>, name: &str) {
-        if name != "rate" || self.audio_only {
+        if name == "mirror" {
+            ctx.repaint();
+            return;
+        }
+        if name != "rate" {
+            return;
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Some(w) = &self.web {
+            w.set_rate(self.rate);
+        }
+        if self.audio_only {
+            // Só o som: o tempo é o dele, que já segue a velocidade.
+            if let Some(a) = &self.audio {
+                a.set_rate(f64::from(self.rate.max(0.0)));
+            }
             return;
         }
         let now = ctx.ui.time();
         let mut clock = self.clock.borrow_mut();
+        let was_following = clock.audio_follows();
         clock.base = clock.position(now);
         clock.started = now;
         clock.rate = self.rate.max(0.0) as f64;
         if let Some(a) = &self.audio {
             if clock.audio_follows() {
-                a.seek(clock.base);
+                a.set_rate(clock.speed());
+                // Vindo de uma velocidade sem som, o som volta ao ponto do vídeo.
+                if !was_following {
+                    a.seek(clock.base);
+                }
                 if clock.playing {
                     a.play();
                 }
@@ -1250,6 +1310,13 @@ impl Component for VideoPlayer {
             }
         }
         let current = current.filter(|_| self.show_video);
+        // Espelhado: tudo o que se pinta do quadro vira na horizontal em volta do controle.
+        let mirrored = self.mirror && current.is_some();
+        if mirrored {
+            canvas.save();
+            canvas.translate(r.x * 2.0 + r.width, 0.0);
+            canvas.scale(-1.0, 1.0);
+        }
         match current {
             Some(frame) => match &frame.gpu {
                 Some(gpu) => {
@@ -1303,6 +1370,9 @@ impl Component for VideoPlayer {
                 canvas.draw_text(&name, RectF::new(r.x + 8.0, r.y, r.width - 16.0, r.height), &style);
             }
             None => {}
+        }
+        if mirrored {
+            canvas.restore();
         }
         canvas.restore();
     }

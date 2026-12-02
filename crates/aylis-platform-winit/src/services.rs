@@ -198,6 +198,11 @@ pub(crate) fn install_services(ui: &mut Ui, renderer: &Painters, chosen: Rendere
     if services.gamepads.is_none() {
         services.gamepads = Some(Box::new(android_gamepad::AndroidGamepads));
     }
+    // As permissões do Windows (o microfone, a câmera, a localização, as notificações).
+    #[cfg(windows)]
+    if services.permissions.is_none() {
+        services.permissions = Some(Box::new(crate::win_permissions::WindowsPermissions));
+    }
     #[cfg(windows)]
     if services.notifications.is_none() {
         services.notifications = Some(Box::new(notify::WindowsNotifications::new(poster.clone())));

@@ -5,7 +5,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use aylis_controls::{Button, Edit, EventInterceptor, Form};
+use aylis_controls::{Button, Edit, EventInterceptor, Form, Panel, VirtualList};
 use aylis_core::*;
 
 type Log = Rc<RefCell<Vec<String>>>;
@@ -172,4 +172,53 @@ fn a_remote_interceptor_holds_the_event_until_it_answers() {
     ui.answer(token, Answer::Refused("sem permissão".into()));
     assert_eq!(*result.borrow(), Some(Answer::Refused("sem permissão".into())));
     assert_eq!(log.borrow().len(), 1, "o before_post não rodou");
+}
+
+/// O `scope: form` vale para o form inteiro, com os escopos de dentro: as linhas de uma
+/// `VirtualList` (cada uma é um escopo de nomes) e um frame embutido.
+#[test]
+fn the_form_scope_covers_list_rows_and_embedded_frames() {
+    let (mut ui, form, _button) = setup();
+    let log: Log = Rc::default();
+    interceptor(&mut ui, form, "form", &log, |_| false);
+
+    // As linhas de uma lista.
+    let list = ui.add(VirtualList::default(), form);
+    ui.control_mut(list).unwrap().set_width(300.0).set_height(200.0);
+    let row = ui.add(Panel::new(300.0, 40.0), list);
+    ui.set_name(row, "pnlLinha").unwrap();
+    let row_button = ui.add(Button::new("Abrir"), row);
+    ui.set_name(row_button, "btnAbrir").unwrap();
+    ui.set_prop(list, "item_height", 40.0).unwrap();
+    ui.set_prop(list, "item_count", 10).unwrap();
+    ui.show(form).unwrap();
+    ui.layout();
+    VirtualList::refresh(&mut ui, list);
+    ui.layout();
+    let first = VirtualList::item(&ui, list, 0).unwrap();
+    let copy = ui.find_in(first, "btnAbrir").unwrap();
+    assert_ne!(ui.form_of(copy), form, "a linha é um escopo de nomes");
+    log.borrow_mut().clear();
+    ui.fire(copy, "on_click", &EventArgs::None);
+    assert_eq!(*log.borrow(), [".btnAbrir.on_click"], "o botão da linha passa pelo interceptador do form (o form do evento é a linha, sem nome)");
+
+    // Um frame embutido (outro form dentro deste).
+    log.borrow_mut().clear();
+    let frame = ui.add(Form::new("fraEndereco", 200.0, 100.0), form);
+    ui.set_name_scope(frame, true);
+    ui.set_name(frame, "fraEndereco").unwrap();
+    let inner = ui.add(Button::new("Buscar"), frame);
+    ui.set_name(inner, "btnBuscar").unwrap();
+    ui.fire(inner, "on_click", &EventArgs::None);
+    assert_eq!(*log.borrow(), ["fraEndereco.btnBuscar.on_click"]);
+
+    // O interceptador do frame continua só do frame.
+    log.borrow_mut().clear();
+    let frame_log: Log = Rc::default();
+    interceptor(&mut ui, frame, "form", &frame_log, |_| false);
+    let outer = ui.find_in(form, "btnExcluir").unwrap();
+    ui.fire(outer, "on_click", &EventArgs::None);
+    assert!(frame_log.borrow().is_empty(), "o de dentro não vê o form de fora");
+    ui.fire(inner, "on_click", &EventArgs::None);
+    assert_eq!(frame_log.borrow().len(), 1);
 }

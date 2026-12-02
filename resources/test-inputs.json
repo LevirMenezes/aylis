@@ -21,6 +21,7 @@
   "aylis-3d/touch": "pure",
   "aylis-accesskit-android/lib": "pure",
   "aylis-build/build": "pure",
+  "aylis-build/icon_pack_headers": "pure",
   "aylis-build/lib": "pure",
   "aylis-capi/capi": "pure",
   "aylis-capi/lib": "pure",
@@ -61,6 +62,7 @@
   "aylis-controls/giant_screen": [
     "medicoes/giant_screen.json"
   ],
+  "aylis-controls/icon_stroke_width": "pure",
   "aylis-controls/image_sources": "pure",
   "aylis-controls/industrial": "pure",
   "aylis-controls/interceptor": "pure",
@@ -70,6 +72,7 @@
   "aylis-controls/large_ui": "pure",
   "aylis-controls/lib": "pure",
   "aylis-controls/list_animations": "pure",
+  "aylis-controls/map_view": "pure",
   "aylis-controls/media_card_rename": "pure",
   "aylis-controls/memo_scroll": "pure",
   "aylis-controls/menu_items": "pure",
@@ -152,6 +155,7 @@
   "aylis-core/global_tr": "pure",
   "aylis-core/gpu": "pure",
   "aylis-core/ico_frames": "pure",
+  "aylis-core/icon_pack_headers": "pure",
   "aylis-core/image_cache": "pure",
   "aylis-core/indexes": "pure",
   "aylis-core/input": "pure",
@@ -209,6 +213,9 @@
     "crates/aylis-docview/tests/data"
   ],
   "aylis-docview/lib": "pure",
+  "aylis-docview/viewer_events": [
+    "crates/aylis-docview/tests/data"
+  ],
   "aylis-host/bin:aylis-host": "pure",
   "aylis-host/bridge": {
     "always": "bun e o cliente TypeScript (clients/typescript)"
@@ -452,15 +459,25 @@
     "resources/lottie",
     "examples/Landing"
   ],
+  "aylis-project/publish_options": "pure",
   "aylis-project/published_version": "pure",
+  "aylis-project/stroke_svg_import": [
+    "resources/components.json",
+    "resources/icons",
+    "resources/lottie"
+  ],
   "aylis-project/sync_hand_edits": {
     "always": "rustfmt"
   },
   "aylis-project/version": "pure",
   "aylis-providers/lib": "pure",
+  "aylis-providers/office": [
+    "crates/aylis-docview/tests/data"
+  ],
   "aylis-providers/ole": "pure",
   "aylis-providers/pdf": "pure",
   "aylis-providers/providers": "pure",
+  "aylis-providers/update": "pure",
   "aylis-providers/wmi": "pure",
   "aylis-remote/catalog": [
     "resources/components.json",

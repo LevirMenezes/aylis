@@ -6,8 +6,13 @@
 //! Cada item manda ao campo a mesma tecla do atalho (Ctrl+X, Ctrl+C, Ctrl+V, Ctrl+A): o
 //! `on_change`, o `on_paste`, o desfazer, o `max_length`, os caracteres liberados e a máscara
 //! são os do teclado.
+//!
+//! E o colar que o app decide: o `on_paste` pergunta antes de colar, com o tipo do que há na
+//! área de transferência (`may_paste`), e os atalhos antigos (Shift+Insert, Ctrl+Insert,
+//! Shift+Delete).
 
 use aylis_core::messages::t;
+use aylis_core::question::Asked;
 use aylis_core::{Brush, Canvas, Color, ComponentId, EventCtx, Key, KeyEvent, Modifiers, PointF, RectF, Stroke, Ui};
 
 /// O que o menu oferece. Recortar e Copiar ficam desligados sem seleção.
@@ -85,7 +90,10 @@ fn act(ui: &mut Ui, field: ComponentId, closed: MenuClosed, key: char) {
     ui.set_focus(field);
     closed(ui, field);
     let event = KeyEvent { key: Key::Char(key), modifiers: Modifiers { ctrl: true, ..Default::default() }, ..Default::default() };
-    ui.with_component(field, |c, ctx| c.key_down(ctx, &event));
+    // Pelo `Ui::key_down` da janela: o `on_key_down` da aplicação, do form (`key_preview`) e
+    // do campo vêem o Ctrl+V do menu como o do teclado (antes a tecla ia direto ao campo).
+    let root = ui.root_of(field);
+    ui.key_down(root, event);
     ui.process_events();
     ui.request_repaint();
 }
@@ -110,6 +118,65 @@ pub(crate) fn popup(ctx: &mut EventCtx<'_>, menu: ComponentId, at: PointF, bound
     });
     let origin = ctx.ui.to_form(field, bounds).origin();
     crate::PopupMenu::popup(ctx.ui, menu, PointF::new(origin.x + at.x, origin.y + at.y));
+}
+
+// ---------------------------------------------------------------------------
+// O colar e os atalhos da área de transferência
+
+/// O formato da lista de arquivos copiados (a plataforma que souber guarda).
+pub(crate) const FILES: &str = "text/uri-list";
+
+/// O tipo do que há para colar, como o `on_paste` manda: `files`, `image`, `html` ou `text`
+/// (`None`: nada).
+pub(crate) fn clipboard_kind(ui: &mut Ui) -> Option<&'static str> {
+    use aylis_core::clipboard;
+    if clipboard::has(ui, FILES) {
+        Some("files")
+    } else if clipboard::has(ui, clipboard::IMAGE) {
+        Some("image")
+    } else if clipboard::has(ui, clipboard::HTML) {
+        Some("html")
+    } else if clipboard::has(ui, clipboard::TEXT) {
+        Some("text")
+    } else {
+        None
+    }
+}
+
+/// Antes de colar pelo teclado ou pelo menu: o `on_paste` do campo pergunta, com o tipo do que
+/// há na área de transferência. `true`: cola agora. Recusado, o app trata ele mesmo (a imagem,
+/// os arquivos). Com a resposta adiada (o backend em outra linguagem), cola quando ela chegar
+/// aceitando (pelo método `paste`).
+pub(crate) fn may_paste(ctx: &mut EventCtx<'_>) -> bool {
+    if !ctx.ui.listens(ctx.id, "on_paste") {
+        return true;
+    }
+    let Some(kind) = clipboard_kind(ctx.ui) else { return false };
+    match ctx.ui.ask(ctx.id, "on_paste", &aylis_core::EventArgs::Text(kind.to_string())) {
+        Asked::Answered(answer) => !answer.is_refused(),
+        Asked::Deferred(token) => {
+            let id = ctx.id;
+            ctx.ui.on_answer(token, move |ui, answer| {
+                if !answer.is_refused() && ui.contains(id) {
+                    let _ = ui.invoke(id, "paste", &[]);
+                }
+            });
+            false
+        }
+    }
+}
+
+/// Shift+Insert (colar), Ctrl+Insert (copiar) e Shift+Delete (recortar, com seleção): a
+/// tecla de sempre (Ctrl+V, Ctrl+C, Ctrl+X), que o campo trata pelo mesmo caminho.
+pub(crate) fn clipboard_alias(event: &KeyEvent, selected: bool) -> Option<KeyEvent> {
+    let m = event.modifiers;
+    let key = match event.key {
+        Key::Insert if m.shift && !m.ctrl && !m.alt => 'v',
+        Key::Insert if m.ctrl && !m.shift && !m.alt => 'c',
+        Key::Delete if m.shift && !m.ctrl && !m.alt && selected => 'x',
+        _ => return None,
+    };
+    Some(KeyEvent { key: Key::Char(key), modifiers: Modifiers { ctrl: true, ..Default::default() }, ..*event })
 }
 
 // ---------------------------------------------------------------------------

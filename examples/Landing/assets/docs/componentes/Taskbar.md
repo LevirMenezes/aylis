@@ -11,6 +11,7 @@ Progresso, selo e botões no ícone do app na barra de tarefas.
 | Propriedade | No Object Inspector | Tipo | O que faz |
 |---|---|---|---|
 | `badge` | Selo | texto | Indicador sobre o ícone: vazio, `•` ou um número. |
+| `badge_description` | Descrição do selo | texto | O que o leitor de tela diz do indicador (`3 mensagens novas`; vazio: o próprio `badge`). |
 | `badge_color` | Cor do selo | cor | A cor do fundo do indicador. |
 
 ### Comportamento
@@ -19,7 +20,7 @@ Progresso, selo e botões no ícone do app na barra de tarefas.
 |---|---|---|---|
 | `progress` | Progresso | um de: `none`, `normal`, `paused`, `error`, `indeterminate` | A barra de progresso no botão: `none` (sem barra), `normal` (verde), `paused` (amarela), `error` (vermelha) ou `indeterminate` (anda sozinha, sem valor). |
 | `value` | Valor | número | 0 a 100. |
-| `buttons` | Botões | lista de `ThumbButton` | Botões da miniatura (até 7), em JSON: `[{"icon": "play.png", "hint": "Tocar"}]`. |
+| `buttons` | Botões | lista de `ThumbButton` | Botões da miniatura (até 7), em JSON: `[{"icon": "play.png", "hint": "Tocar"}]`. O `icon` é um arquivo (dos assets ou do disco) ou um ícone do catálogo (`material:play_arrow`), desenhado no tamanho do sistema; `hidden` esconde o botão e `enabled: false` deixa cinza, sem clique. |
 | `tasks` | Tarefas | lista de `JumpTask` | Tarefas do clique direito, em JSON: `[{"name": "Nova janela", "arguments": "--new"}]`. Abrem o próprio app com os argumentos (veja `std::env::args`). |
 
 ## Eventos

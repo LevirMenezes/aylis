@@ -9,6 +9,7 @@ fn the_catalog_enums_are_in_the_prelude() {
     let _: Option<aylis::prelude::Anchors> = None;
     let _: Option<aylis::prelude::AppBarSize> = None;
     let _: Option<aylis::prelude::ApplyMode> = None;
+    let _: Option<aylis::prelude::AvatarInitials> = None;
     let _: Option<aylis::prelude::BadgeAnchor> = None;
     let _: Option<aylis::prelude::BandKind> = None;
     let _: Option<aylis::prelude::BarIcons> = None;
@@ -30,7 +31,9 @@ fn the_catalog_enums_are_in_the_prelude() {
     let _: Option<aylis::prelude::CursorShape> = None;
     let _: Option<aylis::prelude::DialogKind> = None;
     let _: Option<aylis::prelude::DlgKind> = None;
+    let _: Option<aylis::prelude::DocErrorKind> = None;
     let _: Option<aylis::prelude::DrawMode> = None;
+    let _: Option<aylis::prelude::EmojiGroups> = None;
     let _: Option<aylis::prelude::ErrorCorrection> = None;
     let _: Option<aylis::prelude::FieldKind> = None;
     let _: Option<aylis::prelude::FieldType> = None;
@@ -39,6 +42,7 @@ fn the_catalog_enums_are_in_the_prelude() {
     let _: Option<aylis::prelude::FormPosition> = None;
     let _: Option<aylis::prelude::FormPresent> = None;
     let _: Option<aylis::prelude::FullScreenMode> = None;
+    let _: Option<aylis::prelude::HighlightMode> = None;
     let _: Option<aylis::prelude::HorizontalWheel> = None;
     let _: Option<aylis::prelude::IconPosition> = None;
     let _: Option<aylis::prelude::ImageFit> = None;
@@ -47,9 +51,13 @@ fn the_catalog_enums_are_in_the_prelude() {
     let _: Option<aylis::prelude::LayerCaching> = None;
     let _: Option<aylis::prelude::LegendPosition> = None;
     let _: Option<aylis::prelude::LineDirection> = None;
+    let _: Option<aylis::prelude::ListAnchor> = None;
     let _: Option<aylis::prelude::ListOrientation> = None;
+    let _: Option<aylis::prelude::LoadMoreAt> = None;
     let _: Option<aylis::prelude::LowerPanel> = None;
     let _: Option<aylis::prelude::ModalResult> = None;
+    let _: Option<aylis::prelude::MotionPreference> = None;
+    let _: Option<aylis::prelude::NetworkState> = None;
     let _: Option<aylis::prelude::NotificationPriority> = None;
     let _: Option<aylis::prelude::OptionKind> = None;
     let _: Option<aylis::prelude::Overscroll> = None;
@@ -59,11 +67,14 @@ fn the_catalog_enums_are_in_the_prelude() {
     let _: Option<aylis::prelude::PopoverPlacement> = None;
     let _: Option<aylis::prelude::Port> = None;
     let _: Option<aylis::prelude::Presence> = None;
+    let _: Option<aylis::prelude::RecordFormat> = None;
     let _: Option<aylis::prelude::RepeatMode> = None;
     let _: Option<aylis::prelude::Ringtone> = None;
     let _: Option<aylis::prelude::Rounding> = None;
+    let _: Option<aylis::prelude::SchemeRegister> = None;
     let _: Option<aylis::prelude::ScopeKind> = None;
     let _: Option<aylis::prelude::ScreenOrientation> = None;
+    let _: Option<aylis::prelude::ScrollAlign> = None;
     let _: Option<aylis::prelude::ScrollBarMode> = None;
     let _: Option<aylis::prelude::SelectionMode> = None;
     let _: Option<aylis::prelude::SelfAlign> = None;
@@ -77,6 +88,7 @@ fn the_catalog_enums_are_in_the_prelude() {
     let _: Option<aylis::prelude::TaskbarProgress> = None;
     let _: Option<aylis::prelude::TextAlign> = None;
     let _: Option<aylis::prelude::TextCase> = None;
+    let _: Option<aylis::prelude::ThemeMode> = None;
     let _: Option<aylis::prelude::TimerPrecision> = None;
     let _: Option<aylis::prelude::TitleAlign> = None;
     let _: Option<aylis::prelude::ToastKind> = None;

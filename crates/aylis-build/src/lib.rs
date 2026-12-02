@@ -63,6 +63,7 @@ pub const CLASSES: &[(&str, &str)] = &[
     ("PopupMenu", ""),
     ("MenuItem", ""),
     ("Memo", ""),
+    ("BlockEditor", ""),
     ("CodeEditor", ""),
     ("TabStrip", ""),
     ("NumberBox", ""),
@@ -271,6 +272,7 @@ pub const CLASSES: &[(&str, &str)] = &[
     ("TileServerProvider", "providers"),
     ("OleObject", "providers"),
     ("WmiQuery", "providers"),
+    ("OfficeConverter", "providers"),
     ("MediaPlayer", "media"),
     ("VideoPlayer", "media"),
     ("Microphone", "media"),
@@ -300,6 +302,7 @@ pub const CLASSES: &[(&str, &str)] = &[
     ("AylisHttpProvider", "http"),
     ("WebSocketClient", "websocket"),
     ("AylisWebSocketProvider", "websocket"),
+    ("Updater", "update"),
 ];
 
 /// Onde funcionam as classes que dependem da plataforma (a paleta da IDE mostra os ícones).
@@ -322,6 +325,10 @@ pub const CLASS_PLATFORMS: &[(&str, &[Platform])] = {
         ("OleObject", &[Windows]),
         // O WMI é do Windows.
         ("WmiQuery", &[Windows]),
+        // O LibreOffice instalado (um processo): só no desktop.
+        ("OfficeConverter", &[Windows, MacOs, Linux]),
+        // A troca do `.exe`: só o Windows (os outros se atualizam pelo pacote ou pela loja).
+        ("Updater", &[Windows]),
         // As barras do sistema do celular (e a `theme-color` do navegador).
         ("SystemBars", &[Android, Ios, Web]),
         // As teclas do sistema: o gancho do Windows, o `XGrabKeyboard` e o inibidor do Wayland.
@@ -513,8 +520,12 @@ pub fn project_at(dir: &Path) {
         if !res.is_empty() {
             let path = out.join("app.res");
             std::fs::write(&path, res).expect("gravar app.res");
-            // O link.exe aceita .res direto (converte sozinho).
-            println!("cargo:rustc-link-arg-bins={}", path.display());
+            // O link.exe aceita .res direto (converte sozinho). Os testes e os exemplos do app
+            // também levam (o executável deles passa pelo mesmo antivírus); a biblioteca, não.
+            let crate_dir = std::env::var("CARGO_MANIFEST_DIR").map(PathBuf::from).unwrap_or_else(|_| dir.clone());
+            for line in res_link_lines(&path, &crate_dir) {
+                println!("{line}");
+            }
         }
     }
 }
@@ -804,6 +815,81 @@ pub fn find_project(dir: &Path) -> Option<PathBuf> {
     found.into_iter().next()
 }
 
+/// As linhas do `build.rs` que ligam o `.res` (ícone e dados de versão) aos executáveis do
+/// crate: os programas, os testes e os exemplos. Nunca o `rustc-link-arg` geral, que iria
+/// também para a biblioteca e para o `cdylib`. O cargo recusa o `-tests` e o `-examples` num
+/// pacote sem esse tipo de alvo, então eles só vão quando a pasta do crate tem testes
+/// (`tests/` ou `[[test]]`) ou exemplos (`examples/` ou `[[example]]`).
+pub fn res_link_lines(res: &Path, crate_dir: &Path) -> Vec<String> {
+    let manifest = std::fs::read_to_string(crate_dir.join("Cargo.toml")).unwrap_or_default();
+    let has = |dir: &str, table: &str| crate_dir.join(dir).is_dir() || manifest.contains(table);
+    let mut kinds = vec!["bins"];
+    if has("tests", "[[test]]") {
+        kinds.push("tests");
+    }
+    if has("examples", "[[example]]") {
+        kinds.push("examples");
+    }
+    kinds.iter().map(|kind| format!("cargo:rustc-link-arg-{kind}={}", res.display())).collect()
+}
+
+/// A versão do pacote de um `Cargo.toml` pelo `cargo metadata` (o `version.workspace = true` já
+/// vem resolvido); num workspace sem pacote, a do `[workspace.package]`. O `cargo` roda como
+/// processo, com os argumentos separados (nunca por shell), sem rede (`--offline`, sem
+/// dependências).
+pub fn cargo_version(manifest: &Path) -> Result<String, String> {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let mut command = std::process::Command::new(cargo);
+    command.args(["metadata", "--format-version", "1", "--no-deps", "--offline", "--manifest-path"]).arg(manifest).stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = command.output().map_err(|e| format!("cargo: {e}"))?;
+    if !output.status.success() {
+        let text = String::from_utf8_lossy(&output.stderr);
+        return Err(text.lines().find(|l| l.contains("error")).unwrap_or(text.trim()).trim().to_string());
+    }
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())?;
+    let wanted = manifest.canonicalize().unwrap_or_else(|_| manifest.to_path_buf());
+    let same = |p: &str| Path::new(p).canonicalize().is_ok_and(|p| p == wanted);
+    let packages = value["packages"].as_array().cloned().unwrap_or_default();
+    let version = packages
+        .iter()
+        .find(|p| p["manifest_path"].as_str().is_some_and(same))
+        .and_then(|p| p["version"].as_str().map(str::to_string))
+        .or_else(|| std::fs::read_to_string(manifest).ok().and_then(|t| workspace_package_version(&t)))
+        .ok_or_else(|| format!("{} não tem versão de pacote nem [workspace.package]", manifest.display()))?;
+    if !is_valid_version(&version) {
+        return Err(format!("a versão {version} do Cargo.toml não é uma versão (1.2.0, 1.2.0-beta.1)"));
+    }
+    Ok(version)
+}
+
+/// O `version` da seção `[workspace.package]` de um `Cargo.toml`.
+pub fn workspace_package_version(cargo: &str) -> Option<String> {
+    let mut inside = false;
+    for line in cargo.lines() {
+        let t = line.trim();
+        if t.starts_with('[') {
+            inside = t == "[workspace.package]";
+            continue;
+        }
+        if let Some(rest) = t.strip_prefix("version").filter(|_| inside) {
+            let value = rest.trim_start().strip_prefix('=')?.trim();
+            return Some(value.trim_matches('"').to_string()).filter(|v| !v.is_empty());
+        }
+    }
+    None
+}
+
+/// O `Cargo.toml` do app de um projeto: o da pasta `rust/` ou o da própria pasta.
+fn project_manifest(dir: &Path) -> Option<PathBuf> {
+    [dir.join("rust").join("Cargo.toml"), dir.join("Cargo.toml")].into_iter().find(|p| p.is_file())
+}
+
 /// O `.ico` do Windows que a IDE gera do ícone do projeto (todos os tamanhos).
 pub const APP_ICON: &str = ".aylis/app-icon.ico";
 
@@ -814,10 +900,25 @@ pub const APP_ICON: &str = ".aylis/app-icon.ico";
 pub fn tagged_project(project: &Path) -> Option<serde_json::Value> {
     let text = std::fs::read_to_string(project).ok()?;
     let mut value: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
-    if value["publish"]["version_from_git_tag"] != serde_json::Value::Bool(true) {
-        return None;
-    }
     let dir = project.parent().unwrap_or(Path::new("."));
+    if value["publish"]["version_from_git_tag"] != serde_json::Value::Bool(true) {
+        // A versão do `Cargo.toml` (`publish.version_from_cargo`).
+        if value["publish"]["version_from_cargo"] != serde_json::Value::Bool(true) {
+            return None;
+        }
+        let manifest = project_manifest(dir)?;
+        println!("cargo:rerun-if-changed={}", manifest.display());
+        return match cargo_version(&manifest) {
+            Ok(version) => {
+                value["publish"]["version"] = serde_json::Value::String(version);
+                Some(value)
+            }
+            Err(e) => {
+                println!("cargo:warning=a versão do projeto, e não a do Cargo.toml: {e}");
+                None
+            }
+        };
+    }
     let series = TagSeries::of_value(&value);
     // Refaz o build quando uma tag nasce ou o HEAD muda de ramo (com o `-dev`, também a cada
     // commit).

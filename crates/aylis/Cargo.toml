@@ -12,7 +12,7 @@ rust-version.workspace = true
 # feature (`default-features = false`) e nem compila esses crates. A IDE escolhe as
 # features pelos componentes que os forms usam.
 [features]
-default = ["data", "dbcontrols", "providers", "pdf", "media", "media-tags", "markdown", "vector", "webview", "3d", "docview", "tray", "remote", "mcp", "http", "websocket", "skia", "text-shaping"]
+default = ["data", "dbcontrols", "providers", "pdf", "media", "media-tags", "markdown", "vector", "webview", "3d", "docview", "tray", "remote", "mcp", "http", "websocket", "update", "skia", "text-shaping"]
 # O texto das fontes do projeto medido e desenhado pelo núcleo, igual em todo renderizador
 # (o `harfrust`). A IDE liga no projeto que tem fontes em `assets/fonts`.
 text-shaping = ["aylis-core/text-shaping"]
@@ -31,6 +31,9 @@ media-tags = ["media", "providers", "aylis-providers/tags"]
 # navegador; o fetch e o WebSocket do navegador na web. A IDE liga quando um form usa a classe.
 http = ["providers", "aylis-providers/http"]
 websocket = ["providers", "aylis-providers/websocket"]
+# A atualização do app publicado no Windows (`aylis::update` e o `Updater`). A IDE liga quando
+# um form usa a classe.
+update = ["http", "aylis-providers/update"]
 markdown = ["dep:aylis-markdown"]
 # Ícone na bandeja (TrayIcon), no Windows e no macOS.
 tray = ["aylis-platform-winit/tray"]

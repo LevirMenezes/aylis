@@ -78,6 +78,15 @@ pub enum WindowCommand {
     /// de tarefas até o usuário ativá-la (`true`, urgente: a janela pisca também); no macOS, o
     /// ícone pula no Dock (urgente: até ativar); no Linux, a dica de urgência do gerenciador.
     RequestAttention(bool),
+    /// Como o [`RequestAttention`](Self::RequestAttention), com o número de piscadas: no
+    /// Windows, o botão (e a janela, com `critical`) pisca `count` vezes e fica aceso (0: até a
+    /// janela ganhar o foco), pelo `FlashWindowEx`; no macOS e no Linux, o pedido de atenção do
+    /// sistema (sem contar as piscadas).
+    Flash { critical: bool, count: u32 },
+    /// Para o pedido de atenção ([`RequestAttention`](Self::RequestAttention),
+    /// [`Flash`](Self::Flash)): no Windows, o botão para de piscar; no macOS, o ícone para de
+    /// pular; no Linux, sai a dica de urgência.
+    StopAttention,
     /// Traz a janela para a frente com o foco, mesmo quando o app não recebeu a última entrada
     /// (o app avisado por outro processo, a segunda abertura, um atalho global). Minimizada,
     /// volta; escondida pelo [`Hide`](Self::Hide), continua escondida (use o [`Show`](Self::Show)).

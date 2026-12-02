@@ -24,6 +24,7 @@ pub fn parse_shortcut(text: &str) -> Option<(Modifiers, Key)> {
                 key = Some(match p {
                     "del" | "delete" => Key::Delete,
                     "ins" | "insert" => Key::Insert,
+                    "menu" | "contextmenu" | "apps" => Key::ContextMenu,
                     "enter" | "return" => Key::Enter,
                     "esc" | "escape" => Key::Escape,
                     "tab" => Key::Tab,
@@ -85,6 +86,7 @@ pub fn shortcut_text(text: &str) -> String {
         Key::Backspace => "Backspace".into(),
         Key::Delete => "Del".into(),
         Key::Insert => "Ins".into(),
+        Key::ContextMenu => "Menu".into(),
         Key::Home => "Home".into(),
         Key::End => "End".into(),
         Key::PageUp => "PgUp".into(),

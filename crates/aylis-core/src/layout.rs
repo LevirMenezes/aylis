@@ -221,12 +221,19 @@ impl Ui {
         let old_sizes: Vec<Option<SizeF>> =
             children.iter().map(|&c| self.cb(c).map(|b| b.bounds.size())).collect();
 
-        // `auto_size` de quem encaixa à esquerda ou à direita, e dos soltos (`none`) que medem a
-        // largura (o Button): a largura sai do conteúdo, antes da altura, que depende dela. O
-        // Label solto fica com a largura desenhada (muitos forms centram o texto numa largura
-        // fixa): o `auto_width` dele recusa.
+        // `auto_size` de quem encaixa à esquerda ou à direita, dos soltos (`none`) que medem a
+        // largura (o Button) e dos encaixados em cima ou embaixo que não esticam na faixa (o
+        // `self_align` fora do `stretch`, sem `max_width`: a `band_width` usa a largura própria):
+        // a largura sai do conteúdo, antes da altura, que depende dela. O Label solto fica com a
+        // largura desenhada (muitos forms centram o texto numa largura fixa): o `auto_width` dele
+        // recusa.
         for &child in &children {
-            if !self.cb(child).is_some_and(|cb| cb.visible() && cb.auto_size() && matches!(cb.align(), Align::Left | Align::Right | Align::MostLeft | Align::MostRight | Align::None)) {
+            let measures = |cb: &ControlBase| match cb.align() {
+                Align::Left | Align::Right | Align::MostLeft | Align::MostRight | Align::None => true,
+                Align::Top | Align::Bottom | Align::MostTop | Align::MostBottom => cb.self_align() != crate::align::SelfAlign::Stretch && cb.max_width() <= 0.0,
+                _ => false,
+            };
+            if !self.cb(child).is_some_and(|cb| cb.visible() && cb.auto_size() && measures(cb)) {
                 continue;
             }
             let scale = self.cb(child).map_or(1.0, |cb| cb.scale());
@@ -237,11 +244,26 @@ impl Ui {
                 }
             }
         }
+        // `auto_width` de um contêiner encaixado à esquerda ou à direita, ou solto: a largura
+        // sai dos filhos (desligado por padrão).
+        for &child in &children {
+            let wants = self.cb(child).is_some_and(|cb| {
+                cb.visible() && cb.auto_width() && matches!(cb.align(), Align::Left | Align::Right | Align::MostLeft | Align::MostRight | Align::None)
+            });
+            if !wants {
+                continue;
+            }
+            if let Some(w) = self.auto_width_of(child) {
+                if let Some(cb) = self.cb_mut(child) {
+                    cb.set_measured_width(w);
+                }
+            }
+        }
         // `auto_size`: a altura sai do conteúdo, na largura que o filho vai ter.
         for &child in &children {
             let Some(cb) = self.cb(child).filter(|cb| cb.visible() && cb.auto_size()) else { continue };
             let width = match cb.align() {
-                Align::Top | Align::Bottom => cb.band_width((area.width - cb.margins().horizontal()).max(0.0)),
+                Align::Top | Align::Bottom | Align::MostTop | Align::MostBottom => cb.band_width((area.width - cb.margins().horizontal()).max(0.0)),
                 Align::None => cb.clamp_width(cb.width()),
                 _ => continue,
             };
@@ -443,6 +465,59 @@ impl Ui {
         Some(cb.clamp_height(h.max(1.0)))
     }
 
+    /// A altura que o conteúdo de `id` pede na largura `width`, dentro do `min_height` e do
+    /// `max_height` dele: a do `auto_size` (o texto quebrado de um Label, a soma dos filhos
+    /// encaixados de um contêiner, as linhas de uma lista), sem precisar ligar o `auto_size`
+    /// nem esperar o layout. `None`: o controle não existe. Também pelo `invoke`
+    /// (`content_height(width)`).
+    pub fn content_height(&self, id: ComponentId, width: f32) -> Option<f32> {
+        let cb = self.cb(id)?;
+        let h = self.auto_height_of(id, width).unwrap_or(cb.height());
+        Some(cb.clamp_height(h))
+    }
+
+    /// A largura que os filhos de `id` pedem (o `auto_width`): a soma dos encaixados à
+    /// esquerda e à direita (com os vãos), mais o maior dos de cima e de baixo ou dos soltos
+    /// (até a borda direita de cada um), mais o padding; dentro dos limites dele.
+    pub(crate) fn auto_width_of(&self, id: ComponentId) -> Option<f32> {
+        let cb = self.cb(id)?;
+        let scale = cb.scale();
+        let padding = cb.padding();
+        let gap = self.component(id).and_then(|c| c.layout_hooks()).map_or(0.0, |l| l.dock_gap()) * cb.spacing_scale();
+        let (mut sides, mut side_count, mut widest) = (0.0f32, 0usize, 0.0f32);
+        for &child in self.children(id) {
+            let Some(c) = self.cb(child).filter(|c| c.visible()) else { continue };
+            let m = c.margins();
+            let w = self.measured_width_of(child);
+            match c.align() {
+                Align::Left | Align::Right | Align::MostLeft | Align::MostRight => {
+                    sides += w + m.horizontal();
+                    side_count += 1;
+                }
+                Align::Top | Align::Bottom | Align::MostTop | Align::MostBottom => widest = widest.max(w + m.horizontal()),
+                Align::None => widest = widest.max(c.left().max(0.0) + w + m.right),
+                _ => {}
+            }
+        }
+        let total = padding.horizontal() + sides + gap * side_count.saturating_sub(1) as f32 + widest;
+        Some(cb.clamp_width((total * scale).ceil()))
+    }
+
+    /// A largura de um filho para a soma do `auto_width`: a dos filhos dele (com `auto_width`),
+    /// a medida pelo controle (com `auto_size`) ou a declarada.
+    fn measured_width_of(&self, id: ComponentId) -> f32 {
+        let Some(cb) = self.cb(id) else { return 0.0 };
+        if cb.auto_width() {
+            return self.auto_width_of(id).unwrap_or(cb.width());
+        }
+        if cb.auto_size() {
+            if let Some(w) = self.component(id).and_then(|c| c.layout_hooks()).and_then(|l| l.auto_width(self, id)) {
+                return cb.clamp_width(w * cb.scale());
+            }
+        }
+        cb.width()
+    }
+
     /// A altura do conteúdo de `id` na largura `width` (o `auto_size`): a que o controle
     /// mede ou, num contêiner, a soma dos filhos encaixados em cima e embaixo (sem nenhum, só
     /// o padding: uma lista vazia não ocupa lugar).
@@ -467,7 +542,7 @@ impl Ui {
         let gap = self.component(id).and_then(|c| c.layout_hooks()).map_or(0.0, |l| l.dock_gap()) * cb.spacing_scale();
         let mut docked = 0usize;
         for &child in self.children(id) {
-            let Some(c) = self.cb(child).filter(|c| c.visible() && matches!(c.align(), Align::Top | Align::Bottom)) else { continue };
+            let Some(c) = self.cb(child).filter(|c| c.visible() && matches!(c.align(), Align::Top | Align::Bottom | Align::MostTop | Align::MostBottom)) else { continue };
             let m = c.margins();
             let h = if c.auto_size() { self.auto_height_of(child, c.band_width((inner - m.horizontal()).max(0.0))).unwrap_or(c.height()) } else { c.height() };
             let h = c.clamp_height(h);

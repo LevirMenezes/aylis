@@ -21,19 +21,118 @@ pub const HAS_LOOPBACK: bool = cfg!(any(windows, target_os = "macos"));
 /// autorização do usuário na tela do sistema).
 pub const ANDROID_LOOPBACK: &str = "loopback:Android";
 
-/// As entradas do sistema (o nome de cada uma): os microfones e, onde o sistema deixa, o
-/// som de cada saída (`loopback:<saída>`).
-pub fn input_devices() -> Vec<String> {
+/// O som de tudo o que toca no sistema menos o do próprio app (numa chamada, o que os outros
+/// falam sem o eco do que o app toca): o loopback por processo do Windows 10 2004+. Nas outras
+/// plataformas ele não aparece na lista.
+pub const EXCLUDE_SELF: &str = "loopback:exclude-self";
+
+/// O sistema grava o som de tudo menos o do próprio app ([`EXCLUDE_SELF`]).
+pub const HAS_EXCLUDE_SELF: bool = cfg!(windows);
+
+/// O registro de uma entrada no acesso tipado (o `devices` do `Microphone`).
+pub const INPUT_DEVICE_RECORD: aylis_core::RecordInfo = aylis_core::RecordInfo {
+    name: "InputDevice",
+    fields: &[
+        ("name", aylis_core::PropKind::String),
+        ("id", aylis_core::PropKind::String),
+        ("is_default", aylis_core::PropKind::Bool),
+        ("is_communications", aylis_core::PropKind::Bool),
+        ("is_loopback", aylis_core::PropKind::Bool),
+    ],
+};
+
+/// Uma entrada de áudio do sistema: um microfone ou o som de uma saída (loopback).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct InputDevice {
+    /// O nome para mostrar e para abrir (o `device` do `Microphone`).
+    pub name: String,
+    /// O id do sistema, que não muda quando o nome muda (também serve para abrir).
+    pub id: String,
+    /// A entrada padrão do sistema.
+    pub is_default: bool,
+    /// A entrada padrão das chamadas (o Windows separa as duas; nas outras plataformas, `false`).
+    pub is_communications: bool,
+    /// O som de uma saída (`loopback:...`), não um microfone.
+    pub is_loopback: bool,
+}
+
+/// As entradas do sistema: os microfones (o padrão e o de comunicação marcados) e, onde o
+/// sistema deixa, o som de cada saída (`loopback:<saída>`) e o de tudo menos o app
+/// ([`EXCLUDE_SELF`]).
+pub fn input_devices() -> Vec<InputDevice> {
     use cpal::traits::{DeviceTrait, HostTrait};
-    let mut list: Vec<String> =
-        cpal::default_host().input_devices().map(|ds| ds.filter_map(|d| d.description().ok().map(|d| d.name().to_string())).collect()).unwrap_or_default();
+    let host = cpal::default_host();
+    #[cfg(windows)]
+    let (default_id, communications_id) = crate::win_audio::default_endpoint_ids(true);
+    #[cfg(not(windows))]
+    let (default_id, communications_id): (Option<String>, Option<String>) = (host.default_input_device().and_then(|d| d.id().ok()).map(|i| i.id().to_string()), None);
+    let mut list: Vec<InputDevice> = host
+        .input_devices()
+        .map(|ds| {
+            ds.filter_map(|d| {
+                let name = d.description().ok()?.name().to_string();
+                let raw = d.id().ok();
+                let native = raw.as_ref().map(|i| i.id().to_string());
+                Some(InputDevice {
+                    is_default: native.is_some() && native == default_id,
+                    is_communications: native.is_some() && native == communications_id,
+                    id: raw.map(|i| i.to_string()).unwrap_or_else(|| name.clone()),
+                    name,
+                    is_loopback: false,
+                })
+            })
+            .collect()
+        })
+        .unwrap_or_default();
     if HAS_LOOPBACK {
-        list.extend(crate::output::output_devices().into_iter().map(|o| format!("{LOOPBACK_PREFIX}{}", o.name)));
+        list.extend(crate::output::output_devices().into_iter().map(|o| InputDevice {
+            name: format!("{LOOPBACK_PREFIX}{}", o.name),
+            id: format!("{LOOPBACK_PREFIX}{}", o.id),
+            is_loopback: true,
+            ..Default::default()
+        }));
+    }
+    if HAS_EXCLUDE_SELF {
+        list.push(InputDevice { name: EXCLUDE_SELF.into(), id: EXCLUDE_SELF.into(), is_loopback: true, ..Default::default() });
     }
     if cfg!(target_os = "android") {
-        list.push(ANDROID_LOOPBACK.to_string());
+        list.push(InputDevice { name: ANDROID_LOOPBACK.into(), id: ANDROID_LOOPBACK.into(), is_loopback: true, ..Default::default() });
     }
     list
+}
+
+/// A lista no formato do [`INPUT_DEVICE_RECORD`] (JSON).
+pub fn format_input_devices(list: &[InputDevice]) -> String {
+    serde_json::to_string(list).unwrap_or_else(|_| "[]".into())
+}
+
+/// O formato da gravação do microfone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RecordFormat {
+    /// WAV, PCM de 16 bits: sem perda, grande.
+    #[default]
+    Wav,
+    /// AAC num M4A, pelo codificador do sistema (Media Foundation no Windows).
+    M4a,
+    /// Opus num Ogg (`.opus`), pelo codificador em Rust (a feature `opus`): o menor para voz.
+    Opus,
+}
+
+impl aylis_core::prop::PropEnum for RecordFormat {
+    const NAMES: &'static [&'static str] = &["wav", "m4a", "opus"];
+    fn from_index(index: usize) -> Option<Self> {
+        [Self::Wav, Self::M4a, Self::Opus].get(index).copied()
+    }
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// Como gravar: o formato e os canais (0: os da entrada; 1 mono; 2 estéreo).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RecordOptions {
+    pub format: RecordFormat,
+    pub channels: u16,
 }
 
 /// A saída mandada de volta para alto-falantes ou fones (`monitor`), com o conversor dela.
@@ -46,6 +145,8 @@ struct Monitor {
 #[derive(Default)]
 struct Recording {
     samples: Vec<i16>,
+    /// Pausada: o que entra não fica.
+    paused: bool,
 }
 
 struct Shared {
@@ -105,14 +206,29 @@ impl AudioInput {
         }
     }
 
-    /// Um ponto de escuta com o que entra, para o [`AudioMixer`](crate::AudioMixer).
+    /// Um ponto de escuta com o que entra, para o [`AudioMixer`](crate::AudioMixer) (guarda
+    /// no máximo 1 s).
     pub fn tap(&self) -> Tap {
+        self.tap_with_limit(Some(1.0))
+    }
+
+    /// Um ponto de escuta com o que entra (48 kHz, estéreo), aos pedaços: quem escuta tira com
+    /// [`Tap::take`] ou [`Tap::drain`]. `limit`: quanto guarda no máximo, em segundos (`None`:
+    /// tudo, para quem grava ou manda pela rede no próprio ritmo).
+    pub fn tap_with_limit(&self, limit: Option<f64>) -> Tap {
         let (rate, channels) = self.format();
-        self.shared.taps.add(rate.max(1), channels.max(1))
+        let tap = Tap::with_limit(limit);
+        self.shared.taps.attach(tap.clone(), rate.max(1), channels.max(1), false);
+        tap
     }
 
     pub fn is_recording(&self) -> bool {
         self.shared.recording.lock().is_ok_and(|r| r.is_some())
+    }
+
+    /// A gravação está pausada.
+    pub fn is_recording_paused(&self) -> bool {
+        self.shared.recording.lock().is_ok_and(|r| r.as_ref().is_some_and(|r| r.paused))
     }
 
     /// Começa a gravar (o que vier antes é descartado).
@@ -122,12 +238,34 @@ impl AudioInput {
         }
     }
 
-    /// Para de gravar e salva em WAV (PCM 16 bits). Devolve a duração em segundos.
+    /// Pausa a gravação (o que entrar até o [`resume_recording`](Self::resume_recording) não fica).
+    pub fn pause_recording(&self) -> Result<(), String> {
+        self.set_paused(true)
+    }
+
+    /// Continua a gravação pausada.
+    pub fn resume_recording(&self) -> Result<(), String> {
+        self.set_paused(false)
+    }
+
+    fn set_paused(&self, paused: bool) -> Result<(), String> {
+        let mut r = self.shared.recording.lock().map_err(|e| e.to_string())?;
+        r.as_mut().ok_or_else(|| aylis_core::messages::t("não estava gravando"))?.paused = paused;
+        Ok(())
+    }
+
+    /// Para de gravar e salva em WAV (PCM 16 bits), nos canais da entrada. Devolve a duração
+    /// em segundos.
     pub fn stop_recording(&self, path: &Path) -> Result<f64, String> {
-        let rec = self.shared.recording.lock().map_err(|e| e.to_string())?.take().ok_or("não estava gravando")?;
+        self.stop_recording_as(path, RecordOptions::default())
+    }
+
+    /// Para de gravar e salva no formato e nos canais de `options`. Devolve a duração em
+    /// segundos.
+    pub fn stop_recording_as(&self, path: &Path, options: RecordOptions) -> Result<f64, String> {
+        let rec = self.shared.recording.lock().map_err(|e| e.to_string())?.take().ok_or_else(|| aylis_core::messages::t("não estava gravando"))?;
         let (rate, channels) = self.format();
-        write_wav(path, &rec.samples, rate, channels)?;
-        Ok(rec.samples.len() as f64 / (rate.max(1) as f64 * channels.max(1) as f64))
+        crate::record::save(path, &rec.samples, rate.max(1), channels.max(1), options)
     }
 }
 
@@ -165,13 +303,28 @@ fn input_thread(shared: Arc<Shared>, device: &str, ready: std::sync::mpsc::Sende
     if device == ANDROID_LOOPBACK {
         return android_loopback(&shared, &ready);
     }
+    // Tudo menos o app: o loopback por processo do Windows (sem o monitor: é o som do sistema).
+    #[cfg(windows)]
+    if device == EXCLUDE_SELF {
+        let (rate, channels) = (crate::win_audio::PROCESS_LOOPBACK_RATE, crate::win_audio::PROCESS_LOOPBACK_CHANNELS);
+        shared.rate.store(rate, Ordering::Relaxed);
+        shared.channels.store(u32::from(channels), Ordering::Relaxed);
+        let mut take = sample_sink(shared.clone(), rate, channels);
+        return crate::win_audio::run_process_loopback(&shared.quit, &ready, &mut take);
+    }
+    if device == EXCLUDE_SELF {
+        let _ = ready.send(Err(format!("{EXCLUDE_SELF}: {}", aylis_core::messages::t("não existe nesta plataforma"))));
+        return;
+    }
     let host = cpal::default_host();
     // Loopback: a entrada é aberta na própria saída (o sistema entrega o que ela toca).
     let loopback = device.strip_prefix(LOOPBACK_PREFIX).filter(|_| HAS_LOOPBACK);
+    // Pelo nome ou pelo id do sistema (o `id` da lista).
+    let same = |d: &cpal::Device, wanted: &str| d.description().is_ok_and(|n| n.name() == wanted) || d.id().is_ok_and(|i| i.to_string() == wanted);
     let found = match loopback {
         Some(output) => crate::output::find_output(output),
         None if device.is_empty() => host.default_input_device(),
-        None => host.input_devices().ok().and_then(|mut ds| ds.find(|d| d.description().is_ok_and(|n| n.name() == device))),
+        None => host.input_devices().ok().and_then(|mut ds| ds.find(|d| same(d, device))),
     };
     let Some(device) = found else {
         let _ = ready.send(Err(aylis_core::messages::t("nenhum microfone")));
@@ -294,7 +447,7 @@ fn sample_sink(shared: Arc<Shared>, rate: u32, channels: u16) -> impl FnMut(&mut
         block.clear();
         block.extend(samples);
         if let Ok(mut rec) = shared.recording.lock() {
-            if let Some(r) = rec.as_mut() {
+            if let Some(r) = rec.as_mut().filter(|r| !r.paused) {
                 r.samples.extend(block.iter().map(|s| (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16));
             }
         }

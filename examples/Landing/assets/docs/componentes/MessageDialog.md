@@ -15,6 +15,8 @@ Caixa de mensagem com título, texto, tipo e botões; on_close recebe a resposta
 | `kind` | Tipo | um de: `information`, `warning`, `error`, `confirmation` | O tipo, que dá o ícone e o título padrão: `information`, `warning`, `error` ou `confirmation`. |
 | `icon` | Ícone | texto | O ícone no círculo (um nome de ícone, `"pacote:nome"`); vazio: o do tipo. |
 | `icon_color` | Cor do ícone | cor | A cor do círculo do ícone (um token do tema ou uma cor); vazio: a do tipo. |
+| `captions` | Textos dos botões | lista de textos (separados por `;`) | Os textos dos botões, na ordem de `buttons`, separados por `;` (`Salvar;Descartar`); o que faltar ou ficar vazio: o texto padrão do botão. |
+| `show_icon` | Mostrar o ícone | lógico | Mostra o ícone redondo do tipo à esquerda (o padrão); desligado, só o texto. |
 
 ### Comportamento
 

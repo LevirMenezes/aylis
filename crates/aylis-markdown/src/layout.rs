@@ -1,6 +1,7 @@
 //! Blocos → o que desenhar, com quebra de linha por palavra (o texto é medido com a fonte
 //! de verdade do renderizador).
 
+use aylis_controls_base::syntax::TokenKind;
 use aylis_core::text::Trimming;
 use aylis_core::{Color, FontSpec, FontWeight, PointF, RectF, SizeF, TextAlign, TextStyle, Theme};
 
@@ -21,6 +22,190 @@ pub struct Palette {
     /// Os blocos de código como no editor de código ([`EditorCode`]); `None`: como numa página
     /// de documentação (as cores do tema, o botão Copiar, as abas por linguagem).
     pub editor: Option<EditorCode>,
+    /// As cores do código pelos papéis do tema (`code_background`, `code_keyword`...).
+    pub code: CodeColors,
+    /// O link comum pelo estilo `Markdown.link` do tema (sem ele, como sempre).
+    pub link_look: SpanLook,
+    /// Os esquemas de link que viram trecho com estilo (`mention` em `[Ana](mention:42)`), com
+    /// o estilo de cada um (`Markdown.mention`).
+    pub spans: Vec<(String, SpanLook)>,
+    /// O bloco de código de conversa e os blocos desenhados pelo app ([`CodeOptions`]).
+    pub options: CodeOptions,
+}
+
+/// As cores do código pelos papéis do tema; o papel que falta fica `None` (e o código, como
+/// antes: o fundo `surface_2` e as cores do realce embutido).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CodeColors {
+    pub background: Option<Color>,
+    pub text: Option<Color>,
+    pub keyword: Option<Color>,
+    pub type_: Option<Color>,
+    pub string: Option<Color>,
+    pub number: Option<Color>,
+    pub comment: Option<Color>,
+    pub function: Option<Color>,
+}
+
+impl CodeColors {
+    /// Os papéis `code_*` do tema (um valor por tema: o claro e o escuro têm os seus).
+    pub fn from_theme(theme: &Theme) -> CodeColors {
+        let get = |name: &str| theme.colors.get(name).copied();
+        CodeColors {
+            background: get("code_background"),
+            text: get("code_text"),
+            keyword: get("code_keyword"),
+            type_: get("code_type"),
+            string: get("code_string"),
+            number: get("code_number"),
+            comment: get("code_comment"),
+            function: get("code_function"),
+        }
+    }
+
+    /// A cor do tema para um tipo de trecho (`None`: o tema não tem o papel).
+    pub fn token(&self, kind: TokenKind) -> Option<Color> {
+        match kind {
+            TokenKind::Plain => self.text,
+            TokenKind::Keyword => self.keyword,
+            TokenKind::Type => self.type_,
+            TokenKind::String => self.string,
+            TokenKind::Number => self.number,
+            TokenKind::Comment => self.comment,
+            TokenKind::Function => self.function,
+        }
+    }
+}
+
+/// O estilo de um trecho pelo tema (`Markdown.link`, `Markdown.mention`, `Markdown.highlight`,
+/// `Markdown.code_header`): o que não vem fica como o trecho já era.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SpanLook {
+    pub text: Option<Color>,
+    pub fill: Option<Color>,
+    pub weight: Option<FontWeight>,
+    pub italic: Option<bool>,
+    pub size: Option<f32>,
+}
+
+impl SpanLook {
+    /// O estilo `class.part` do tema e, por cima, o da variante do controle
+    /// (`class.variant.part`).
+    pub fn from_theme(theme: &Theme, class: &str, variant: &str, part: &str) -> SpanLook {
+        let mut props = aylis_core::theme::StyleProps::default();
+        if let Some(s) = theme.style(&format!("{class}.{part}")) {
+            props.merge(&s.base);
+        }
+        if !variant.is_empty() {
+            if let Some(s) = theme.style(&format!("{class}.{variant}.{part}")) {
+                props.merge(&s.base);
+            }
+        }
+        SpanLook {
+            text: props.text.as_ref().map(|c| theme.color_of(c)),
+            fill: props.fill.as_ref().map(|c| theme.color_of(c)),
+            weight: props.font_weight,
+            italic: props.italic,
+            size: props.font_size,
+        }
+    }
+
+    /// A fonte com o peso, o itálico e o tamanho do estilo.
+    fn apply(&self, font: &mut FontSpec) {
+        if let Some(w) = self.weight {
+            font.weight = w;
+        }
+        if let Some(i) = self.italic {
+            font.italic = i;
+        }
+        if let Some(s) = self.size {
+            font.size = s;
+        }
+    }
+}
+
+/// Os blocos de código de conversa e os desenhados pelo app (todos desligados por padrão: o
+/// bloco fica como numa página).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CodeOptions {
+    /// A faixa em cima, com a linguagem (ou "code") e o "Copiar".
+    pub header: bool,
+    /// O estilo `Markdown.code_header` do tema.
+    pub header_look: SpanLook,
+    /// Acima desta altura (> 0), o código fica recolhido, com a faixa "Expandir código".
+    pub max_height: f32,
+    /// O md formatado e o csv/tsv como tabela.
+    pub previews: bool,
+    /// A linha longa rola de lado em vez de terminar em "…".
+    pub scroll: bool,
+    /// Os números dos blocos abertos (o recolhido mostra tudo).
+    pub open: Vec<usize>,
+    /// Os números dos blocos com prévia que mostram o código.
+    pub raw: Vec<usize>,
+    /// As linguagens que o app desenha (`mermaid`): o bloco vira a área do componente dele.
+    pub renderers: Vec<String>,
+    /// A altura de cada componente do app, na ordem dos blocos dessas linguagens.
+    pub rendered: Vec<f32>,
+}
+
+impl CodeOptions {
+    /// O app desenha os blocos de `lang`.
+    pub fn renders(&self, lang: &str) -> bool {
+        !lang.is_empty() && self.renderers.iter().any(|r| r.trim().eq_ignore_ascii_case(lang))
+    }
+}
+
+/// A linguagem com prévia formatada (`md`, `csv`, `tsv`): o separador das colunas, ou `None`
+/// para o Markdown.
+fn preview_kind(lang: &str) -> Option<Option<char>> {
+    match lang.to_ascii_lowercase().as_str() {
+        "md" | "markdown" => Some(None),
+        "csv" => Some(Some(',')),
+        "tsv" => Some(Some('\t')),
+        _ => None,
+    }
+}
+
+/// As linhas de um CSV/TSV (os campos entre aspas podem ter o separador e aspas dobradas).
+fn parse_delimited(text: &str, sep: char) -> Vec<Vec<String>> {
+    let mut rows = Vec::new();
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        let mut row = Vec::new();
+        let mut field = String::new();
+        let mut quoted = false;
+        let mut chars = line.chars().peekable();
+        while let Some(ch) = chars.next() {
+            match ch {
+                '"' if quoted && chars.peek() == Some(&'"') => {
+                    field.push('"');
+                    chars.next();
+                }
+                '"' => quoted = !quoted,
+                c if c == sep && !quoted => row.push(std::mem::take(&mut field)),
+                c => field.push(c),
+            }
+        }
+        row.push(field);
+        rows.push(row);
+    }
+    rows
+}
+
+/// Um bloco de código montado ([`Layout::code_blocks`]): o número dele (na ordem do texto), a
+/// linguagem, o código, onde está, a parte que rola ou recolhe (`view`, com os trechos
+/// `items`) e a largura do conteúdo (passa da `view` quando a linha longa rola de lado).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CodeBlock {
+    pub index: usize,
+    pub lang: String,
+    pub text: String,
+    pub rect: RectF,
+    pub view: RectF,
+    pub content_width: f32,
+    pub items: std::ops::Range<usize>,
+    /// A área de um bloco que o app desenha ([`CodeOptions::renderers`]): o lugar do
+    /// componente dele.
+    pub slot: bool,
 }
 
 /// Os blocos de código com a cara do editor de código (a dica do servidor de linguagem na
@@ -64,7 +249,34 @@ impl Palette {
             border: theme.color("border"),
             dark: theme.dark,
             editor: None,
+            code: CodeColors::from_theme(theme),
+            link_look: SpanLook::default(),
+            spans: Vec::new(),
+            options: CodeOptions::default(),
         }
+    }
+
+    /// O fundo dos blocos e do `código` no meio do texto (`code_background`, ou o de sempre).
+    pub fn code_background(&self) -> Color {
+        self.code.background.unwrap_or(self.code_bg)
+    }
+
+    /// A cor de um trecho do código: a do papel do tema, se houver; senão a da gramática
+    /// (pelo escopo, com as cores do editor) ou a do realce embutido.
+    fn code_color(&self, span: &aylis_controls_base::syntax::Span, plain: Color) -> Color {
+        if let Some(c) = self.code.token(span.kind) {
+            return c;
+        }
+        if span.scope != 0 {
+            return aylis_controls_base::syntax::span_color(None, span, self.dark, plain);
+        }
+        aylis_controls_base::syntax::color(span.kind, self.dark, plain)
+    }
+
+    /// O esquema de trecho com estilo do link (`mention:42` → o estilo de `mention`).
+    pub fn span_of(&self, link: &str) -> Option<(&str, &SpanLook)> {
+        let (scheme, _) = link.split_once(':')?;
+        self.spans.iter().find(|(s, _)| s.eq_ignore_ascii_case(scheme)).map(|(s, l)| (s.as_str(), l))
     }
 }
 
@@ -80,8 +292,16 @@ pub enum Item {
     Image { rect: RectF, url: String },
     /// Uma aba de um grupo de blocos de código (`lang`: a linguagem, a do clique).
     Tab { rect: RectF, label: String, lang: String, active: bool },
-    /// O botão Copiar de um bloco de código (`text`: o código inteiro).
-    Copy { rect: RectF, text: String },
+    /// O botão Copiar de um bloco de código (`text`: o código inteiro). `header`: o da faixa do
+    /// bloco de conversa (sem borda; "Copiado!" por 2 s).
+    Copy { rect: RectF, text: String, header: bool },
+    /// Um botão de texto de um bloco de código (a faixa "Expandir código", "Visualizar"): o
+    /// clique dispara `on_code_toggle` com `action` (`open:3`, `view:3`...).
+    Action { rect: RectF, label: String, action: String },
+    /// Um texto que não entra na seleção (a linguagem na faixa do bloco).
+    Caption { rect: RectF, text: String, style: TextStyle },
+    /// O degradê do código recolhido: transparente em cima, `color` embaixo.
+    Fade { rect: RectF, color: Color },
 }
 
 /// O que vem antes de um trecho de texto quando a cópia começa antes dele (em ordem: o mais
@@ -122,7 +342,15 @@ pub struct TextPos {
 impl Item {
     pub fn rect(&self) -> RectF {
         match self {
-            Item::Text { rect, .. } | Item::Fill { rect, .. } | Item::Check { rect, .. } | Item::Image { rect, .. } | Item::Tab { rect, .. } | Item::Copy { rect, .. } => *rect,
+            Item::Text { rect, .. }
+            | Item::Fill { rect, .. }
+            | Item::Check { rect, .. }
+            | Item::Image { rect, .. }
+            | Item::Tab { rect, .. }
+            | Item::Copy { rect, .. }
+            | Item::Action { rect, .. }
+            | Item::Caption { rect, .. }
+            | Item::Fade { rect, .. } => *rect,
             Item::Line { from, to, .. } => RectF::new(from.x.min(to.x), from.y.min(to.y), (to.x - from.x).abs().max(1.0), (to.y - from.y).abs().max(1.0)),
         }
     }
@@ -136,6 +364,8 @@ pub struct Layout {
     /// Os títulos, na ordem: o nível, o texto, o identificador (`slug`, o dos links `#...`) e
     /// onde começam (o "Nesta página" de uma documentação e a rolagem até um deles).
     pub headings: Vec<Heading>,
+    /// Os blocos de código, na ordem do texto.
+    pub code_blocks: Vec<CodeBlock>,
 }
 
 /// Um título da página ([`Layout::headings`]).
@@ -204,10 +434,33 @@ impl Layout {
         measure: &mut dyn FnMut(&str, &TextStyle) -> f32,
         images: &mut dyn FnMut(&str) -> Option<SizeF>,
     ) -> Layout {
-        let mut b = Builder { items: Vec::new(), next_sep: Sep::None, lang, headings: Vec::new(), pal: palette, measure, images };
+        let mut b = Builder { items: Vec::new(), next_sep: Sep::None, lang, headings: Vec::new(), pal: palette, measure, images, code_blocks: Vec::new(), code_count: 0, slot_count: 0 };
         let ctx = Ctx { color: palette.text, scale: 1.0, align: TextAlign::Leading, bold: false };
         let y = b.blocks(blocks, 0.0, width, 0.0, ctx);
-        Layout { items: b.items, height: y.max(0.0), headings: b.headings }
+        Layout { items: b.items, height: y.max(0.0), headings: b.headings, code_blocks: b.code_blocks }
+    }
+
+    /// O botão de texto de um bloco de código no ponto: a ação dele (`open:3`).
+    pub fn action_at(&self, p: PointF) -> Option<&str> {
+        self.items.iter().find_map(|i| match i {
+            Item::Action { rect, action, .. } if rect.contains(p) => Some(action.as_str()),
+            _ => None,
+        })
+    }
+
+    /// O bloco de código no ponto (o retângulo inteiro dele).
+    pub fn code_block_at(&self, p: PointF) -> Option<&CodeBlock> {
+        self.code_blocks.iter().find(|b| b.rect.contains(p))
+    }
+
+    /// O bloco cuja parte que rola contém o trecho `item`.
+    pub fn block_of_item(&self, item: usize) -> Option<&CodeBlock> {
+        self.code_blocks.iter().find(|b| b.items.contains(&item))
+    }
+
+    /// As áreas dos blocos que o app desenha, na ordem ([`CodeOptions::renderers`]).
+    pub fn slots(&self) -> Vec<RectF> {
+        self.code_blocks.iter().filter(|b| b.slot).map(|b| b.rect).collect()
     }
 
     /// A aba de código no ponto (coordenadas do conteúdo): a linguagem dela.
@@ -229,7 +482,7 @@ impl Layout {
     /// O botão Copiar no ponto: o índice dele e o código.
     pub fn copy_at(&self, p: PointF) -> Option<(usize, &str)> {
         self.items.iter().enumerate().find_map(|(n, i)| match i {
-            Item::Copy { rect, text } if rect.contains(p) => Some((n, text.as_str())),
+            Item::Copy { rect, text, .. } if rect.contains(p) => Some((n, text.as_str())),
             _ => None,
         })
     }
@@ -275,7 +528,11 @@ impl Layout {
             let start = if n == from.item { from.ch } else { 0 };
             let end = if n == to.item { to.ch } else { usize::MAX };
             if n != from.item {
-                out.push_str(sep.as_str());
+                match sep {
+                    // Uma quebra por linha da tela (várias linhas vazias seguidas).
+                    Sep::Lines(lines) => out.extend(std::iter::repeat_n('\n', *lines as usize)),
+                    other => out.push_str(other.as_str()),
+                }
             }
             out.extend(text.chars().skip(start).take(end.saturating_sub(start)));
         }
@@ -354,6 +611,11 @@ struct Builder<'a> {
     pal: &'a Palette,
     measure: &'a mut dyn FnMut(&str, &TextStyle) -> f32,
     images: &'a mut dyn FnMut(&str) -> Option<SizeF>,
+    code_blocks: Vec<CodeBlock>,
+    /// Os blocos de código montados até agora (o número do próximo).
+    code_count: usize,
+    /// Os blocos que o app desenha montados até agora (o componente do próximo).
+    slot_count: usize,
 }
 
 const HEADINGS: [f32; 6] = [1.8, 1.5, 1.25, 1.1, 1.0, 0.9];
@@ -421,11 +683,204 @@ impl Builder<'_> {
         self.block(&code, x, width, y + strip + 4.0, ctx)
     }
 
+    /// Um bloco de código como numa página: o fundo, o código realçado (pela gramática do
+    /// editor, se a linguagem tem uma registrada; senão pelo realce embutido) e o botão
+    /// Copiar. Com as [`CodeOptions`]: a faixa com a linguagem, o recolhido, a prévia, a
+    /// rolagem de lado e a área do bloco que o app desenha.
+    fn page_code(&mut self, code: &str, lang: &str, x: f32, width: f32, y: f32, ctx: Ctx) -> f32 {
+        let index = self.code_count;
+        self.code_count += 1;
+        let o = &self.pal.options;
+        // O bloco que o app desenha: a área do componente dele, na altura que ele tem.
+        if o.renders(lang) {
+            let slot = self.slot_count;
+            self.slot_count += 1;
+            if let Some(&h) = o.rendered.get(slot) {
+                let rect = RectF::new(x, y, width, h.max(0.0));
+                let at = self.items.len();
+                self.code_blocks.push(CodeBlock { index, lang: lang.to_string(), text: code.to_string(), rect, view: rect, content_width: width, items: at..at, slot: true });
+                return y + h.max(0.0);
+            }
+        }
+        let preview = if o.previews { preview_kind(lang) } else { None };
+        let showing_preview = preview.is_some() && !o.raw.contains(&index);
+        let header = o.header || preview.is_some();
+        let (max_height, scroll, open) = (o.max_height, o.scroll, o.open.contains(&index));
+        let header_look = o.header_look.clone();
+        let body = self.pal.body.size;
+        let pad = 10.0;
+        let line_h = self.pal.mono.size * 1.5;
+        let background = self.pal.code_background();
+        let plain = self.pal.code.text.unwrap_or(ctx.color);
+        // O fundo entra antes de tudo; a altura sai no fim.
+        let fill = self.items.len();
+        self.items.push(Item::Fill { rect: RectF::new(x, y, width, 0.0), color: background, radius: 6.0 });
+        let mut top = y;
+        if header {
+            let hh = (body * 2.1).round();
+            let strip = header_look.fill.unwrap_or_else(|| self.pal.border.with_opacity(0.45));
+            // A faixa com os cantos de cima redondos (a metade de baixo, reta).
+            self.items.push(Item::Fill { rect: RectF::new(x, y, width, hh), color: strip, radius: 6.0 });
+            self.items.push(Item::Fill { rect: RectF::new(x, y + hh / 2.0, width, hh / 2.0), color: strip, radius: 0.0 });
+            let mut font = self.pal.body.clone();
+            font.size *= 0.85;
+            header_look.apply(&mut font);
+            let color = header_look.text.unwrap_or(self.pal.muted);
+            let style = TextStyle { font, color, v_align: TextAlign::Center, trimming: Trimming::Character, ..Default::default() };
+            let name = if lang.is_empty() { "code".to_string() } else { lang.to_ascii_lowercase() };
+            // O botão Copiar à direita (do tamanho do "Copiado!", para não pular).
+            let copy_w = [aylis_core::messages::t("Copiar"), aylis_core::messages::t("Copiado!")].iter().map(|l| (self.measure)(l, &style)).fold(0.0f32, f32::max) + 16.0;
+            let copy = RectF::new(x + width - copy_w - 4.0, y, copy_w, hh);
+            let mut right = copy.x;
+            if preview.is_some() {
+                let label = aylis_core::messages::t(if showing_preview { "Código" } else { "Visualizar" });
+                let w = (self.measure)(&label, &style) + 16.0;
+                right -= w;
+                let action = format!("{}:{index}", if showing_preview { "raw" } else { "view" });
+                self.items.push(Item::Action { rect: RectF::new(right, y, w, hh), label, action });
+            }
+            self.items.push(Item::Caption { rect: RectF::new(x + pad, y, (right - x - pad).max(0.0), hh), text: name, style });
+            self.items.push(Item::Copy { rect: copy, text: code.to_string(), header: true });
+            top = y + hh;
+        }
+        let first = self.items.len();
+        let (full, content_width) = match preview.filter(|_| showing_preview) {
+            // A prévia: o Markdown formatado, ou o CSV/TSV como tabela.
+            Some(None) => {
+                let blocks = crate::parse::parse(code);
+                let bottom = self.blocks(&blocks, x + pad, width - 2.0 * pad, top + pad, ctx);
+                (bottom - top + pad, width)
+            }
+            Some(Some(sep)) => {
+                let rows: Vec<Vec<Vec<Inline>>> = parse_delimited(code, sep)
+                    .into_iter()
+                    .map(|r| r.into_iter().map(|cell| vec![Inline::Text { text: cell, emphasis: Default::default(), link: None }]).collect())
+                    .collect();
+                let cols = rows.iter().map(Vec::len).max().unwrap_or(0);
+                let bottom = self.table(&vec![TextAlign::Leading; cols], &rows, x + pad, width - 2.0 * pad, top + pad, ctx);
+                (bottom - top + pad, width)
+            }
+            None => self.code_lines(code, lang, x, width, top, pad, line_h, plain, scroll, (max_height > 0.0 && !open).then_some(max_height)),
+        };
+        let collapsible = max_height > 0.0 && full > max_height;
+        let view_h = if collapsible && !open { max_height } else { full };
+        let last = self.items.len();
+        let mut bottom = top + view_h;
+        if collapsible {
+            if !open {
+                // O degradê por cima do fim do que aparece.
+                let fade = (line_h * 2.0).min(view_h);
+                self.items.push(Item::Fade { rect: RectF::new(x, bottom - fade, width, fade), color: background });
+            }
+            let sh = (body * 2.1).round();
+            self.items.push(Item::Line { from: PointF::new(x, bottom), to: PointF::new(x + width, bottom), color: self.pal.border, width: 1.0 });
+            let label = aylis_core::messages::t(if open { "Recolher código" } else { "Expandir código" });
+            self.items.push(Item::Action { rect: RectF::new(x, bottom, width, sh), label, action: format!("{}:{index}", if open { "close" } else { "open" }) });
+            bottom += sh;
+        }
+        if !header {
+            // O botão Copiar, no canto de cima.
+            let label = aylis_core::messages::t("Copiar");
+            let mut font = self.pal.body.clone();
+            font.size *= 0.8;
+            let bw = (self.measure)(&label, &TextStyle { font, ..Default::default() }) + 16.0;
+            let bh = body * 1.5;
+            self.items.push(Item::Copy { rect: RectF::new(x + width - bw - 6.0, y + 6.0, bw, bh), text: code.to_string(), header: false });
+        }
+        if let Some(Item::Fill { rect, .. }) = self.items.get_mut(fill) {
+            rect.height = bottom - y;
+        }
+        let rect = RectF::new(x, y, width, bottom - y);
+        self.code_blocks.push(CodeBlock {
+            index,
+            lang: lang.to_string(),
+            text: code.to_string(),
+            rect,
+            view: RectF::new(x, top, width, view_h),
+            content_width,
+            items: first..last,
+            slot: false,
+        });
+        bottom
+    }
+
+    /// As linhas de um bloco de código da página, a partir de `top`: a altura de todas e a
+    /// largura do conteúdo. Com `scroll`, a linha longa fica inteira (rola de lado); sem ele,
+    /// termina em "…" na largura. Com `limit`, só entram as linhas que começam antes dele (o
+    /// resto está recolhido).
+    #[allow(clippy::too_many_arguments)]
+    fn code_lines(&mut self, code: &str, lang: &str, x: f32, width: f32, top: f32, pad: f32, line_h: f32, plain: Color, scroll: bool, limit: Option<f32>) -> (f32, f32) {
+        // O realce do editor (a gramática registrada) ou o embutido; desconhecida: sem cor.
+        let expanded = code.replace('\t', "    ");
+        let spans = aylis_controls_base::syntax::highlight_like_editor(lang, &expanded);
+        let lines: Vec<&str> = expanded.split('\n').collect();
+        let h = lines.len() as f32 * line_h + 2.0 * pad;
+        let right = x + width - pad;
+        let mut widest = width;
+        // As linhas vazias não viram trecho: a quebra conta todas até a próxima.
+        let mut previous: Option<usize> = None;
+        for (i, line) in lines.iter().enumerate() {
+            let line_y = top + pad + i as f32 * line_h;
+            if limit.is_some_and(|l| line_y - top >= l) {
+                break;
+            }
+            if line.is_empty() {
+                continue;
+            }
+            if let Some(p) = previous {
+                self.sep(Sep::Lines((i - p).min(3) as u8));
+            }
+            previous = Some(i);
+            let mut sep = self.take_sep();
+            // Um trecho por cor, lado a lado (o que a gramática não cobre fica na cor do texto).
+            let chars: Vec<char> = line.chars().collect();
+            let mut runs: Vec<(usize, usize, Color)> = Vec::new();
+            let mut at = 0;
+            for s in spans.get(i).map(Vec::as_slice).unwrap_or(&[]) {
+                let (start, end) = (s.start.min(chars.len()).max(at), s.end.min(chars.len()));
+                if start > at {
+                    runs.push((at, start, plain));
+                }
+                if end > start {
+                    let color = self.pal.code_color(s, plain);
+                    match runs.last_mut() {
+                        Some(last) if last.2 == color && last.1 == start => last.1 = end,
+                        _ => runs.push((start, end, color)),
+                    }
+                    at = end;
+                }
+            }
+            if at < chars.len() {
+                match runs.last_mut() {
+                    Some(last) if last.2 == plain && last.1 == at => last.1 = chars.len(),
+                    _ => runs.push((at, chars.len(), plain)),
+                }
+            }
+            let mut cx = x + pad;
+            for (start, end, color) in runs {
+                if !scroll && cx >= right {
+                    break;
+                }
+                let text: String = chars[start..end].iter().collect();
+                let trimming = if scroll { Trimming::None } else { Trimming::Character };
+                let style = TextStyle { font: self.pal.mono.clone(), color, trimming, ..Default::default() };
+                let natural = (self.measure)(&text, &style);
+                let w = if scroll { natural } else { natural.min(right - cx) };
+                let rect = RectF::new(cx, line_y, w, line_h);
+                self.items.push(Item::Text { rect, text, style, strike: false, underline: false, background: None, link: None, sep: std::mem::take(&mut sep) });
+                cx += w;
+            }
+            widest = widest.max(cx + pad - x);
+        }
+        (h, widest)
+    }
+
     /// Um bloco de código como no editor ([`EditorCode`]): o realce e as cores dele, e a linha
     /// longa continua embaixo (quebra depois de um espaço, vírgula ou parêntese, se houver um
     /// na linha; senão, onde acabar a largura).
     fn editor_code(&mut self, code: &str, lang: &str, x: f32, width: f32, y: f32, ctx: Ctx) -> f32 {
         let Some(editor) = self.pal.editor.clone() else { return y };
+        self.code_count += 1;
         let lang = editor.language_of(lang).to_string();
         let theme = aylis_controls_base::syntax::code_theme(&editor.color_theme);
         let dark = theme.map_or(self.pal.dark, |t| t.dark);
@@ -539,66 +994,7 @@ impl Builder<'_> {
                 bottom
             }
             Block::Code { text: code, lang } if self.pal.editor.is_some() => self.editor_code(code, lang, x, width, y, ctx),
-            Block::Code { text: code, lang } => {
-                let pad = 10.0;
-                let line_h = self.pal.mono.size * 1.5;
-                // O realce do `Memo` (linguagem desconhecida: tudo na cor do texto).
-                let expanded = code.replace('\t', "    ");
-                let spans = aylis_controls_base::syntax::highlight(lang, &expanded);
-                let lines: Vec<&str> = expanded.split('\n').collect();
-                let h = lines.len() as f32 * line_h + 2.0 * pad;
-                self.items.push(Item::Fill { rect: RectF::new(x, y, width, h), color: self.pal.code_bg, radius: 6.0 });
-                // As linhas vazias não viram trecho: a quebra conta todas até a próxima.
-                let mut previous: Option<usize> = None;
-                for (i, line) in lines.iter().enumerate() {
-                    if line.is_empty() {
-                        continue;
-                    }
-                    if let Some(p) = previous {
-                        self.sep(Sep::Lines((i - p).min(3) as u8));
-                    }
-                    previous = Some(i);
-                    let mut sep = self.take_sep();
-                    // Um trecho por cor, lado a lado; o que passa da largura termina em "…".
-                    let chars: Vec<char> = line.chars().collect();
-                    let right = x + width - pad;
-                    let line_y = y + pad + i as f32 * line_h;
-                    let mut cx = x + pad;
-                    let mut runs: Vec<(usize, usize, Color)> = Vec::new();
-                    for s in spans.get(i).map(Vec::as_slice).unwrap_or(&[]) {
-                        let color = aylis_controls_base::syntax::color(s.kind, self.pal.dark, ctx.color);
-                        let (start, end) = (s.start.min(chars.len()), s.end.min(chars.len()));
-                        match runs.last_mut() {
-                            Some(last) if last.2 == color && last.1 == start => last.1 = end,
-                            _ if start < end => runs.push((start, end, color)),
-                            _ => {}
-                        }
-                    }
-                    if runs.first().is_none_or(|r| r.0 > 0) || runs.last().is_none_or(|r| r.1 < chars.len()) {
-                        // Trechos sem cobertura (não deveria acontecer): a linha inteira, sem cor.
-                        runs = vec![(0, chars.len(), ctx.color)];
-                    }
-                    for (start, end, color) in runs {
-                        if cx >= right {
-                            break;
-                        }
-                        let text: String = chars[start..end].iter().collect();
-                        let style = TextStyle { font: self.pal.mono.clone(), color, trimming: Trimming::Character, ..Default::default() };
-                        let w = (self.measure)(&text, &style).min(right - cx);
-                        let rect = RectF::new(cx, line_y, w, line_h);
-                        self.items.push(Item::Text { rect, text, style, strike: false, underline: false, background: None, link: None, sep: std::mem::take(&mut sep) });
-                        cx += w;
-                    }
-                }
-                // O botão Copiar, no canto de cima.
-                let label = aylis_core::messages::t("Copiar");
-                let mut font = self.pal.body.clone();
-                font.size *= 0.8;
-                let bw = (self.measure)(&label, &TextStyle { font, ..Default::default() }) + 16.0;
-                let bh = self.pal.body.size * 1.5;
-                self.items.push(Item::Copy { rect: RectF::new(x + width - bw - 6.0, y + 6.0, bw, bh), text: code.clone() });
-                y + h
-            }
+            Block::Code { text: code, lang } => self.page_code(code, lang, x, width, y, ctx),
             Block::Quote(inner) => {
                 let bottom = self.blocks(inner, x + 16.0, width - 16.0, y, Ctx { color: self.pal.muted, ..ctx });
                 self.items.push(Item::Fill { rect: RectF::new(x + 2.0, y, 3.0, (bottom - y).max(body)), color: self.pal.border, radius: 1.5 });
@@ -759,7 +1155,12 @@ impl Builder<'_> {
             match inline {
                 Inline::Break => {
                     finish_line(&mut self.items, line_start, cx);
-                    self.sep(Sep::Lines(1));
+                    // Quebras seguidas somam: cada uma é uma linha na tela (a linha vazia, ou só
+                    // com espaços, também conta ao copiar).
+                    self.next_sep = match self.next_sep {
+                        Sep::Lines(n) if used_line && cx == x => Sep::Lines(n.saturating_add(1)),
+                        other => other.max(Sep::Lines(1)),
+                    };
                     cx = x;
                     cy += line_h;
                     line_start = self.items.len();
@@ -798,9 +1199,24 @@ impl Builder<'_> {
                     }
                     // Itálico pelo texto (`*assim*`) ou pela fonte do controle.
                     font.italic |= emphasis.italic;
-                    let color = if link.is_some() { self.pal.link } else { ctx.color };
+                    // O link pelo estilo `Markdown.link` e o trecho com estilo (`mention:42`) pelo
+                    // do esquema dele; sem estilo no tema, o link como sempre.
+                    let span = link.as_deref().and_then(|l| self.pal.span_of(l)).map(|(_, look)| look.clone());
+                    let look = match (&span, link) {
+                        (Some(look), _) => Some(look.clone()),
+                        (None, Some(_)) => Some(self.pal.link_look.clone()),
+                        _ => None,
+                    };
+                    if let Some(look) = &look {
+                        look.apply(&mut font);
+                    }
+                    let mut color = if link.is_some() { self.pal.link } else if emphasis.code { self.pal.code.text.unwrap_or(ctx.color) } else { ctx.color };
+                    if let Some(c) = look.as_ref().and_then(|l| l.text) {
+                        color = c;
+                    }
                     let style = TextStyle { font, color, trimming: Trimming::None, ..Default::default() };
-                    let background = emphasis.code.then_some(self.pal.code_bg);
+                    let background = look.as_ref().and_then(|l| l.fill).or_else(|| emphasis.code.then(|| self.pal.code_background()));
+                    let underline = link.is_some() && span.is_none();
                     // Uma palavra mais larga que a linha inteira (um caminho comprido numa coluna
                     // estreita) quebra por caractere, em vez de passar por cima do vizinho.
                     let mut tokens: Vec<std::borrow::Cow<'_, str>> = Vec::new();
@@ -858,7 +1274,7 @@ impl Builder<'_> {
                             text: token.to_string(),
                             style: style.clone(),
                             strike: emphasis.strike,
-                            underline: link.is_some(),
+                            underline,
                             background,
                             link: link.clone(),
                             sep,

@@ -104,22 +104,55 @@ impl Theme {
     /// qualquer ordem; a que não se resolve (nome desconhecido) fica de fora.
     pub fn apply_palette(&mut self, palette: &Palette) {
         let mut pending: Vec<&(String, PaletteColor)> = palette.iter().collect();
+        // As entradas ainda por resolver: quem cita uma delas espera por ela. Sem isso, com a
+        // paleta trocada, `"primary": "brand"` resolvia pelo `brand` da paleta anterior, que o
+        // tema ainda tem.
+        let mut unresolved: std::collections::HashSet<&str> = pending.iter().map(|(name, _)| name.as_str()).collect();
+        let mut wait = true;
         while !pending.is_empty() {
             let before = pending.len();
             pending.retain(|(name, color)| {
                 let spec = color.for_theme(self.dark);
+                let cited = cited_name(spec);
                 // Um nome que é ele mesmo (`"primary": "primary/90"`) olha a cor do tema.
+                if wait && cited != name && (unresolved.contains(cited) || unresolved.contains(cited.replace('-', "_").as_str())) {
+                    return true;
+                }
                 match self.resolve_color(spec) {
                     Some(c) => {
                         self.colors.insert(name.clone(), c);
+                        unresolved.remove(name.as_str());
                         false
                     }
                     None => true,
                 }
             });
             if pending.len() == before {
-                break;
+                // Um ciclo (`a` cita `b`, que cita `a`): resolve com o que o tema já tem.
+                if !wait {
+                    break;
+                }
+                wait = false;
+            }
+        }
+        self.resolve_shadow_colors();
+    }
+
+    /// Recalcula a cor das sombras escritas com nome ([`Theme::shadow_colors`]) pelas cores
+    /// do tema (e da paleta, se já posta). O nome desconhecido deixa a cor como está.
+    pub fn resolve_shadow_colors(&mut self) {
+        for (token, spec) in &self.shadow_colors {
+            if let Some(color) = resolve_in(&self.colors, spec)
+                && let Some(shadow) = self.shadows.get_mut(token)
+            {
+                shadow.color = color;
             }
         }
     }
+}
+
+/// O nome que uma cor cita, sem a opacidade (`"brand/50"` → `"brand"`).
+fn cited_name(spec: &str) -> &str {
+    let spec = spec.trim();
+    spec.rsplit_once('/').map_or(spec, |(name, _)| name.trim())
 }

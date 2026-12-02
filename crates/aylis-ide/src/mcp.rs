@@ -1455,12 +1455,16 @@ pub fn run_tool(ui: &mut Ui, state: &Shared, ids: &Ids, name: &str, args: &Value
                 }
                 None => (std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?, false),
             };
+            // Sempre com `\n` (o arquivo inteiro e o trecho), e a quebra do arquivo no `eol`: o
+            // `edit_code` acha o trecho com `\n` e grava com a quebra do arquivo.
+            let eol = crate::codewindow::line_ending(&text);
+            let text = if text.contains('\r') { text.replace("\r\n", "\n") } else { text };
             let total = text.lines().count();
             let from = args.get("start_line").and_then(Value::as_u64).unwrap_or(1).max(1) as usize;
             let to = args.get("end_line").and_then(Value::as_u64).map_or(total, |n| n as usize).min(total);
             let part = if from == 1 && to == total { text } else { text.lines().skip(from - 1).take(to.saturating_sub(from - 1)).collect::<Vec<_>>().join("\n") };
             let generated = file.components().any(|c| c.as_os_str() == "generated");
-            Ok(json!({ "file": file.display().to_string(), "lines": total, "start_line": from, "end_line": to, "unsaved": unsaved, "read_only": generated, "text": part }))
+            Ok(json!({ "file": file.display().to_string(), "lines": total, "start_line": from, "end_line": to, "unsaved": unsaved, "read_only": generated, "eol": eol, "text": part }))
         }
         "edit_code" => {
             // Um fonte que ainda não existe, com `old` vazio: é criado com `new` (o arquivo por

@@ -69,3 +69,23 @@ fn hex_colors_take_the_opacity_too() {
     assert_eq!(c.a, (255.0_f32 * 0.15).round() as u8);
     assert_eq!(theme.resolve_color("#2563EB"), aylis_core::Color::from_hex("#2563EB"));
 }
+/// O hex com opacidade (`#2563EB/15`), que o form e o tema aceitam, também vale pelo código e
+/// na animação; não fica guardado como nome de cor.
+#[test]
+fn a_hex_color_with_opacity_is_accepted_by_set_prop_and_animate() {
+    let mut ui = Ui::new();
+    let form = ui.add_root(boxy(400.0, 300.0));
+    let panel = ui.add(boxy(10.0, 10.0), form);
+    let expected = Color::from_hex("#2563EB").unwrap().with_opacity(0.15);
+    ui.set_prop(panel, "fill", "#2563EB/15").unwrap();
+    assert_eq!(ui.get_prop(panel, "fill").unwrap(), PropValue::Color(expected));
+    assert_eq!(ui.color_name(panel, "fill"), None, "não é nome de paleta");
+    assert!(ui.set_prop(panel, "fill", "#zz/15").is_err());
+
+    ui.set_time(0.0);
+    ui.animate(panel, "fill", "#2563EB/50", AnimationOptions::new(1000.0, Easing::Linear)).unwrap();
+    ui.set_time(1.0);
+    ui.tick();
+    let PropValue::Color(end) = ui.get_prop(panel, "fill").unwrap() else { panic!("cor") };
+    assert!((end.a as i32 - 128).abs() <= 1, "50% de opacidade: {end:?}");
+}

@@ -1272,6 +1272,62 @@ foram aprovados os itens 38, 41, 48, 59 e 67. Os números dos itens continuam os
      laranja, arraste a janela pela barra do sistema e redimensione pela borda: os vídeos não param.
      Num app com dezenas de câmeras ao vivo: abrir e fechar um form, arrastar e maximizar uma janela
      de barra própria (`TitleBar`) respondem na hora, e os vídeos continuam andando.
+240. **O `edit_code` num fonte com CRLF** (01/12). Num projeto aberto pelo MCP, grave um fonte
+     com CRLF (no Bloco de Notas) com duas linhas, `/// Primeira linha.` e `pub mod a;`. Peça ao
+     agente um `read_code` dele e um `edit_code` que troque as duas linhas juntas, acrescentando
+     uma linha nova. *Esperado:* o `read_code` diz `"eol": "crlf"` e o texto vem com `\n`; o
+     `edit_code` troca (`replaced: 1`); salvo, o `git diff` mostra só a linha mudada e a nova, e o
+     arquivo continua todo CRLF (nenhuma linha sem o `\r`).
+241. **Os 36 defeitos de 01/12** (layout, texto, temas, foco e Windows). Na galeria e num form
+     de teste:
+     - um `Markdown` com `auto_size` numa `VirtualList` tem a altura do texto;
+     - selecione num `Markdown` e clique noutro: a seleção do primeiro some;
+     - um `Label` com `markup` e `h_align: center` sai centrado;
+     - "❤️" num `Label` sai vermelho no Direct2D e no Skia;
+     - o `Button.link` sem caixa e o `Switch` travado apagado no tema Windows 11;
+     - abra um menu de contexto num `Edit` e feche com Esc: o foco volta ao `Edit`;
+     - com um segundo form animando, minimize-o: a CPU do processo cai a quase zero no
+       Gerenciador de Tarefas;
+     - um `Notification` com `priority: low` aparece sem som;
+     - os botões da miniatura do `Taskbar` somem quando a lista fica vazia.
+     *Esperado:* tudo como descrito; nada mais muda de aparência nos forms existentes.
+242. **Os recursos de 01/12** (chat, campos de texto, sistema, mídia e publicação). Num app de
+     teste no Windows:
+     - **Chat.** Uma `VirtualList` com `anchor: end` e `measure_items` abre no fim. Rolar ao topo
+       carrega as anteriores sem pular. O `scroll_to_item` com `center` e `animated` desliza até o item.
+     - **Markdown.** Um bloco de código com `code_header` e `code_max_height` mostra a faixa, o
+       "Copiar" e o "Expandir código". Uma menção `[Ana](mention:1)` com `spans: mention` sai com o
+       estilo do tema.
+     - **Campos de texto.**
+       - Digitar `@a` num `Memo` com `suggest_triggers: "@"` abre a lista, e a escolha chega no
+         `on_suggestion_pick`.
+       - Num `BlockEditor`, inserir dois cartões entre parágrafos, apagar com Backspace e desfazer.
+     - **Popover.** Um `Popover` num frame, aberto pelo `hover_card` de um botão: abre sem tirar o
+       foco do campo, e o clique num botão dele chega ao handler do frame.
+     - **Teclado.** A tecla Menu e o Shift+F10 num `Edit` abrem o menu de contexto embaixo do cursor.
+     - **Arquivos.**
+       - Arrastar um arquivo do app (`begin_drag_files`) para a área de trabalho copia o arquivo.
+       - Copiar três arquivos no Explorer e colar num `Memo` dá o `on_paste` com `files`.
+     - **Toast.**
+       - Um toast com ação `background`, tocado com o app fechado, abre o app sem janela e dispara
+         o `on_action`.
+       - O campo de texto do toast chega no `on_action`.
+     - **Barra de tarefas.** Os botões da miniatura com `material:mic` aparecem, e com `hidden`
+       somem. O Narrador lê o `badge_description`.
+     - **Sistema.**
+       - Trocar claro/escuro nas Configurações do Windows dispara o `on_appearance_change`.
+       - Desligar "Efeitos de animação" para o `Lottie`.
+       - Desligar o microfone na privacidade do Windows: o `Permissions` diz negada.
+     - **IME.** Com o IME japonês, a composição aparece sublinhada no `Edit` e os candidatos ficam
+       no cursor. O Win+. abre o painel de emoji.
+     - **Câmera e voz.** Segurar para gravar no `CameraView` gera um MP4 com som. A gravação de voz
+       pausada e retomada sai em M4A, sem o trecho pausado.
+     - **Velocidade.** Um áudio em 1,5× no `MediaPlayer` toca com o tom normal.
+     - **Atualização.** O `Updater` com um manifesto de teste baixa, confere a assinatura e troca o `.exe`.
+     - **Instalador.** O atalho criado pelo instalador NSIS tem o AppUserModelID, e desinstalar
+       apaga as chaves do `uninstall_registry`.
+
+     *Esperado:* tudo como descrito, sem mudar a aparência dos forms que não usam os recursos novos.
 
 ## Os ajustes de 08/11 que faltam conferir
 

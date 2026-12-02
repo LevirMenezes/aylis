@@ -124,19 +124,21 @@ impl aylis_core::Timed for AudioOutput {
 pub struct Sound {
     /// Arquivo do aplicativo (`assets/audio/clique.wav`) ou caminho no disco.
     pub file: String,
-    /// O volume, de 0 (mudo) a 1 (o máximo).
+    /// O volume, de 0 (mudo) a 2 (o dobro): 1 é o volume do arquivo.
     pub volume: f32,
     /// As saídas (como no [`MediaPlayer`](crate::MediaPlayer)).
     pub output: String,
     /// Quantos toques ao mesmo tempo (o mais antigo para quando passa).
     pub polyphony: i64,
+    /// A velocidade, de 0,25 a 3 (1: a normal), com o tom preservado.
+    pub rate: f32,
     bytes: Option<(String, Arc<Vec<u8>>)>,
     voices: Vec<AudioPlayer>,
 }
 
 impl Default for Sound {
     fn default() -> Self {
-        Self { file: String::new(), volume: 1.0, output: String::new(), polyphony: 4, bytes: None, voices: Vec::new() }
+        Self { file: String::new(), volume: 1.0, output: String::new(), polyphony: 4, rate: 1.0, bytes: None, voices: Vec::new() }
     }
 }
 
@@ -170,11 +172,12 @@ impl Sound {
             }
         };
         let extension = Path::new(&file).extension().and_then(|e| e.to_str()).unwrap_or_default().to_lowercase();
-        let (volume, outputs) = ui.get::<Sound>(id).map(|s| (s.volume, parse_outputs(&s.output))).unwrap_or((1.0, Vec::new()));
+        let (volume, rate, outputs) = ui.get::<Sound>(id).map(|s| (s.volume, s.rate, parse_outputs(&s.output))).unwrap_or((1.0, 1.0, Vec::new()));
         let data = bytes.clone();
         let opener = Box::new(move || SymphoniaSource::open(data.to_vec(), Some(&extension)).map(|s| Box::new(s) as Box<dyn AudioSource>));
         let voice = AudioPlayer::open_on(opener, None, outputs)?;
         voice.set_volume(volume);
+        voice.set_rate(f64::from(rate));
         voice.play();
         if let Some(s) = ui.get_mut::<Sound>(id) {
             s.bytes = Some((file, bytes));
@@ -202,6 +205,7 @@ impl Sound {
     fn sync(&mut self, name: &str) {
         match name {
             "volume" => self.voices.iter().for_each(|v| v.set_volume(self.volume)),
+            "rate" => self.voices.iter().for_each(|v| v.set_rate(f64::from(self.rate))),
             "file" => self.voices.clear(),
             _ => {}
         }
@@ -217,7 +221,8 @@ impl Component for Sound {
         file: String => "Behavior",
         volume: f32 => "Behavior",
         output: String as RecordList(&crate::OUTPUT_SPEC_RECORD) => "Behavior",
-        polyphony: i64 => "Behavior";
+        polyphony: i64 => "Behavior",
+        rate: f32 => "Behavior";
         events: on_error: String;
         on_set: sync
     }

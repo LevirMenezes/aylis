@@ -56,6 +56,7 @@
 0	😪	rosto sonolento	cara de sono rosto rosto com sono rosto sonolento sleepy face
 0	🤤	rosto babando	babando babar rosto salivando drooling face
 0	😴	rosto dormindo	boa noite cama cansada cansado cochilo dormindo dormir rosto soneca sono zzz sleeping face
+0	🫩	rosto com olheiras	cansaço cansada cansado dorminhoco exausta exausto olheiras rosto com bolsas embaixo dos olhos rosto com olheiras face with bags under eyes
 0	😷	rosto com máscara médica	doente gripado máscara máscara médica resfriado rosto rosto com máscara rosto com máscara médica face with medical mask
 0	🤒	rosto com termômetro	de cama doente febre febril rosto rosto com termômetro termômetro face with thermometer
 0	🤕	rosto com atadura na cabeça	acidentado doente ferimento machucado rosto rosto com atadura na cabeça rosto com curativos face with head-bandage
@@ -83,6 +84,7 @@
 0	😯	rosto surpreso	espantado rosto surpreso uau hushed face
 0	😲	rosto espantado	chocado estupefato rosto rosto espantado totalmente chocado astonished face
 0	😳	rosto ruborizado	atordoado deslumbrado horrorizado impressionado rosto ruborizado vergonha flushed face
+0	🫪	rosto distorcido	ansiedade chocado inchado pânico surpreso vulnerável distorted face
 0	🥺	rosto implorando	implorando olhar de cachorrinho olhos grandes perdão por favor por que não pq não rosto triste pleading face
 0	🥹	rosto segurando as lágrimas	admiração alegria chorar com raiva emoção gratidão iti malia lágrimas orgulho por favor resistir tristeza face holding back tears
 0	😦	rosto franzido com boca aberta	aberta assustado boca decepcionado inesperado rosto assustado rosto franzido com boca aberta uau frowning face with open mouth
@@ -156,6 +158,7 @@
 0	💋	marca de beijo	beijo lábios marca de beijo romance kiss mark
 0	💯	cem pontos	100 cem certamente certeza conte comigo pontos sem dúvida top total hundred points
 0	💢	símbolo de raiva	com raiva emoção engraçado raiva símbolo de raiva anger symbol
+0	🫯	nuvem de briga	briga debate desacordo discussão luta tumulto fight cloud
 0	💥	colisão	colisão emoção engraçado explosão símbolo de colisão collision
 0	💫	zonzo	brilhante emoção engraçado estrelas olhando para as estrelas zonzo dizzy
 0	💦	pingos de suor	borrifo com suor emoção engraçado pingos de suor splash suor sweat droplets
@@ -400,6 +403,7 @@
 1	🧟‍♂️	homem zumbi	cazumbi homem zumbi man zombie
 1	🧟‍♀️	mulher zumbi	cazumbi mulher zumbi woman zombie
 1	🧌	troll	conto fadas fantasia gigante monstro ogro troll
+1	🫈	criatura peluda	críptido eua floresta gigante pé grande pé‑grande peludo sasquatch yeti hairy creature
 1	💆	pessoa recebendo massagem facial	dor de cabeça massagem massagem facial pele pessoa recebendo massagem facial relaxar rosto spa tensão person getting massage
 1	💆‍♂️	homem recebendo massagem facial	acalmar dor de cabeça homem homem recebendo massagem facial massagem menino relaxamento relaxar rosto salão tensão tenso man getting massage
 1	💆‍♀️	mulher recebendo massagem facial	massagem mulher mulher recebendo massagem facial relaxamento woman getting massage
@@ -445,6 +449,7 @@
 1	🏃‍➡️	pessoa correndo: de frente para a direita	a correndo correr corrida de direita esporte frente maratona maratonista para pessoa pressa person running facing right
 1	🏃‍♀️‍➡️	mulher correndo: de frente para a direita	a corredora correndo corrida de direita esporte frente garota guria maratona menina mulher para pressa rápida rápido woman running facing right
 1	🏃‍♂️‍➡️	homem correndo: de frente para a direita	a corrida de direita esporte frente homem homem correndo maratona para man running facing right
+1	🧑‍🩰	bailarina	bailarino balé ballet dançarina dançarino dancer
 1	💃	mulher dançando	bailarina dança dançando flamenco mulher pessoas salsa tango vamos dançar woman dancing
 1	🕺	homem dançando	dançando homem man dancing
 1	🕴️	homem de terno levitando	homem homem de terno homem de terno levitando terno person in suit levitating
@@ -552,6 +557,7 @@
 1	🧑‍🧒	família: adulto, criança	adulto criança família family: adult, child
 1	🧑‍🧒‍🧒	família: adulto, criança, criança	adulto crianças família family: adult, child, child
 1	👣	pegadas	corpo gravura pé pegadas pés descalços rastro footprints
+1	🫆	impressão digital	identidade impressão digital investigação forense segurança fingerprint
 2	🐵	rosto de macaco	animal macaco rosto rosto de macaco monkey face
 2	🐒	macaco	animal macaco monkey
 2	🦍	gorila	animal gorila macaco gorilla
@@ -652,6 +658,7 @@
 2	🐳	baleia esguichando água	animal baleia baleia esguichando água esguicho spouting whale
 2	🐋	baleia	animal baleia mar oceano whale
 2	🐬	golfinho	animal golfinho oceano dolphin
+2	🫍	orca	baleia marinho oceano orca
 2	🦭	foca	animal animal marinho foca leão marinho leão-marinho oceano seal
 2	🐟	peixe	animal peixe peixes pesca pescar signo de peixes zodíaco fish
 2	🐠	peixe tropical	animal peixe peixe tropical tropical fish
@@ -710,6 +717,7 @@
 2	🪹	ninho vazio	aninhando galhos lar ninho ninho vazio passarinho pássaro empty nest
 2	🪺	ninho com ovos	aninhando galhos lar ninho ninho com ovos ovo ovos passarinho pássaro nest with eggs
 2	🍄	cogumelo	champignon cogumelo fungo mario planta mushroom
+2	🪾	árvore seca	árvore seca árvore sem folhas inverno seca leafless tree
 3	🍇	uvas	fruta uva uvas grapes
 3	🍈	melão	fruta melão melon
 3	🍉	melancia	fruta melancia watermelon
@@ -748,6 +756,7 @@
 3	🫚	gengibre	cerveja comida erva especiaria gengibre natural raiz saúde tempero ginger root
 3	🫛	vagem	comida edamame ervilha feijão grão legume leguminosa pé de feijão vagem vegetal pea pod
 3	🍄‍🟫	cogumelo marrom	champignon cogumelo cogumelo marrom comida fungo fungos natureza trufa vegetal vegetariano brown mushroom
+3	🫜	tubérculo	beterraba legume nabo raiz tubérculo vegetal root vegetable
 3	🍞	pão	pão pão de forma pão para fatiar restaurante torrada tostex bread
 3	🥐	croissant	café da manhã comida croissant fome pão
 3	🥖	baguete	baguete bisnaga comida pão pão francês baguette bread
@@ -849,6 +858,7 @@
 4	🧭	bússola	bússola bússola magnética direção ímã magnético navegação norte orientação pontos cardeais compass
 4	🏔️	montanha com neve	alpes frio montanha montanha com neve neve snow-capped mountain
 4	⛰️	montanha	montanha natureza mountain
+4	🛘	deslizamento	avalanche desastre montanha perigo rochas terremoto landslide
 4	🌋	vulcão	erupção vulcânica lava natureza vulcão volcano
 4	🗻	Monte Fuji	montanha monte fuji mount fuji
 4	🏕️	acampamento	acampamento barraca camping
@@ -1210,6 +1220,7 @@
 6	📻	rádio	rádio radiola som vídeo radio
 6	🎷	saxofone	instrumento instrumento musical música sax saxofone saxophone
 6	🎺	trompete	instrumento instrumento musical música trompete trumpet
+6	🪊	trombone	instrumento jazz música sopro triste trombone
 6	🪗	acordeão	acordeão concertina instrumento música sanfona accordion
 6	🎸	guitarra	guitarra instrumento instrumento musical música guitar
 6	🎹	teclado musical	instrumento instrumento musical música piano teclado teclado musical musical keyboard
@@ -1219,6 +1230,7 @@
 6	🪘	tambor comprido	atabaque batida comprido conga instrumento percussão ritmo tambor long drum
 6	🪇	maracás	chacoalhar chocalho dança festa instrumento maraca maracas maracás mexer música percussão
 6	🪈	flauta	banda flauta flautim instrumento marcial música orquestra pífano pife sopro tubo flute
+6	🪉	harpa	amor cupido harpa instrumento música orquestra harp
 6	📱	telefone celular	celular telefone telefone móvel mobile phone
 6	📲	telefone celular com seta	celular chamada fazer ligar receber seta smartphone telefone mobile phone with arrow
 6	☎️	telefone no gancho	gancho telefone telefone no gancho telephone
@@ -1274,6 +1286,7 @@
 6	🏷️	etiqueta	etiqueta identificar rótulo label
 6	🪙	moeda	dinheiro dólar euro metal moeda ouro prata real rica rico tesouro coin
 6	💰	saco de dinheiro	dinheiro dólares saco money bag
+6	🪎	baú de tesouro	dinheiro joia joias ouro prata prêmio riqueza tesouro treasure chest
 6	💴	nota de iene	cédula dinheiro grana iene moeda nota yen banknote
 6	💵	nota de dólar	dinheiro dólar moeda nota nota bancária nota de dólar dollar banknote
 6	💶	nota de euro	cédula dinheiro euro grana moeda nota banknote
@@ -1357,6 +1370,7 @@
 6	🧰	caixa de ferramentas	caixa ferramenta mecânico vermelha toolbox
 6	🧲	ímã	atração ferradura ímã magnético positivo-negativo magnet
 6	🪜	escada	degrau escada mão subir ladder
+6	🪏	pá	buraco cavar pá pazinha shovel
 6	⚗️	alambique	alambique ferramenta química alembic
 6	🧪	tubo de ensaio	ciência ensaio experiência experimento laboratório química químico tubo test tube
 6	🧫	placa de Petri	bactéria biologia biologista biólogo ciência cultura laboratório petri placa dish
@@ -1542,6 +1556,7 @@
 7	©️	símbolo de copyright	copyright direitos autorais símbolo de copyright
 7	®️	símbolo de registrado	marca registrada marca registrada “r” símbolo de registrado registered
 7	™️	símbolo de marca registrada	marca registrada marca registrada “tm” símbolo símbolo de marca registrada trade mark
+7	🫟	respingo	mancha pingo respingo tinta splatter
 7	#️⃣	tecla: #	tecla keycap: #
 7	*️⃣	tecla: *	tecla keycap: *
 7	0️⃣	tecla: 0	0 tecla zero keycap:
@@ -1687,6 +1702,7 @@
 8	🇨🇳	bandeira: China	bandeira flag: china
 8	🇨🇴	bandeira: Colômbia	bandeira flag: colombia
 8	🇨🇵	bandeira: Ilha de Clipperton	bandeira flag: clipperton island
+8	🇨🇶	bandeira: Sark	bandeira flag: sark
 8	🇨🇷	bandeira: Costa Rica	bandeira flag: costa rica
 8	🇨🇺	bandeira: Cuba	bandeira flag: cuba
 8	🇨🇻	bandeira: Cabo Verde	bandeira flag: cape verde
@@ -1736,7 +1752,7 @@
 8	🇬🇼	bandeira: Guiné-Bissau	bandeira flag: guinea-bissau
 8	🇬🇾	bandeira: Guiana	bandeira flag: guyana
 8	🇭🇰	bandeira: Hong Kong, RAE da China	bandeira flag: hong kong sar china
-8	🇭🇲	bandeira: Ilhas Heard e McDonald	bandeira flag: heard island & mcdonald islands
+8	🇭🇲	bandeira: Ilhas Heard e McDonald	bandeira flag: heard & mcdonald islands
 8	🇭🇳	bandeira: Honduras	bandeira flag: honduras
 8	🇭🇷	bandeira: Croácia	bandeira flag: croatia
 8	🇭🇹	bandeira: Haiti	bandeira flag: haiti
@@ -1840,7 +1856,7 @@
 8	🇸🇩	bandeira: Sudão	bandeira flag: sudan
 8	🇸🇪	bandeira: Suécia	bandeira flag: sweden
 8	🇸🇬	bandeira: Singapura	bandeira flag: singapore
-8	🇸🇭	bandeira: Santa Helena	bandeira flag: st. helena, ascension & tristan da cunha
+8	🇸🇭	bandeira: Santa Helena	bandeira flag: st. helena
 8	🇸🇮	bandeira: Eslovênia	bandeira flag: slovenia
 8	🇸🇯	bandeira: Svalbard e Jan Mayen	bandeira flag: svalbard & jan mayen
 8	🇸🇰	bandeira: Eslováquia	bandeira flag: slovakia
@@ -1858,7 +1874,7 @@
 8	🇹🇦	bandeira: Tristão da Cunha	bandeira flag: tristan da cunha
 8	🇹🇨	bandeira: Ilhas Turcas e Caicos	bandeira flag: turks & caicos islands
 8	🇹🇩	bandeira: Chade	bandeira flag: chad
-8	🇹🇫	bandeira: Territórios Franceses do Sul	bandeira flag: french southern and antarctic lands
+8	🇹🇫	bandeira: Territórios Franceses do Sul	bandeira flag: french southern territories
 8	🇹🇬	bandeira: Togo	bandeira flag: togo
 8	🇹🇭	bandeira: Tailândia	bandeira flag: thailand
 8	🇹🇯	bandeira: Tadjiquistão	bandeira flag: tajikistan

@@ -712,6 +712,9 @@ pub struct Theme {
     /// Em milissegundos.
     pub durations: HashMap<String, f32>,
     pub shadows: HashMap<String, Shadow>,
+    /// A cor de uma sombra escrita como nome (`sombra`, `text/20`): sombra → nome. A paleta
+    /// ([`Theme::apply_palette`]) recalcula a cor dela, e o tema gravado guarda o nome.
+    pub shadow_colors: HashMap<String, String>,
     /// Chave: nome da classe (`"Button"`) ou classe + variante (`"Button.danger"`).
     pub styles: HashMap<String, Style>,
     /// Classes que usam o visual de outro tema: classe → nome do tema ([`Theme::mix`]).
@@ -1059,9 +1062,12 @@ impl Theme {
         );
         self.set_style(
             "Button.link",
-            Style::new(StyleProps::new().fill(Color::TRANSPARENT).text("primary").padding((2.0, 2.0)))
-                .hover(StyleProps::new().fill(Color::TRANSPARENT).text("primary_hover"))
-                .pressed(StyleProps::new().fill(Color::TRANSPARENT).text("primary_pressed")),
+            // Sem a borda nem a sombra do `Button` (os temas do Windows têm borda): é texto.
+            Style::new(
+                StyleProps::new().fill(Color::TRANSPARENT).text("primary").border(Color::TRANSPARENT, 0.0).shadow("none").padding((2.0, 2.0)),
+            )
+            .hover(StyleProps::new().fill(Color::TRANSPARENT).text("primary_hover"))
+            .pressed(StyleProps::new().fill(Color::TRANSPARENT).text("primary_pressed")),
         );
         self.set_style(
             "Button.pill",

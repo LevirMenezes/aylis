@@ -121,7 +121,7 @@ impl FrmPrincipal {
     fn notificar(&mut self, ui: &mut Ui, notificacao: Notification) {
         let nome = ui.name(notificacao.id).unwrap_or_default().to_string();
         match aylis::controls::Notification::show(ui, notificacao.id) {
-            Ok(()) => self.status(ui, format!("{nome}: mostrada")),
+            Ok(_) => self.status(ui, format!("{nome}: mostrada")),
             Err(e) => self.status(ui, format!("{nome}: {e}")),
         }
     }

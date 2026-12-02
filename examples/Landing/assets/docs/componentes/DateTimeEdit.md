@@ -83,7 +83,7 @@ Campo de dia e hora juntos: `date_time` é `2026-11-12T14:30` (ISO, sem fuso), e
 |---|---|---|---|
 | `on_change` | o valor mudou (pelo usuário ou pelo código) | — |  |
 | `on_caret_move` | — | — |  |
-| `on_paste` | — | — |  |
+| `on_paste` | — | — | sim (recusar com a exceção) |
 
 ## Em código
 

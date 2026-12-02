@@ -123,7 +123,8 @@ fn combo_groups_and_disabled_items() {
     assert!(c.item_enabled(1) && c.disabled_items.is_empty());
 }
 
-/// C22: colar avisa com o texto colado.
+/// C22: colar avisa. O `on_paste` pergunta antes de colar, com o tipo do que há na área de
+/// transferência; aceito, o texto entra.
 #[test]
 fn paste_fires_on_paste() {
     struct Board(String);
@@ -143,7 +144,8 @@ fn paste_fires_on_paste() {
     ui.on(memo, "on_paste", move |_, _, args| *g.borrow_mut() = args.text().unwrap_or_default().to_string());
     ui.set_focus(memo);
     ui.key_down(form, KeyEvent { key: Key::Char('v'), modifiers: Modifiers { ctrl: true, ..Default::default() }, ..Default::default() });
-    assert_eq!(got.borrow().as_str(), "linha 1\nlinha 2");
+    assert_eq!(got.borrow().as_str(), "text");
+    assert_eq!(ui.get::<Memo>(memo).unwrap().text.to_string(), "linha 1\nlinha 2");
 }
 
 /// C23: as marcas novas do Label.

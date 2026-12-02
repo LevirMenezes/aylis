@@ -254,6 +254,21 @@ fn fill(ui: &mut Ui, id: ComponentId, class: &str) {
                 chat.add_message(message("4", "Você", "Qualquer dúvida, me chama.", "09:16", true));
             }
         }
+        "BlockEditor" => {
+            // Um parágrafo, o cartão de um anexo e outro parágrafo.
+            let _ = ui.invoke(id, "insert_text", &[PropValue::from("Reunião de quinta\nA pauta está no arquivo abaixo.")]);
+            if let Ok(card) = ui.create("Card", Some(id)) {
+                let _ = ui.set_prop(card, "padding", 10.0);
+                if let Ok(label) = ui.create("Label", Some(card)) {
+                    let _ = ui.set_prop(label, "text", "📄 pauta.pdf · 2 páginas");
+                    if let Some(cb) = ui.control_mut(label) {
+                        cb.set_align(Align::Client);
+                    }
+                }
+                let _ = ui.invoke(id, "insert_object", &[PropValue::from("pauta"), PropValue::Component(Some(card)), PropValue::Float(56.0)]);
+                let _ = ui.invoke(id, "insert_text", &[PropValue::from("Quem não puder ir, avise até amanhã.")]);
+            }
+        }
         "ToastStack" => {
             // Dois avisos que ficam (o prazo de uma hora): a pilha sozinha não mostra nada.
             for (title, message, kind) in [("Salvo", "O cadastro foi gravado.", "success"), ("Sem conexão", "Tentando de novo em 10 s.", "warning")] {

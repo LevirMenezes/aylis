@@ -81,7 +81,7 @@ Campo de texto de uma linha para o usuário digitar: nome, e-mail, busca. Tem te
 |---|---|---|---|
 | `on_change` | o valor mudou (pelo usuário ou pelo código) | — |  |
 | `on_caret_move` | — | — |  |
-| `on_paste` | — | — |  |
+| `on_paste` | — | — | sim (recusar com a exceção) |
 
 ## Em código
 

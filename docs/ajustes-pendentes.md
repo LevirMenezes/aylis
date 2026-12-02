@@ -13,6 +13,157 @@ leitor NFC, um aparelho Bluetooth, um controle, um Mac, uma placa NVIDIA, outro 
 depois; os itens feitos que só esperam a confirmação dele são conferidos primeiro, pelo
 [roteiro de conferência](roteiro-de-conferencia.md), e saem daqui para os concluídos.
 
+**Correções de 01/12/2026: 36 defeitos de layout, texto, temas, foco e Windows**
+
+Conferidos no fonte da 0.15.0, sem mudar comportamento além do que o defeito pedia. Feito, sem
+commit, esperando a conferência (roteiro, item 241). Cada um tem um teste que falhava antes; todo o
+conjunto passou junto (`aylis-core`, `aylis-controls`, `aylis-markdown`, `aylis-json`,
+`aylis-project`, `aylis-platform-winit`, o `giant_screen` em release).
+
+- **Núcleo:**
+  - a cópia de componente (as linhas da `VirtualList`) leva o tamanho declarado, não o do
+    layout: o `read_prop` olha os pais escondidos e o `self_align` (`band_sizes.rs`);
+  - o `auto_height` soma também os `MostTop`/`MostBottom`;
+  - o `auto_size` mede a largura em cima e embaixo com o `self_align` que não estica (vale para
+    todo controle que mede a largura, o `Label` sem `wrap` inclusive);
+  - o interceptador com `scope: form` vê as linhas da lista e os frames (`interceptor.rs`);
+  - fechar um form pelo código só ativa outra janela se a que fecha tinha o foco;
+  - a janela escondida ou minimizada não anima nem pinta (`set_form_hidden`, `form_shown`).
+    Medido com o exemplo `hidden_animation`: com o segundo form escondido, de 14,7% de um
+    núcleo para 0,3%; minimizado, de 74,7% para 0%;
+  - o `set_prop` e o `animate` de cor aceitam `#hex/NN`;
+  - o `accessible_name` e o `helper` entram nas traduções.
+- **Markdown:**
+  - `auto_size` com a altura do texto (`LayoutHooks`; antes, só o padding);
+  - a seleção sai com o foco;
+  - o `cursor` do form não é apagado;
+  - a seleção copia as linhas vazias.
+- **Emoji com U+FE0F:** sai colorido no Direct2D e no Skia, como no navegador.
+- **Controles:**
+  - o `Label` com `markup` (e com `letter_spacing` e `wrap`) segue o `h_align`;
+  - o menu de texto vai pelo `Ui::key_down`, então o `on_key_down` vê o Colar do menu;
+  - o `Memo::insert_text` entra no desfazer;
+  - o `Memo`, o `RichEditor` e o `ListHeader` voltam ao `cursor` do form;
+  - os títulos do `EmojiPicker` saem pelo dicionário do app;
+  - o menu devolve o foco ao fechar e fecha quando a janela muda de tamanho;
+  - o `Button` desenha o `border_sides` e o `border_style`;
+  - o título do `EmptyState` quebra linha (`base_controls_fixes.rs`).
+- **Temas:**
+  - o `Button.link` sem caixa;
+  - o `Switch` travado com o estado `disabled` no Windows 11, 10, 7 e Win32;
+  - a sombra aceita cor da paleta (`nome`, `nome/NN`, com o modo escuro);
+  - o `set_palette` resolve o papel que cita outro nome da paleta nova;
+  - `semibold` e `semi_bold` (sem diferença de maiúsculas) valem no tema.
+- **Windows e mídia:**
+  - a notificação `Low` sai silenciosa (`<audio silent="true"/>`);
+  - os botões da miniatura do `Taskbar` saem com a lista vazia ou menor, e o ícone vem dos
+    assets do app;
+  - os instaladores (NSIS, Inno, WiX) apagam o AppUserModelId que o Aylis registra;
+  - com `single_instance`, o link do `UrlScheme` chega ao `on_link` da instância aberta;
+  - o Narrador ouve o estado do `Button` `checkable` desmarcado;
+  - a doc do `volume` diz até 2 no nativo e até 1 no navegador;
+  - o `DocViewer` com o PDF no tema (o fundo e a pílula da página).
+
+Fora do escopo, visto ao medir: com um form animando à mostra, a janela parada ao lado também
+repinta a cada quadro (o `forms_with_changes` devolve todas as janelas).
+
+**Decidido pelo autor em 01/12, feito** (sem commit até a 0.16.0; a conferir no roteiro, item 242):
+- o foco no Cancelar com `danger`;
+- o `can_focus: false` que não mexe no foco (`focus_declined`, `focus_on_press.rs`);
+- o escopo de origem do `Popover` e do `content` dos itens de menu (`Ui::set_origin_scope`,
+  `origin_scope.rs`);
+- o `auto_select` só ao entrar (`FocusReason`, `auto_select_return.rs`);
+- `Key::ContextMenu`, com a tecla Menu e o Shift+F10 (`TextCaret`, `context_menu_key.rs`);
+- a lista de caminhos (`EventArgs::List`, `path_lists.rs`);
+- as raízes do sistema como opção; o PDF assíncrono;
+- o `IDropTarget` próprio no Windows e um `on_files_drop` por soltura.
+
+Ficou como estava: o `on_change` da `ListBox` (o tipo do evento mudaria conforme o
+`multi_select`) e o `on_change` do `FileInput`/`FileDropZone` (os arquivos acrescentados) ainda
+juntam com `;`.
+
+**Recursos aprovados em 01/12, feitos** (o porquê está no [histórico](historico-decisoes.md),
+item 30; a conferir no roteiro, item 242):
+- **Listas:** a `VirtualList` de chat (`anchor`, carregar no topo com `on_load_previous`,
+  `scroll_to_item` com alinhamento, `insert_items` sem pular, `invalidate_sizes`, `scroll_offset`
+  gravável, `scroll_by`); `on_scroll` e `scroll_to` animado; `measure_items`; o `auto_height`; o
+  `part` pela identidade; `Ui::content_height`.
+- **Markdown:**
+  - o bloco de código de chat (faixa, recolher, prévias de md/csv, estado por bloco, rolagem de lado);
+  - os papéis `code_*` no tema e os operadores do SQL;
+  - o realce do editor também no modo página;
+  - o gancho para desenhar o bloco de uma linguagem;
+  - `spans` + `on_span_click` e os estilos `Markdown.link`/`.mention`/`.highlight`;
+  - `selectable` e `on_link_hover`/`link_at_point`;
+  - `highlight_mode` (também no `Label`).
+- **Campos de texto:**
+  - os destaques do `Memo` pelo estilo `Memo.highlight`, com leitura e `highlight_words`;
+  - as sugestões por gatilho (`suggest_triggers`, `on_suggest`, `on_suggestion_pick`) e `suggestions_open`;
+  - o `on_paste` como pergunta, com o tipo, os atalhos Insert/Delete e `cut`/`copy`/`paste` públicos;
+  - um componente novo com objetos entre os parágrafos (composição de `Memo` e cartões);
+  - o IME no desktop.
+- **Controles:**
+  - `Avatar`: `has_picture` e `initials`.
+  - `EmojiPicker`: `hidden_groups`, o Unicode 17, a busca pelo começo da palavra, e os ícones e o texto de vazio.
+  - `GridLayout`: `fill_rows` e `min_row_height`.
+  - `auto_width` nos contêineres.
+  - `MessageDialog`: `captions` e `show_icon`.
+  - `Button`: `auto_check`.
+  - `VideoPlayer`: `mirror`.
+  - `DocViewer`: `on_page_change`/`on_zoom_change`, `page_indicator`, o erro com tipo e o Office por provedor.
+  - `MapView`: `interactive`, o cache de blocos compartilhado, `lines`, a cor e a letra do alfinete, `layers`, `dark_filter` e o alfinete arrastável.
+  - O cartão de hover (`hover_card`, `hover_delay`) e o `Popover::popup_at`.
+  - Os pacotes de ícones de traço e a par-ímpar.
+  - `Ui::icon_rgba`.
+  - O tema com `base` noutro tema do projeto.
+- **Janelas e sistema:**
+  - `"position": "main_form_center"`;
+  - `set_zoom_limits` e `on_zoom_change`;
+  - `on_visibility_change` (onde o sistema avisa);
+  - o tema do sistema (`on_appearance_change`, `theme_mode: system`) e `reduced_motion`;
+  - suspender e retomar, o tempo sem uso, o "não perturbe" e a rede por aviso;
+  - o estado das permissões no Windows;
+  - parar de piscar;
+  - iniciar com o sistema com argumentos;
+  - a instância única com o Show recusável e `send_to_first_instance`;
+  - o `register` do `UrlScheme`;
+  - os arquivos na área de transferência;
+  - `begin_drag_files`;
+  - `accepts_files` em qualquer controle.
+- **Notificações e barra de tarefas:**
+  - o ativador COM (a ação com o app fechado, a partida sem janela);
+  - os `inputs` no toast;
+  - o id do toast no `on_click`/`on_action` e o `cancel(id)`;
+  - os botões da miniatura com o ícone do catálogo, `hidden` e `enabled`;
+  - `badge_description`.
+- **Mídia:**
+  - a gravação de vídeo no `CameraView`, com som (o MP4 incremental com AAC, o áudio aos pedaços, a foto em JPEG);
+  - o loopback sem o próprio app;
+  - `rate` com o tom preservado (WSOLA) nos players;
+  - o Opus em WebM e Ogg;
+  - a gravação com pausa, em mono e comprimida;
+  - a lista de entradas de áudio com registros (padrão, comunicação, loopback);
+  - o GIF e o WebP animados;
+  - o Ctrl+roda oferecido ao controle.
+- **Publicação:**
+  - no projeto: `app_user_model_id`, `url_schemes`, `uninstall_registry` e o `data_dir` como lista;
+  - os dados de versão nos testes e nos exemplos;
+  - `publish.version_from_cargo`;
+  - o User-Agent com o nome do app;
+  - as raízes do sistema como opção;
+  - `aylis::update`.
+
+**Correção de 01/12/2026: o `edit_code` em fonte com CRLF**
+
+O `edit_code` do MCP não achava um trecho de várias linhas num fonte com CRLF: o editor guarda o
+`\r\n` como veio do disco, e o agente escreve o trecho com `\n` (o `read_code` de um trecho já
+devolvia só `\n`; o do arquivo inteiro, com `\r\n`). E o `new` entrava com LF, deixando o arquivo
+misto e o diff com linhas que não mudaram. Agora o `edit_code` acha o `old` com `\r\n` e `\n`
+valendo o mesmo, e o `new` entra com a quebra da linha trocada; o `read_code` devolve sempre `\n`
+e diz a quebra do arquivo no `eol` (`crlf`, `lf` ou `mixed`). Feito, sem commit, esperando a
+conferência (roteiro, item 240). Teste: `edit_code_keeps_the_line_endings_of_a_crlf_source`
+(`aylis-ide`, `tests/agent_editing.rs`).
+
 **Correção de 30/11/2026: a variante do botão muda de cor no hover**
 
 O `Button.accent` (roxo) ficava azul ao passar o mouse e ao apertar, e o `success` e o

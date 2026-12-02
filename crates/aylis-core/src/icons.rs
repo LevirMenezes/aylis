@@ -17,17 +17,26 @@ pub struct Icon {
     pub fill: Path,
     /// Lado da grade em que o ícone foi desenhado (24 nos ícones do aylis).
     pub size: f32,
+    /// Espessura do traço na grade do ícone (como o `stroke-width` do SVG); 0: `size / 12`
+    /// (2 na grade de 24, a dos ícones do Aylis).
+    pub stroke_width: f32,
 }
 
 impl Icon {
     /// Ícone a partir de caminhos SVG (`d`): um contornado e um preenchido (qualquer um
     /// pode ser vazio). `None` se algum estiver mal formado.
     pub fn from_svg(stroke: &str, fill: &str, size: f32) -> Option<Icon> {
-        Some(Icon { stroke: Path::from_svg(stroke)?, fill: Path::from_svg(fill)?, size })
+        Some(Icon { stroke: Path::from_svg(stroke)?, fill: Path::from_svg(fill)?, size, stroke_width: 0.0 })
     }
 
     /// Desenha centralizado em `rect`, do tamanho do menor lado, na cor `color`.
     pub fn draw(&self, canvas: &mut dyn Canvas, rect: RectF, color: Color) {
+        self.draw_with_width(canvas, rect, color, 0.0);
+    }
+
+    /// Como [`draw`](Self::draw), com o traço em `stroke_width` (na grade do ícone) no lugar
+    /// do dele; 0 usa o do ícone ([`stroke_width`](Self::stroke_width), ou `size / 12`).
+    pub fn draw_with_width(&self, canvas: &mut dyn Canvas, rect: RectF, color: Color, stroke_width: f32) {
         let side = rect.width.min(rect.height);
         if side <= 0.0 || self.size <= 0.0 {
             return;
@@ -38,8 +47,15 @@ impl Icon {
             canvas.fill_path(&self.fill.transformed(scale, offset), &Brush::Solid(color));
         }
         if !self.stroke.is_empty() {
-            // Traço de 2 na grade de 24, nunca mais fino que 1 pixel.
-            let width = (self.size / 12.0 * scale).max(1.0);
+            let grid = if stroke_width > 0.0 {
+                stroke_width
+            } else if self.stroke_width > 0.0 {
+                self.stroke_width
+            } else {
+                self.size / 12.0
+            };
+            // Nunca mais fino que 1 pixel.
+            let width = (grid * scale).max(1.0);
             canvas.stroke_path(&self.stroke.transformed(scale, offset), &Stroke::new(color, width).round());
         }
     }
@@ -168,7 +184,7 @@ fn gear() -> Icon {
     }
     outline.close();
     outline.ellipse(RectF::new(9.0, 9.0, 6.0, 6.0));
-    Icon { stroke: outline, fill: Path::new(), size: 24.0 }
+    Icon { stroke: outline, fill: Path::new(), size: 24.0, stroke_width: 0.0 }
 }
 
 fn builtins() -> &'static HashMap<&'static str, Icon> {
@@ -193,10 +209,16 @@ pub struct IconPack {
     pub license: String,
     /// Texto da licença (vai junto com o app).
     pub license_text: String,
-    /// Nome → caminho SVG, ainda sem ler (ler todos de uma vez seria lento).
+    /// Nome → o resto da linha (o caminho SVG e, se houver, a coluna da espessura), ainda sem
+    /// ler (ler todos de uma vez seria lento). [`build`](Self::build) monta.
     pub icons: Vec<(String, String)>,
     /// `viewBox` dos caminhos (x, y, largura, altura).
     pub view: (f32, f32, f32, f32),
+    /// `# stroke: <espessura>`: os caminhos são traço (não preenchimento) com essa espessura,
+    /// nas unidades do `viewBox`. `None`: preenchidos.
+    pub stroke: Option<f32>,
+    /// `# fill-rule: evenodd`: os preenchidos seguem a regra par-ímpar (o padrão é `nonzero`).
+    pub even_odd: bool,
 }
 
 impl IconPack {
@@ -206,24 +228,42 @@ impl IconPack {
         self.build(d)
     }
 
-    /// Monta um ícone de um caminho no `viewBox` do pacote.
+    /// Monta um ícone de uma linha do pacote (sem o nome): o caminho no `viewBox` do pacote e,
+    /// numa coluna opcional depois de uma tabulação, a espessura do traço deste ícone (`0`:
+    /// preenchido, mesmo num pacote de traço).
     pub fn build(&self, d: &str) -> Option<Icon> {
+        let (path, width) = match d.split_once('\t') {
+            Some((path, column)) => (path, Some(column.trim().parse::<f32>().ok().filter(|w| w.is_finite() && *w >= 0.0)?)),
+            None => (d, None),
+        };
         let (x, y, w, h) = self.view;
         let size = w.max(h);
-        let fill = Path::from_svg(d)?.transformed(1.0, PointF::new(-x, -y));
-        Some(Icon { stroke: Path::new(), fill, size })
+        let mut shape = Path::from_svg(path)?.transformed(1.0, PointF::new(-x, -y));
+        match width.or(self.stroke).filter(|w| *w > 0.0) {
+            Some(stroke_width) => Some(Icon { stroke: shape, fill: Path::new(), size, stroke_width }),
+            None => {
+                shape.even_odd = self.even_odd;
+                Some(Icon { stroke: Path::new(), fill: shape, size, stroke_width: 0.0 })
+            }
+        }
     }
 
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.icons.iter().map(|(n, _)| n.as_str())
     }
 
-    /// O mesmo pacote só com alguns ícones (o que o app leva).
+    /// O mesmo pacote só com alguns ícones (o que o app leva), com os mesmos cabeçalhos.
     pub fn subset(&self, names: &[&str]) -> String {
         let mut out = format!(
             "# aylis-icons 1\n# title: {}\n# license: {}\n# view: {} {} {} {}\n",
             self.title, self.license, self.view.0, self.view.1, self.view.2, self.view.3
         );
+        if let Some(width) = self.stroke {
+            out.push_str(&format!("# stroke: {width}\n"));
+        }
+        if self.even_odd {
+            out.push_str("# fill-rule: evenodd\n");
+        }
         for line in self.license_text.lines() {
             out.push_str(&format!("#| {line}\n"));
         }
@@ -248,7 +288,16 @@ impl IconPack {
 /// home-fill<TAB>M160-120v-480l320-240...
 /// ```
 ///
-/// (`<TAB>` é uma tabulação.) Os caminhos são preenchidos (não contornados).
+/// (`<TAB>` é uma tabulação.) Os caminhos são preenchidos, com a regra `nonzero`; os
+/// cabeçalhos opcionais mudam isso:
+///
+/// - `# stroke: 2`: os caminhos são traço (contornados, pontas e cantos redondos) com essa
+///   espessura, nas unidades do `viewBox` (os pacotes no estilo do Lucide e do Tabler);
+/// - `# fill-rule: evenodd`: os preenchidos seguem a regra par-ímpar (o furo de um anel
+///   desenhado no mesmo sentido do contorno).
+///
+/// Uma terceira coluna na linha do ícone (`nome<TAB>caminho<TAB>1.5`) dá a espessura do traço
+/// só daquele ícone, num pacote de traço ou não; `0` deixa o ícone preenchido.
 pub fn parse_pack(text: &str) -> Result<IconPack, String> {
     let mut lines = text.lines();
     if lines.next().map(str::trim) != Some("# aylis-icons 1") {
@@ -270,10 +319,21 @@ pub fn parse_pack(text: &str) -> Result<IconPack, String> {
             } else {
                 return Err(format!("view inválido: {rest}"));
             }
+        } else if let Some(rest) = line.strip_prefix("# stroke:") {
+            match rest.trim().parse::<f32>() {
+                Ok(w) if w.is_finite() && w > 0.0 => pack.stroke = Some(w),
+                _ => return Err(format!("stroke inválido: {rest}")),
+            }
+        } else if let Some(rest) = line.strip_prefix("# fill-rule:") {
+            pack.even_odd = match rest.trim() {
+                "evenodd" => true,
+                "nonzero" => false,
+                other => return Err(format!("fill-rule inválido: {other} (evenodd ou nonzero)")),
+            };
         } else if line.starts_with('#') || line.trim().is_empty() {
             continue;
         } else if let Some((name, d)) = line.split_once('\t') {
-            pack.icons.push((name.to_string(), d.to_string()));
+            pack.icons.push((name.to_string(), d.trim_end_matches('\r').to_string()));
         }
     }
     pack.license_text = license.join("\n");
@@ -290,4 +350,22 @@ pub fn builtin_names() -> Vec<&'static str> {
     let mut names: Vec<&'static str> = builtins().keys().copied().collect();
     names.sort_unstable();
     names
+}
+
+impl crate::Ui {
+    /// O ícone `name` (os do app e os do Aylis, como em [`Ui::icon`](crate::Ui::icon)) em
+    /// pixels RGBA (`side` × `side`, 4 bytes por pixel, linha a linha, sem pré-multiplicar),
+    /// na cor `color`, com o fundo transparente: o ícone de uma notificação, da bandeja ou de
+    /// um botão de outro programa, desenhado pelo mesmo renderizador da tela. `None`: nome
+    /// desconhecido, `side` 0 ou grande demais, ou sem o desenho fora da tela.
+    pub fn icon_rgba(&self, name: &str, color: Color, side: u32) -> Option<Vec<u8>> {
+        let icon = self.icon(name)?;
+        crate::image::checked_size(side, side).ok()?;
+        if side == 0 {
+            return None;
+        }
+        let service = self.services().offscreen.as_ref()?;
+        let rect = RectF::new(0.0, 0.0, side as f32, side as f32);
+        service.render_rgba(side, side, 1.0, Color::TRANSPARENT, &mut |canvas| icon.draw(canvas, rect, color))
+    }
 }

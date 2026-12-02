@@ -32,6 +32,7 @@ Campo de texto de várias linhas: observações, descrições, código. Rola, qu
 | `language` | Idioma | texto | Idioma da correção e das sugestões; vazio: o do sistema. |
 | `keyboard_suggestions` | Sugestões do teclado | lógico | Celular: a faixa de sugestões e a correção automática do teclado do sistema (desligue em códigos, logins, identificadores). |
 | `text_menu` | Menu de texto | lógico | O menu de texto padrão (Recortar, Copiar, Colar, Selecionar tudo) no botão direito e no toque longo, que no toque seleciona a palavra (com as alças para ajustar). Só abre quando nem o campo nem um pai tem `popup_menu`. Ligado por padrão. |
+| `suggest_triggers` | Gatilhos de sugestão | texto | Os caracteres que, no começo de uma palavra, pedem sugestões ao app (`@#`, por exemplo): o `on_suggest` leva o trecho do gatilho até o cursor, e o app responde com o `show_suggestions`. O `@` no meio de um e-mail não pede. Vazio (o padrão): nenhum. |
 
 ### Cursor
 
@@ -74,6 +75,7 @@ Campo de texto de várias linhas: observações, descrições, código. Rola, qu
 | `function_color` | Cor das funções | cor | A cor das funções no realce, só neste controle (vazio: a do tema). |
 | `syntax_tokens` | Tokens do realce | lista de `SyntaxToken` | Tokens somados à linguagem do realce, sem gramática: o nome, as palavras (ou um prefixo, como `@`) e a cor de cada um (a lista de `syntax::SyntaxToken`, em JSON). |
 | `line_numbers` | Números das linhas | lógico | Mostra o número de cada linha à esquerda. |
+| `highlight_words` | Palavras destacadas | lista de textos (separados por `;`) | As palavras destacadas onde aparecem inteiras (sem diferença de maiúsculas), separadas por `;`, no estilo `Memo.highlight` do tema, como o `set_highlights`. |
 
 ## Eventos
 
@@ -83,7 +85,9 @@ Campo de texto de várias linhas: observações, descrições, código. Rola, qu
 | `on_caret_move` | — | — |  |
 | `on_gutter_click` | — | — |  |
 | `on_bookmarks_change` | — | — |  |
-| `on_paste` | — | — |  |
+| `on_paste` | — | — | sim (recusar com a exceção) |
+| `on_suggest` | — | — |  |
+| `on_suggestion_pick` | — | — |  |
 
 ## Em código
 

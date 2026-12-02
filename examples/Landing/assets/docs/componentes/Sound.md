@@ -11,9 +11,10 @@ Som curto (efeito, alerta): toca por cima de si mesmo, na memória.
 | Propriedade | No Object Inspector | Tipo | O que faz |
 |---|---|---|---|
 | `file` | Arquivo | texto | Arquivo do aplicativo (`assets/audio/clique.wav`) ou caminho no disco. |
-| `volume` | Volume | número | O volume, de 0 (mudo) a 1 (o máximo). |
+| `volume` | Volume | número | O volume, de 0 (mudo) a 2 (o dobro): 1 é o volume do arquivo. |
 | `output` | Saída | lista de `OutputSpec` | As saídas (como no `MediaPlayer`(crate::MediaPlayer)). |
 | `polyphony` | Toques ao mesmo tempo | inteiro | Quantos toques ao mesmo tempo (o mais antigo para quando passa). |
+| `rate` | Velocidade | número | A velocidade, de 0,25 a 3 (1: a normal), com o tom preservado. |
 
 ## Eventos
 

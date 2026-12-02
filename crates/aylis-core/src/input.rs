@@ -172,6 +172,16 @@ pub(crate) struct Drag {
     pub(crate) target_position: PointF,
 }
 
+/// Por que o foco chega a um controle ([`Ui::focus_reason`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FocusReason {
+    /// A entrada no controle: Tab, clique, toque, Alt+letra ou o código (`set_focus`).
+    #[default]
+    Enter,
+    /// A volta a quem tinha o foco antes (o menu ou o modal que fecha: [`Ui::return_focus`]).
+    Return,
+}
+
 /// Como acabou um arrasto (para o [`Component::drag_ended`](crate::Component::drag_ended) da
 /// origem).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -335,14 +345,22 @@ impl Ui {
     /// aceitar (o sistema nem sempre informa a posição), o primeiro controle à vista do form
     /// que aceita arquivos recebe (um escondido ou desabilitado, nem ele nem os filhos: o
     /// relatório do Tabernáculo, F01). Antes da reserva, o form com handler no
-    /// `on_files_drop` recebe os caminhos (separados por `;`), com o ponto em
+    /// `on_files_drop` recebe os caminhos (uma lista, todos num evento só), com o ponto em
     /// [`Ui::files_drop_position`] (decidido em 21/11: soltar sobre a lista sem uma zona
-    /// visível). Devolve `true` se alguém aceitou.
+    /// visível). Devolve `true` se alguém aceitou. A plataforma que recebe a soltura inteira de
+    /// uma vez (o `IDropTarget` do Windows) chama com os N caminhos: um `on_files_drop` só.
     pub fn drop_files(&mut self, root: ComponentId, pos: PointF, paths: Vec<String>) -> bool {
         let mut target = self.hit_test(root, pos);
         // Os que já receberam (e recusaram) não recebem de novo na procura de reserva.
         let mut tried = Vec::new();
         while let Some(id) = target {
+            // Um controle com `accepts_files`: o `on_files_drop` dele, com a lista.
+            if self.cb(id).is_some_and(|cb| cb.accepts_files()) && self.is_effectively_enabled(id) {
+                self.input_state(root).drop_at = Some(pos);
+                self.fire(id, "on_files_drop", &EventArgs::List(paths.clone()));
+                self.process_events();
+                return true;
+            }
             if self.with_component(id, |c, ctx| c.platform_hooks_mut().is_some_and(|h| h.files_dropped(ctx, &paths))).unwrap_or(false) {
                 self.process_events();
                 return true;
@@ -352,7 +370,7 @@ impl Ui {
         }
         if !paths.is_empty() && self.listens(root, "on_files_drop") {
             self.input_state(root).drop_at = Some(pos);
-            self.fire(root, "on_files_drop", &EventArgs::Text(paths.join(";")));
+            self.fire(root, "on_files_drop", &EventArgs::List(paths.clone()));
             self.process_events();
             return true;
         }
@@ -383,7 +401,7 @@ impl Ui {
         let previous = self.input_state(root).file_hover.take();
         let Some(paths) = paths else {
             if let Some(old) = previous.filter(|&o| self.contains(o)) {
-                self.with_component(old, |c, ctx| c.platform_hooks_mut().map(|h| h.files_hovering(ctx, None)));
+                self.files_left(old);
                 self.process_events();
             }
             return;
@@ -391,6 +409,16 @@ impl Ui {
         let mut found = None;
         let mut target = self.hit_test(root, pos);
         while let Some(id) = target {
+            // Um controle com `accepts_files`: entra (a lista) e acompanha (o ponto).
+            if self.cb(id).is_some_and(|cb| cb.accepts_files()) && self.is_effectively_enabled(id) {
+                if previous != Some(id) {
+                    self.fire(id, "on_files_enter", &EventArgs::List(paths.clone()));
+                }
+                let e = PointerEvent { position: self.local_point(id, pos), ..Default::default() };
+                self.fire(id, "on_files_over", &EventArgs::Pointer(e));
+                found = Some(id);
+                break;
+            }
             if self.with_component(id, |c, ctx| c.platform_hooks_mut().is_some_and(|h| h.files_hovering(ctx, Some(&paths)))).unwrap_or(false) {
                 found = Some(id);
                 break;
@@ -398,10 +426,99 @@ impl Ui {
             target = self.parent(id);
         }
         if let Some(old) = previous.filter(|&o| Some(o) != found && self.contains(o)) {
-            self.with_component(old, |c, ctx| c.platform_hooks_mut().map(|h| h.files_hovering(ctx, None)));
+            self.files_left(old);
         }
         self.input_state(root).file_hover = found;
         self.process_events();
+    }
+
+    /// A composição do IME no form `root` (o texto ainda sendo montado: o japonês antes de
+    /// escolher o kanji, o acento antes da letra), com o cursor dentro dela. Vazia: acabou (o
+    /// texto escolhido chega pelo [`text_input`](Self::text_input)). O campo com o foco desenha
+    /// sublinhada no cursor ([`ime_preedit_of`](Self::ime_preedit_of)).
+    pub fn ime_preedit(&mut self, root: ComponentId, text: &str, cursor: Option<(usize, usize)>) {
+        let target = self.focused(root);
+        let state = &mut self.extension::<ImePreedit>().0;
+        let before = state.take();
+        if let Some(id) = target.filter(|_| !text.is_empty()) {
+            *state = Some((id, text.to_string(), cursor));
+        }
+        for id in before.map(|(id, _, _)| id).into_iter().chain(target) {
+            self.damage(id);
+        }
+    }
+
+    /// A composição do IME no controle `id` agora (`None`: nenhuma).
+    pub fn ime_preedit_of(&self, id: ComponentId) -> Option<&str> {
+        self.extension_ref::<ImePreedit>().and_then(|p| p.0.as_ref()).filter(|(c, _, _)| *c == id).map(|(_, t, _)| t.as_str())
+    }
+
+    /// Onde está o cursor de texto do controle `id`, no form ([`crate::TextCaret`]): a janela de
+    /// candidatos do IME abre ali. `None` sem cursor.
+    pub fn text_caret_rect(&self, id: ComponentId) -> Option<RectF> {
+        let rect = self.absolute_rect(id)?;
+        let caret = self.component(id)?.text_caret()?.caret_rect(self)?;
+        Some(caret.offset(rect.x, rect.y))
+    }
+
+    /// Começa a arrastar arquivos do app para fora (soltar no Explorer, no e-mail): enquanto o
+    /// botão está apertado, o mouse saindo da janela vira o arrasto do sistema, com os caminhos.
+    /// Chame no `on_drag_start` ou no `on_pointer_move` de quem arrasta (`source`); ao terminar,
+    /// o `on_drag_end` dele diz se alguém aceitou. Onde o sistema não tem o arrasto, nada acontece.
+    pub fn begin_drag_files(&mut self, source: ComponentId, paths: Vec<String>) {
+        if paths.is_empty() || !self.contains(source) {
+            return;
+        }
+        let root = self.root_of(source);
+        self.extension::<FilesDragOut>().0 = Some((root, source, paths));
+    }
+
+    /// O arrasto de arquivos pedido no form `root`, para a plataforma começar o do sistema (o
+    /// mouse saiu da janela com o botão apertado): a origem e os caminhos. O arrasto de dentro do
+    /// app, se havia, é cancelado.
+    pub fn take_files_drag(&mut self, root: ComponentId) -> Option<(ComponentId, Vec<String>)> {
+        let pending = self.extension::<FilesDragOut>().0.take();
+        let (r, source, paths) = pending?;
+        if r != root || !self.contains(source) {
+            return None;
+        }
+        self.cancel_drag(root);
+        Some((source, paths))
+    }
+
+    /// Há arquivos esperando o mouse sair da janela do form `root`.
+    pub fn files_drag_pending(&self, root: ComponentId) -> bool {
+        self.extension_ref::<FilesDragOut>().and_then(|d| d.0.as_ref()).is_some_and(|(r, _, _)| *r == root)
+    }
+
+    /// O arrasto do sistema terminou: o `on_drag_end` da origem, com `true` se alguém aceitou.
+    pub fn files_drag_ended(&mut self, source: ComponentId, accepted: bool) {
+        if self.contains(source) {
+            self.fire(source, "on_drag_end", &EventArgs::Value(accepted.into()));
+            self.process_events();
+        }
+    }
+
+    /// Arrasta os arquivos já, pelo serviço da plataforma (o que ela faz ao ver o mouse sair).
+    pub fn drag_files_now(&mut self, source: ComponentId, paths: &[String]) -> std::result::Result<bool, String> {
+        let form = self.root_of(source);
+        let result = match self.services_mut().desktop.as_mut() {
+            Some(d) => d.drag_files(form, paths),
+            None => Err(crate::messages::t("Arrastar arquivos para fora não existe neste sistema.")),
+        };
+        if let Ok(accepted) = result {
+            self.files_drag_ended(source, accepted);
+        }
+        result
+    }
+
+    /// Os arquivos saíram de cima de `id` (foram para outro, saíram da janela, foram soltos).
+    fn files_left(&mut self, id: ComponentId) {
+        if self.cb(id).is_some_and(|cb| cb.accepts_files()) {
+            self.fire(id, "on_files_leave", &EventArgs::None);
+        } else {
+            self.with_component(id, |c, ctx| c.platform_hooks_mut().map(|h| h.files_hovering(ctx, None)));
+        }
     }
 
     /// Controle sob o ponto `pos` (coordenadas do form).
@@ -436,7 +553,7 @@ impl Ui {
         // Quem arrasta ou recebe o soltar recebe o mouse mesmo com o `hit_test` desligado (o
         // padrão do Label): ligar o `draggable` num Label não fazia nada, e nada avisava
         // (testado em 20/11).
-        let hit = cb.hit_test() || cb.draggable() || cb.accepts_drops();
+        let hit = cb.hit_test() || cb.draggable() || cb.accepts_drops() || cb.accepts_files();
         ((inside || near()) && hit && shape()).then_some(id)
     }
 
@@ -933,6 +1050,10 @@ impl Ui {
     pub fn pointer_up(&mut self, root: ComponentId, event: PointerEvent) {
         self.note_input();
         self.report(&crate::activity::Activity::PointerUp { form: root, event });
+        // O botão subiu dentro da janela: o arrasto de arquivos para fora não começa mais.
+        if self.files_drag_pending(root) {
+            self.extension::<FilesDragOut>().0 = None;
+        }
         if self.input_blocked(root) {
             return; // há um form modal aberto por cima
         }
@@ -1492,6 +1613,17 @@ impl Ui {
         self.open_context_menu(target, at, false)
     }
 
+    /// Onde abre o menu de contexto de `id` pelo teclado (no form): embaixo do cursor de texto,
+    /// se houver ([`crate::TextCaret`]); senão, o canto de cima, à esquerda, do controle.
+    pub fn context_menu_point(&self, id: ComponentId) -> PointF {
+        let Some(rect) = self.absolute_rect(id) else { return PointF::default() };
+        let caret = self.component(id).and_then(|c| c.text_caret()).and_then(|t| t.caret_rect(self));
+        match caret {
+            Some(c) => PointF::new(rect.x + c.x, rect.y + c.bottom()),
+            None => PointF::new(rect.x, rect.y),
+        }
+    }
+
     /// O toque longo em `target` abriu um menu (veja `Press::menu`): ele não fica pressionado.
     pub(crate) fn mark_press_menu(&mut self, root: ComponentId, target: ComponentId) {
         if let Some(p) = self.input_state(root).press.as_mut() {
@@ -1570,6 +1702,35 @@ impl Ui {
             // pequena).
             self.scroll_form(root, event.delta.y);
         }
+    }
+
+    /// Ctrl+roda: vai antes ao controle sob o ponteiro (ou um pai dele) que pede o zoom pela
+    /// roda (`captures_zoom_wheel`: a imagem que amplia), como roda com o Ctrl; se nenhum pede,
+    /// vira o zoom do app (de 10 em 10%, nos limites), se as teclas de zoom estão ligadas.
+    /// Devolve se alguém usou.
+    pub fn zoom_wheel(&mut self, root: ComponentId, event: WheelEvent) -> bool {
+        self.note_input();
+        if self.input_blocked(root) || self.busy_blocks_input() {
+            return false;
+        }
+        self.update_layout();
+        let mut current = self.enabled_hit(root, event.position);
+        while let Some(id) = current {
+            if self.cb(id).is_some_and(|cb| cb.captures_zoom_wheel()) {
+                let mut e = WheelEvent { position: self.local_point(id, event.position), ..event };
+                e.modifiers.ctrl = true;
+                self.fire(id, "on_wheel", &EventArgs::Wheel(e));
+                self.deliver(id, |c, ctx| c.wheel(ctx, &e));
+                return true;
+            }
+            current = self.parent(id);
+        }
+        if !self.zoom_keys() {
+            return false;
+        }
+        let up = if event.delta.y != 0.0 { event.delta.y > 0.0 } else { event.delta.x > 0.0 };
+        self.zoom_step(if up { 1 } else { -1 });
+        true
     }
 
     /// A roda só para os controles sob o ponteiro (subindo pelos pais), sem o form rolar
@@ -1921,15 +2082,37 @@ impl Ui {
         self.cb(id).is_some_and(|cb| cb.can_focus()) && self.is_effectively_enabled(id) && !self.blocked_by_inner_modal(id)
     }
 
+    /// Quem recebe o foco pelo ponteiro em `id`: ele ou o primeiro ancestral que aceita. Um
+    /// controle com o `can_focus` desligado pela propriedade (o botão de barra, o ícone) para
+    /// a subida: apertá-lo deixa o foco onde está. O fundo de um painel ou do form sobe.
     fn focusable_ancestor(&self, id: ComponentId) -> Option<ComponentId> {
         let mut current = Some(id);
         while let Some(c) = current {
             if self.can_take_focus(c) {
                 return Some(c);
             }
+            if self.cb(c).is_some_and(|cb| cb.focus_declined()) {
+                return None;
+            }
             current = self.parent(c);
         }
         None
+    }
+
+    /// Devolve o foco a `id`, que o tinha antes (o menu ou o modal que fecha): o mesmo que o
+    /// [`set_focus`](Self::set_focus), com o [`focus_reason`](Self::focus_reason) dizendo que é
+    /// a volta. O campo com `auto_select` mantém a seleção e o cursor de antes.
+    pub fn return_focus(&mut self, id: ComponentId) -> bool {
+        let saved = std::mem::replace(&mut self.focus_reason, FocusReason::Return);
+        let done = self.set_focus(id);
+        self.focus_reason = saved;
+        done
+    }
+
+    /// Por que o foco chega agora, lido no `on_enter` e no `focus_enter`: a entrada no
+    /// controle (Tab, clique, o código) ou a volta de um menu ou de um modal.
+    pub fn focus_reason(&self) -> FocusReason {
+        self.focus_reason
     }
 
     /// Dá o foco ao controle (como `SetFocus`). Devolve `false` se ele não pode receber
@@ -2117,6 +2300,20 @@ impl Ui {
         if event.key == Key::Tab && !event.modifiers.ctrl && !event.modifiers.alt {
             self.focus_next(root, !event.modifiers.shift);
         } else if !event.repeat && !self.dispatch_shortcut(root, event) {
+            // A tecla Menu e o Shift+F10: o menu de contexto do controle com o foco (o app que
+            // não quer trata a tecla antes, no `on_key_down` com `suppress_key`).
+            let m = event.modifiers;
+            let menu_key = match event.key {
+                Key::ContextMenu => !m.ctrl && !m.alt && !m.meta,
+                Key::F(10) => m.shift && !m.ctrl && !m.alt && !m.meta,
+                _ => false,
+            };
+            if menu_key {
+                let target = self.focused(root).unwrap_or(root);
+                let at = self.context_menu_point(target);
+                self.open_popup_menu(target, at);
+                return;
+            }
             // Alt+letra: o controle com essa letra marcada com "&" na legenda.
             if let (true, false, Key::Char(c)) = (event.modifiers.alt, event.modifiers.ctrl, event.key) {
                 if let Some(id) = self.mnemonic_target(root, c) {
@@ -2421,3 +2618,12 @@ fn unrotate(cb: &crate::component::ControlBase, local: PointF) -> PointF {
 fn drag_accepted(answer: &crate::question::Answer) -> bool {
     !answer.is_refused() && answer.flag("accept", true)
 }
+
+/// O arrasto de arquivos para fora pedido ([`Ui::begin_drag_files`]): o form, a origem e os
+/// caminhos, até o mouse sair da janela ou o botão subir.
+#[derive(Default)]
+pub(crate) struct FilesDragOut(pub(crate) Option<(ComponentId, ComponentId, Vec<String>)>);
+
+/// A composição do IME em curso: o controle, o texto e o cursor dentro dele.
+#[derive(Default)]
+pub(crate) struct ImePreedit(pub(crate) Option<(ComponentId, String, Option<(usize, usize)>)>);

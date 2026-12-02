@@ -231,19 +231,45 @@ impl Component for DataModule {
 /// (antes do form com `key_preview` e do controle com foco; engolir ou trocar a tecla vale
 /// como lá), e `on_exception` recebe todo erro de handler e de componente (o
 /// [`ExceptionEvent`]): com ele ligado, a caixa de erro padrão não aparece. Com o
-/// `single_instance` do projeto, `on_second_instance` recebe os argumentos de outra abertura
-/// do app (que sai logo depois; a janela já veio para a frente). O form em que a tecla chegou
-/// está no `form` do `KeyEvent`.
+/// `single_instance` do projeto, `on_second_instance` recebe a lista de argumentos de outra
+/// abertura do app (que sai logo depois) antes de a janela vir para a frente, e pode recusar
+/// (o erro do handler): o app trata a abertura sem mostrar nada. O form em que a tecla chegou
+/// está no `form` do `KeyEvent`. `on_notification` recebe o toque numa notificação quando o
+/// componente que a mostrou não está vivo, ou quando o app abriu pelo toque (sem janela ainda):
+/// recusar (ou responder `open_window = false`) faz o app não abrir a janela.
 ///
 /// Os métodos do app inteiro, para todas as linguagens: `start_with_login()` e
-/// `set_start_with_login(on)` (o app abre sozinho quando o usuário entra no sistema; a decisão é
-/// do app, que costuma pôr a opção nas preferências) e `release_single_instance()` (solta a
-/// trava do `single_instance` antes de o app relançar a si mesmo, na atualização). Em Rust,
-/// também direto: `ui.set_start_with_login(on)`, `ui.release_single_instance()`.
+/// `set_start_with_login(on, arguments)` (o app abre sozinho quando o usuário entra no sistema,
+/// com os argumentos dados; a decisão é do app, que costuma pôr a opção nas preferências),
+/// `release_single_instance()` (solta a trava do `single_instance` antes de o app relançar a si
+/// mesmo, na atualização) e `send_to_first_instance(arguments)` (na segunda abertura, a lista
+/// que vai para a primeira no lugar da linha de comando; no `on_create` de um DataModule do
+/// início). Em Rust, também direto: `ui.set_start_with_login_args(on, &args)`,
+/// `ui.release_single_instance()`, `aylis_core::platform::send_to_first_instance(args)`.
+///
+/// O sistema, por aviso (sem intervalo; o que o sistema não informa fica no padrão):
+/// - `on_suspend` e `on_resume`: o computador vai dormir e voltou;
+/// - `on_idle` (com `idle_threshold`, em segundos): `true` quando o computador fica esse tempo
+///   sem uso, em qualquer programa, e `false` quando alguém volta; `idle_seconds()` lê agora;
+/// - `on_appearance_change` (`light`/`dark`) e `appearance()`; com `theme_mode: system`, o tema
+///   acompanha o sistema (a versão clara ou escura da família do tema);
+/// - `reduced_motion` (`system`, o padrão: o que a acessibilidade do sistema pede; `reduced`;
+///   `full`): as transições e o `Lottie` do Aylis respeitam; `system_reduced_motion()` lê o do
+///   sistema;
+/// - `on_do_not_disturb_change` e `do_not_disturb()` (o "não perturbe", o modo de foco);
+/// - `on_network_change` e `network_state()` (`none`, `local` ou `internet`);
+/// - `on_zoom_change` (o zoom do app mudou: as teclas, a roda, o `set_zoom`) e
+///   `set_zoom_limits(min, max)`.
 #[derive(Default)]
 pub struct ApplicationEvents {
     /// Um número livre para o código (não muda nada).
     pub tag: i64,
+    /// Depois de quantos segundos sem uso do computador o `on_idle` avisa (0: desligado).
+    pub idle_threshold: f64,
+    /// O tema: o do projeto (o padrão), claro, escuro ou o do sistema.
+    pub theme_mode: aylis_core::ThemeMode,
+    /// O movimento das animações do Aylis: o do sistema (o padrão), reduzido ou completo.
+    pub reduced_motion: aylis_core::MotionPreference,
 }
 
 impl Component for ApplicationEvents {
@@ -252,16 +278,40 @@ impl Component for ApplicationEvents {
     }
 
     properties! {
-        tag: i64 => "Misc";
-        events: on_key_down: aylis_core::KeyEvent, on_key_press, on_exception: ExceptionEvent, on_terminate: (), on_second_instance: Vec<String>
+        tag: i64 => "Misc",
+        idle_threshold: f64 => "Behavior",
+        theme_mode: aylis_core::ThemeMode => "Appearance",
+        reduced_motion: aylis_core::MotionPreference => "Appearance";
+        events: on_key_down: aylis_core::KeyEvent, on_key_press, on_exception: ExceptionEvent, on_terminate: (), on_second_instance: Vec<String>, on_notification: NotificationEvent,
+            on_suspend: (), on_resume: (), on_idle: bool, on_appearance_change: String, on_do_not_disturb_change: bool,
+            on_network_change: aylis_core::NetworkState, on_zoom_change: f64
+    }
+
+    fn property_changed(&mut self, ctx: &mut EventCtx<'_>, name: &str) {
+        if ctx.ui.design_mode() {
+            return;
+        }
+        match name {
+            "idle_threshold" => ctx.ui.set_idle_threshold(self.idle_threshold),
+            "theme_mode" => ctx.ui.set_theme_mode(self.theme_mode),
+            "reduced_motion" => ctx.ui.set_motion_preference(self.reduced_motion),
+            _ => {}
+        }
     }
 
     fn methods(&self) -> &'static [aylis_core::MethodInfo] {
         use aylis_core::{MethodInfo, PropKind};
         const METHODS: &[MethodInfo] = &[
             MethodInfo::new("start_with_login", &[], Some(PropKind::Bool)),
-            MethodInfo::new("set_start_with_login", &[PropKind::Bool], None).params(&["on"]),
+            MethodInfo::new("set_start_with_login", &[PropKind::Bool, PropKind::List], None).params(&["on", "arguments"]),
             MethodInfo::new("release_single_instance", &[], None),
+            MethodInfo::new("send_to_first_instance", &[PropKind::List], None).params(&["arguments"]),
+            MethodInfo::new("idle_seconds", &[], Some(PropKind::Float)),
+            MethodInfo::new("appearance", &[], Some(PropKind::String)),
+            MethodInfo::new("system_reduced_motion", &[], Some(PropKind::Bool)),
+            MethodInfo::new("do_not_disturb", &[], Some(PropKind::Bool)),
+            MethodInfo::new("network_state", &[], Some(PropKind::Enum(<aylis_core::NetworkState as aylis_core::PropEnum>::NAMES))).types(&[], "NetworkState"),
+            MethodInfo::new("set_zoom_limits", &[PropKind::Float, PropKind::Float], None).params(&["min", "max"]),
         ];
         METHODS
     }
@@ -272,16 +322,47 @@ impl Component for ApplicationEvents {
             "start_with_login" => PropValue::Bool(ctx.ui.start_with_login()),
             "set_start_with_login" => {
                 let on = args.first().and_then(|v| v.to_bool().ok()).ok_or("set_start_with_login pede true ou false")?;
-                ctx.ui.set_start_with_login(on)?;
+                let arguments = args.get(1).map(list_arg).unwrap_or_default();
+                ctx.ui.set_start_with_login_args(on, &arguments)?;
+                PropValue::Null
+            }
+            "send_to_first_instance" => {
+                ctx.ui.send_to_first_instance(args.first().map(list_arg).unwrap_or_default());
                 PropValue::Null
             }
             "release_single_instance" => {
                 ctx.ui.release_single_instance();
                 PropValue::Null
             }
+            "idle_seconds" => PropValue::Float(ctx.ui.idle_seconds()),
+            "appearance" => PropValue::String(aylis_core::system_state::appearance_name(ctx.ui.system_appearance()).into()),
+            "system_reduced_motion" => PropValue::Bool(ctx.ui.system_reduced_motion()),
+            "do_not_disturb" => PropValue::Bool(ctx.ui.do_not_disturb()),
+            "network_state" => PropValue::Enum(aylis_core::PropEnum::name(ctx.ui.network_state()).into()),
+            "set_zoom_limits" => {
+                let num = |i: usize| args.get(i).and_then(|v| v.to_f64().ok()).ok_or("set_zoom_limits pede o mínimo e o máximo");
+                ctx.ui.set_zoom_limits(num(0)? as f32, num(1)? as f32);
+                PropValue::Null
+            }
             _ => return Err(format!("ApplicationEvents não tem o método '{method}'")),
         })
     }
+}
+
+/// Uma lista de textos que chega num método: o JSON de uma lista (`["a", "b;c"]`, cada item
+/// inteiro, como os clientes mandam) ou o texto separado por `;`.
+fn list_arg(value: &aylis_core::PropValue) -> Vec<String> {
+    let text = value.to_str().unwrap_or_default();
+    let text = text.trim();
+    if text.is_empty() {
+        return Vec::new();
+    }
+    if text.starts_with('[') {
+        if let Ok(list) = serde_json::from_str::<Vec<String>>(text) {
+            return list;
+        }
+    }
+    text.split(';').map(str::to_string).collect()
 }
 
 /// O erro que o `on_exception` do `ApplicationEvents` recebe (o [`aylis_core::Exception`]
@@ -471,7 +552,7 @@ pub fn parse_filter(filter: &str) -> Vec<(String, Vec<String>)> {
 
 /// Diálogo de abrir arquivo do sistema. Assíncrono:
 /// [`OpenDialog::execute`] abre e, ao escolher, grava `file_name` e dispara `on_select`
-/// (com o caminho; com `multiple`, os caminhos separados por `;`). Cancelar dispara
+/// (com a lista dos caminhos, um só sem `multiple`). Cancelar dispara
 /// `on_cancel`. Em toda plataforma: o diálogo do sistema no desktop, o seletor do navegador,
 /// o seletor de documentos do Android e do iOS. Leia e grave o caminho escolhido com
 /// [`aylis_core::files`] (no navegador o arquivo fica na memória; salvar baixa).
@@ -483,8 +564,8 @@ pub struct OpenDialog {
     pub filter: String,
     /// A pasta em que o diálogo abre; vazio: a que o sistema escolher.
     pub initial_dir: String,
-    /// O arquivo escolhido (com `multiple`, os caminhos separados por `;`); antes de abrir, o
-    /// nome sugerido.
+    /// O arquivo escolhido (com `multiple`, o primeiro; todos vão no `on_select`); antes de
+    /// abrir, o nome sugerido.
     pub file_name: String,
     /// Deixa escolher vários arquivos de uma vez.
     pub multiple: bool,
@@ -525,9 +606,9 @@ fn run_file_dialog(ui: &mut Ui, id: ComponentId, options: FileDialogOptions) {
             if paths.is_empty() {
                 ui.fire(id, "on_cancel", &EventArgs::None);
             } else {
-                let joined = paths.join(";");
-                let _ = ui.set_prop(id, "file_name", joined.clone());
-                ui.fire(id, "on_select", &EventArgs::Text(joined));
+                // O `file_name` é o primeiro; todos vão no `on_select`, como lista.
+                let _ = ui.set_prop(id, "file_name", paths[0].clone());
+                ui.fire(id, "on_select", &EventArgs::List(paths));
             }
         });
     });
@@ -655,6 +736,11 @@ pub struct MessageDialog {
     /// Com `input`, o OK fica desligado enquanto o campo está vazio (só espaços contam como
     /// vazio).
     pub required: bool,
+    /// Os textos dos botões, na ordem de `buttons`, separados por `;` (`Salvar;Descartar`); o
+    /// que faltar ou ficar vazio: o texto padrão do botão.
+    pub captions: String,
+    /// Mostra o ícone redondo do tipo à esquerda (o padrão); desligado, só o texto.
+    pub show_icon: bool,
 }
 
 impl Default for MessageDialog {
@@ -669,6 +755,8 @@ impl Default for MessageDialog {
             input: false,
             value: String::new(),
             required: false,
+            captions: String::new(),
+            show_icon: true,
         }
     }
 }
@@ -712,8 +800,11 @@ impl MessageDialog {
             icon: d.icon.clone(),
             icon_color: d.icon_color.map(aylis_core::ColorRef::Value),
             input: d.input.then(|| (d.value.clone(), d.required)),
+            hide_icon: !d.show_icon,
         };
-        Some(message_box(ui, &title, &text, kind, &buttons, &[], false, extras, move |ui, result, value| {
+        let captions: Vec<String> = if d.captions.trim().is_empty() { Vec::new() } else { d.captions.split(';').map(|c| c.trim().to_string()).collect() };
+        let captions: Vec<&str> = captions.iter().map(String::as_str).collect();
+        Some(message_box(ui, &title, &text, kind, &buttons, &captions, false, extras, move |ui, result, value| {
             if let (Some(value), true) = (value, matches!(result, ModalResult::Ok | ModalResult::Yes)) {
                 if let Some(d) = ui.get_mut::<MessageDialog>(id) {
                     d.value = value;
@@ -739,7 +830,9 @@ impl Component for MessageDialog {
         icon_color: Option<Color> => "Appearance",
         input: bool => "Behavior",
         value: String => "Data",
-        required: bool => "Behavior";
+        required: bool => "Behavior",
+        captions: String as List => "Appearance",
+        show_icon: bool => "Appearance";
         events: on_close: aylis_core::ModalResult
     }
 }
@@ -833,20 +926,26 @@ fn update_ok(ui: &mut Ui, dialog: ComponentId) {
 /// "Cancelar"); `danger` pinta o botão de vermelho (excluir, apagar). `on_close` recebe
 /// `true` no OK.
 pub fn confirm(ui: &mut Ui, title: &str, text: &str, ok: &str, danger: bool, on_close: impl FnOnce(&mut Ui, bool) + 'static) -> ComponentId {
+    confirm_with(ui, title, text, &[ok], danger, on_close)
+}
+
+/// O [`confirm`] com os textos dos dois botões na ordem (`["Excluir", "Manter"]`): o que
+/// faltar ou vier vazio fica com o padrão (OK e Cancelar). `on_close` recebe `true` no primeiro.
+pub fn confirm_with(ui: &mut Ui, title: &str, text: &str, captions: &[&str], danger: bool, on_close: impl FnOnce(&mut Ui, bool) + 'static) -> ComponentId {
     let kind = if danger { DlgKind::Warning } else { DlgKind::Confirmation };
-    let cancel = aylis_core::messages::t("Cancelar").to_string();
-    message_box(ui, title, text, kind, &[ModalResult::Ok, ModalResult::Cancel], &[ok, &cancel], danger, BoxExtras::default(), move |ui, r, _| {
+    message_box(ui, title, text, kind, &[ModalResult::Ok, ModalResult::Cancel], captions, danger, BoxExtras::default(), move |ui, r, _| {
         on_close(ui, r == ModalResult::Ok)
     })
 }
 
-/// O que a caixa tem além do texto e dos botões: o ícone e a cor escolhidos pelo app e o
-/// campo da pergunta (o texto inicial e se é obrigatório).
+/// O que a caixa tem além do texto e dos botões: o ícone e a cor escolhidos pelo app, o
+/// campo da pergunta (o texto inicial e se é obrigatório) e a caixa sem o ícone.
 #[derive(Default)]
 struct BoxExtras {
     icon: String,
     icon_color: Option<aylis_core::ColorRef>,
     input: Option<(String, bool)>,
+    hide_icon: bool,
 }
 
 /// O campo da pergunta: o `Edit` e o OK que ele liga e desliga (o `required`). Não pinta nada.
@@ -911,8 +1010,12 @@ fn message_box(
     // Com align right, o primeiro fica mais à direita: a ordem visual é a da lista.
     let mut button_captions = Vec::with_capacity(buttons.len());
     let mut ok_button = None;
+    let mut focus_escape = None;
     for (i, result) in buttons.iter().rev().enumerate() {
-        let caption = captions.get(buttons.len() - 1 - i).map_or_else(|| aylis_core::messages::t(button_text(*result)).to_string(), |c| c.to_string());
+        let caption = captions
+            .get(buttons.len() - 1 - i)
+            .filter(|c| !c.trim().is_empty())
+            .map_or_else(|| aylis_core::messages::t(button_text(*result)).to_string(), |c| c.to_string());
         button_captions.insert(0, caption.clone());
         let b = ui.add(Button::new(caption), footer);
         if let Some(cb) = ui.control_mut(b) {
@@ -936,13 +1039,28 @@ fn message_box(
             }
             ui.set_focus(b);
         }
+        // Na caixa perigosa (excluir, apagar), o foco começa no botão do Esc: o Enter sem
+        // pensar não confirma.
+        if danger && *result == escape && buttons.len() > 1 {
+            focus_escape = Some(b);
+        }
+    }
+    if let Some(b) = focus_escape {
+        ui.set_focus(b);
     }
     // O Ctrl+C copia a caixa inteira, no formato do Windows (o ícone atende o atalho).
     let rule = "---------------------------";
     let copy = format!("{rule}\n{title}\n{rule}\n{text}\n{rule}\n{}\n{rule}\n", button_captions.join("   "));
     let icon = ui.add(DlgIcon { base: ControlBase::new(ICON_SIZE, ICON_SIZE), kind, copy, icon: extras.icon, color: extras.icon_color }, form);
+    // Sem o ícone, a peça continua (ela atende o Ctrl+C), sem largura e sem pintar.
+    let icon_width = if extras.hide_icon { 0.0 } else { ICON_SIZE + ICON_GAP };
     if let Some(cb) = ui.control_mut(icon) {
-        cb.set_align(Align::Left).set_margins([0.0, 0.0, ICON_GAP, 0.0]);
+        cb.set_align(Align::Left);
+        if extras.hide_icon {
+            cb.set_width(0.0);
+        } else {
+            cb.set_margins([0.0, 0.0, ICON_GAP, 0.0]);
+        }
     }
     // A pergunta: o campo embaixo do rótulo, ao lado do ícone, com o foco.
     let input = extras.input.map(|(value, required)| {
@@ -983,9 +1101,10 @@ fn message_box(
         cb.set_align(Align::Client);
     }
     let buttons_width = buttons.len() as f32 * (BUTTON_WIDTH + BUTTON_GAP);
-    let width = (BOX_PADDING * 2.0 + ICON_SIZE + ICON_GAP + client_width).max(BOX_PADDING * 2.0 + buttons_width);
+    let width = (BOX_PADDING * 2.0 + icon_width + client_width).max(BOX_PADDING * 2.0 + buttons_width);
     let input_height = if input.is_some() { INPUT_HEIGHT + INPUT_GAP } else { 0.0 };
-    let text_area = if input.is_some() { (text_height.min(TEXT_MAX_HEIGHT) + input_height).max(ICON_SIZE) } else { text_height.min(TEXT_MAX_HEIGHT).max(ICON_SIZE) };
+    let icon_height = if extras.hide_icon { 0.0 } else { ICON_SIZE };
+    let text_area = (text_height.min(TEXT_MAX_HEIGHT) + input_height).max(icon_height);
     let height = BOX_PADDING * 2.0 + text_area + footer_gap + footer_height;
     if let Some(cb) = ui.control_mut(form) {
         cb.set_width(width.ceil()).set_height(height.ceil());
@@ -1182,6 +1301,14 @@ impl aylis_core::Timed for Toast {
 ///
 /// No Android: canal, prioridade, botões (`on_action`), toque (`on_click`), progresso,
 /// fixa, imagem grande e até um form inteiro desenhado como imagem (`form`).
+///
+/// Os métodos: `show()` mostra e devolve o id (o `notification_id`; com ele em 0, um novo a
+/// cada vez), `cancel(id)` tira uma da lista e `cancel_all()` tira todas as do app. O
+/// `on_click` e o `on_action` recebem o [`NotificationEvent`]: o id, a `tag`, o botão e os
+/// campos (`inputs`) preenchidos. No Windows, um botão com `background` não abre o app: o toque
+/// chega ao app aberto, ou abre o app sem janela pelo ativador do toast (o `on_notification` do
+/// `ApplicationEvents` decide se a janela abre). O resto degrada: no navegador, um aviso dentro
+/// do app, sem campos.
 pub struct Notification {
     /// O título da notificação.
     pub title: String,
@@ -1217,6 +1344,12 @@ pub struct Notification {
     pub progress: f32,
     /// Android: abre o app por cima de tudo, até da tela de bloqueio (ligações, alarmes).
     pub full_screen: bool,
+    /// Um texto do app que volta no `on_click` e no `on_action` (qual pedido, qual conversa).
+    pub tag: String,
+    /// Os campos de texto, em JSON (o registro [`NOTIFICATION_INPUT`]):
+    /// `[{"id": "resposta", "hint": "Escreva a resposta"}]`. No Windows, o `<input>` do toast;
+    /// o valor volta no `inputs` do evento. Nas outras plataformas, sem campos.
+    pub inputs: String,
 }
 
 impl Default for Notification {
@@ -1238,15 +1371,18 @@ impl Default for Notification {
             ongoing: false,
             progress: -1.0,
             full_screen: false,
+            tag: String::new(),
+            inputs: String::new(),
         }
     }
 }
 
-/// Um botão da `Notification`: o identificador (o que chega no `on_action`) e o texto (vazio:
-/// o identificador).
+/// Um botão da `Notification`: o identificador (o que chega no `on_action`), o texto (vazio:
+/// o identificador), o campo ao lado dele (`input`, o id de um dos `inputs`) e se não abre o
+/// app (`background`, no Windows).
 pub const NOTIFICATION_ACTION: aylis_core::RecordInfo = aylis_core::RecordInfo {
     name: "NotificationAction",
-    fields: &[("id", aylis_core::PropKind::String), ("text", aylis_core::PropKind::String)],
+    fields: &[("id", aylis_core::PropKind::String), ("text", aylis_core::PropKind::String), ("input", aylis_core::PropKind::String), ("background", aylis_core::PropKind::Bool)],
 };
 
 /// Um botão no JSON do `actions` (o [`NOTIFICATION_ACTION`]).
@@ -1255,38 +1391,139 @@ pub const NOTIFICATION_ACTION: aylis_core::RecordInfo = aylis_core::RecordInfo {
 struct NotificationActionRecord {
     id: String,
     text: String,
+    input: String,
+    background: bool,
 }
 
+/// Um campo de texto da `Notification`: o id (o que volta no `inputs` do evento) e a dica.
+pub const NOTIFICATION_INPUT: aylis_core::RecordInfo = aylis_core::RecordInfo {
+    name: "NotificationInput",
+    fields: &[("id", aylis_core::PropKind::String), ("hint", aylis_core::PropKind::String)],
+};
+
+/// Um campo no JSON do `inputs` (o [`NOTIFICATION_INPUT`]).
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct NotificationInputRecord {
+    id: String,
+    hint: String,
+}
+
+/// O valor de um campo no [`NotificationEvent`].
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct NotificationInputValue {
+    pub id: String,
+    pub value: String,
+}
+
+/// O registro do [`NotificationInputValue`].
+pub const NOTIFICATION_INPUT_VALUE: aylis_core::RecordInfo = aylis_core::RecordInfo {
+    name: "NotificationInputValue",
+    fields: &[("id", aylis_core::PropKind::String), ("value", aylis_core::PropKind::String)],
+};
+
+/// O toque numa notificação (o `on_click` e o `on_action` da `Notification`, o
+/// `on_notification` do `ApplicationEvents`): qual notificação (`id`, o que o `show` devolveu, e
+/// a `tag` do app), o botão (`action`; vazio no corpo), o caminho do componente que mostrou e
+/// os campos preenchidos.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct NotificationEvent {
+    pub id: i64,
+    pub tag: String,
+    pub action: String,
+    pub component: String,
+    pub inputs: Vec<NotificationInputValue>,
+}
+
+impl NotificationEvent {
+    /// O valor do campo `id` (vazio se não veio).
+    pub fn input(&self, id: &str) -> &str {
+        self.inputs.iter().find(|i| i.id == id).map_or("", |i| i.value.as_str())
+    }
+}
+
+/// O registro do [`NotificationEvent`] no acesso tipado.
+pub const NOTIFICATION_EVENT: aylis_core::RecordInfo = aylis_core::RecordInfo {
+    name: "NotificationEvent",
+    fields: &[
+        ("id", aylis_core::PropKind::Int),
+        ("tag", aylis_core::PropKind::String),
+        ("action", aylis_core::PropKind::String),
+        ("component", aylis_core::PropKind::String),
+        ("inputs", aylis_core::PropKind::RecordList(&NOTIFICATION_INPUT_VALUE)),
+    ],
+};
+
+impl aylis_core::EventValue for NotificationEvent {
+    const ARG: aylis_core::EventArg = aylis_core::EventArg::Value(aylis_core::PropKind::Record(&NOTIFICATION_EVENT));
+    fn from_args(args: &EventArgs) -> Option<Self> {
+        crate::records::from_event(args)
+    }
+}
+
+/// O próximo id das notificações com `notification_id` 0 (um novo a cada `show`).
+static NEXT_NOTIFICATION: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x4000_0000);
+
 impl Notification {
-    /// Mostra a notificação.
-    pub fn show(ui: &mut Ui, id: ComponentId) -> Result<(), String> {
-        let Some(n) = ui.get::<Notification>(id) else { return Err("não é uma Notification".into()) };
+    /// O nome do app nas notificações: o `app_name`, ou o título do form principal.
+    fn app_name(ui: &Ui, explicit: &str) -> String {
+        if !explicit.is_empty() {
+            return explicit.to_string();
+        }
         let main_caption = ui.main_form().and_then(|f| match ui.get_prop(f, "caption") {
             Ok(aylis_core::PropValue::String(c)) => Some(c),
             _ => None,
         });
-        let app_name = if n.app_name.is_empty() { main_caption.unwrap_or_else(|| "aylis".into()) } else { n.app_name.clone() };
-        let app_id = if n.app_id.is_empty() {
-            format!("aylis.{}", app_name.to_lowercase().chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>())
-        } else {
-            n.app_id.clone()
-        };
-        let actions = crate::records::parse_list::<NotificationActionRecord>(&n.actions)
-            .into_iter()
-            .filter(|a| !a.id.trim().is_empty())
+        main_caption.unwrap_or_else(|| "aylis".into())
+    }
+
+    /// O identificador do app desta notificação no sistema (o `app_id`; vazio, o AppUserModelID
+    /// do projeto ou o derivado do nome): o que o ativador do toast registra.
+    pub fn effective_app_id(ui: &Ui, id: ComponentId) -> Option<String> {
+        let n = ui.get::<Notification>(id)?;
+        Some(aylis_core::platform::notification_app_id(&n.app_id, &Self::app_name(ui, &n.app_name)))
+    }
+
+    /// Mostra a notificação e devolve o id dela (o `notification_id`; com ele em 0, um novo a
+    /// cada vez): o mesmo que volta no `on_click`/`on_action` e que o `cancel` tira.
+    pub fn show(ui: &mut Ui, id: ComponentId) -> Result<u32, String> {
+        let Some(n) = ui.get::<Notification>(id) else { return Err("não é uma Notification".into()) };
+        let prepared = n.prepare(ui, id);
+        Self::send(ui, prepared)
+    }
+
+    /// A mensagem para a plataforma, com o form e a imagem que o `send` ainda lê.
+    fn prepare(&self, ui: &Ui, id: ComponentId) -> (aylis_core::platform::SystemNotification, String, (f32, f32), String) {
+        let n = self;
+        let app_name = Self::app_name(ui, &n.app_name);
+        let app_id = aylis_core::platform::notification_app_id(&n.app_id, &app_name);
+        let records = crate::records::parse_list::<NotificationActionRecord>(&n.actions);
+        let records: Vec<NotificationActionRecord> = records.into_iter().filter(|a| !a.id.trim().is_empty()).collect();
+        let actions = records
+            .iter()
             .map(|a| {
                 let text = if a.text.trim().is_empty() { a.id.trim().to_string() } else { a.text.trim().to_string() };
                 (a.id.trim().to_string(), text)
             })
             .collect();
-        let (form, form_size, image) = (n.form.clone(), (n.form_width, n.form_height), n.image.clone());
-        let mut message = aylis_core::platform::SystemNotification {
+        let action_inputs = records.iter().filter(|a| !a.input.trim().is_empty()).map(|a| (a.id.trim().to_string(), a.input.trim().to_string())).collect();
+        let background_actions = records.iter().filter(|a| a.background).map(|a| a.id.trim().to_string()).collect();
+        let inputs = crate::records::parse_list::<NotificationInputRecord>(&n.inputs)
+            .into_iter()
+            .filter(|i| !i.id.trim().is_empty())
+            .map(|i| aylis_core::platform::NotificationInput { id: i.id.trim().to_string(), hint: i.hint })
+            .collect();
+        let shown_id = if n.notification_id == 0 { NEXT_NOTIFICATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) } else { n.notification_id };
+        let tag = n.tag.clone();
+        let message = aylis_core::platform::SystemNotification {
             app_id,
             app_name,
             title: n.title.clone(),
             body: n.text.clone(),
             image: n.image.clone(),
-            id: n.notification_id,
+            id: shown_id,
             channel: n.channel.clone(),
             channel_name: n.channel_name.clone(),
             priority: n.priority,
@@ -1295,8 +1532,20 @@ impl Notification {
             progress: (n.progress >= 0.0).then(|| n.progress.min(1.0)),
             full_screen: n.full_screen,
             component: Some(id),
+            component_path: ui.path_of(id),
+            tag,
+            inputs,
+            action_inputs,
+            background_actions,
             ..Default::default()
         };
+        (message, n.form.clone(), (n.form_width, n.form_height), n.image.clone())
+    }
+
+    /// Mostra a mensagem preparada e devolve o id dela.
+    fn send(ui: &mut Ui, prepared: (aylis_core::platform::SystemNotification, String, (f32, f32), String)) -> Result<u32, String> {
+        let (mut message, form, form_size, image) = prepared;
+        let shown_id = message.id;
         // A imagem: um form desenhado, ou o arquivo/asset (no celular, os assets vêm de
         // dentro do app, sem arquivo).
         if !form.is_empty() {
@@ -1307,22 +1556,35 @@ impl Notification {
             message.image_png = ui.services().resources.as_ref().and_then(|r| r.read(&image)).unwrap_or_default();
         }
         match ui.services_mut().notifications.as_mut() {
-            Some(service) => service.notify(&message),
+            Some(service) => service.notify(&message)?,
             None => {
                 let text = if message.body.is_empty() { message.title.clone() } else { format!("{}: {}", message.title, message.body) };
                 toast(ui, &text);
-                Ok(())
             }
         }
+        Ok(shown_id)
     }
 }
 
 impl Notification {
-    /// Tira a notificação da lista do sistema.
+    /// Tira a notificação do componente (o `notification_id`) da lista do sistema.
     pub fn cancel(ui: &mut Ui, id: ComponentId) -> Result<(), String> {
         let n = ui.get::<Notification>(id).ok_or("não é uma Notification")?.notification_id;
+        Self::cancel_id(ui, n)
+    }
+
+    /// Tira a notificação `shown` (o id que o `show` devolveu) da lista do sistema.
+    pub fn cancel_id(ui: &mut Ui, shown: u32) -> Result<(), String> {
         match ui.services_mut().notifications.as_mut() {
-            Some(service) => service.cancel(n),
+            Some(service) => service.cancel(shown),
+            None => Ok(()),
+        }
+    }
+
+    /// Tira todas as notificações do app da lista do sistema.
+    pub fn cancel_all(ui: &mut Ui) -> Result<(), String> {
+        match ui.services_mut().notifications.as_mut() {
+            Some(service) => service.cancel_all(),
             None => Ok(()),
         }
     }
@@ -1349,7 +1611,42 @@ impl Component for Notification {
         actions: String as RecordList(&NOTIFICATION_ACTION) => "Behavior",
         ongoing: bool => "Behavior",
         progress: f32 => "Behavior",
-        full_screen: bool => "Behavior";
-        events: on_click: (), on_action: String
+        full_screen: bool => "Behavior",
+        tag: String => "Behavior",
+        inputs: String as RecordList(&NOTIFICATION_INPUT) => "Behavior";
+        events: on_click: NotificationEvent, on_action: NotificationEvent
+    }
+
+    fn methods(&self) -> &'static [aylis_core::MethodInfo] {
+        use aylis_core::{MethodInfo, PropKind};
+        const METHODS: &[MethodInfo] = &[
+            MethodInfo::new("show", &[], Some(PropKind::Int)),
+            MethodInfo::new("cancel", &[PropKind::Int], None).params(&["id"]),
+            MethodInfo::new("cancel_all", &[], None),
+        ];
+        METHODS
+    }
+
+    /// `show()` devolve o id; `cancel(id)` (0: o `notification_id` deste) e `cancel_all()`.
+    fn invoke(&mut self, ctx: &mut EventCtx<'_>, method: &str, args: &[aylis_core::PropValue]) -> Result<aylis_core::PropValue, String> {
+        use aylis_core::PropValue;
+        match method {
+            // O componente está fora do `Ui` durante o método: a mensagem sai dele mesmo.
+            "show" => {
+                let prepared = self.prepare(ctx.ui, ctx.id);
+                Ok(PropValue::Int(i64::from(Notification::send(ctx.ui, prepared)?)))
+            }
+            "cancel" => {
+                let shown = args.first().and_then(|v| v.to_i64().ok()).unwrap_or(0);
+                let shown = if shown <= 0 { self.notification_id } else { u32::try_from(shown).map_err(|_| "cancel: id fora do intervalo")? };
+                Notification::cancel_id(ctx.ui, shown)?;
+                Ok(PropValue::Null)
+            }
+            "cancel_all" => {
+                Notification::cancel_all(ctx.ui)?;
+                Ok(PropValue::Null)
+            }
+            _ => Err(format!("Notification não tem o método '{method}'")),
+        }
     }
 }

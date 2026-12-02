@@ -63,6 +63,13 @@ mod audio;
 pub mod camera;
 mod camera_view;
 pub mod capture;
+mod record;
+pub mod mp4_writer;
+mod stretch;
+#[cfg(feature = "opus")]
+mod opus;
+#[cfg(windows)]
+mod win_audio;
 mod microphone;
 pub mod output;
 mod sound;
@@ -100,6 +107,9 @@ pub use info::{MEDIA_TAGS_RECORD, MediaInfo, MediaTagsInfo, SymphoniaTagsProvide
 pub use camera::{CameraFacing, CameraInfo, CameraQuality, cameras, resolve_camera};
 pub use camera_view::CameraView;
 pub use microphone::Microphone;
+pub use capture::{INPUT_DEVICE_RECORD, InputDevice, RecordFormat, RecordOptions, input_devices};
+pub use mp4_writer::{AudioTrack, Mp4Writer, VideoTrack};
+pub use stretch::TimeStretch;
 pub use output::{OUTPUT_SPEC_RECORD, OutputDevice, OutputSpec, Tap, format_outputs, output_devices, parse_outputs};
 pub use sound::{AudioMixer, AudioOutput, MIX_SOURCE_RECORD, MixSource, Sound, parse_sources};
 pub use video::{AUTO_CPU_MAX_PIXELS, Frame, FrameSink, GpuFrame, GpuFrameSource, MediaSource, VideoDecode, VideoDecoder, VideoDecoderFactory, VideoInfo, open_video, register_decoder};

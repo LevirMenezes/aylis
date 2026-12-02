@@ -17,6 +17,8 @@ tags = ["dep:lofty"]
 # Os clientes de rede (HttpClient e WebSocketClient): o ureq e o tungstenite, com rustls (sem
 # OpenSSL), fora do navegador; o fetch e o WebSocket do navegador na web.
 http = ["dep:ureq", "dep:serde", "dep:web-sys", "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:js-sys"]
+# A atualização do app (`Updater`): o HTTP, o SHA-256 e, no Windows, a assinatura Authenticode.
+update = ["http", "dep:sha2", "dep:windows"]
 websocket = ["dep:tungstenite", "dep:rustls", "dep:webpki-roots", "dep:serde", "dep:web-sys", "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:js-sys"]
 
 [dependencies]
@@ -37,6 +39,8 @@ krilla = { version = "0.8.2", optional = true, default-features = false, feature
 skrifa = { version = "0.42", optional = true }
 # Os registros dos eventos do HttpClient e do WebSocketClient.
 serde = { version = "1", optional = true, features = ["derive"] }
+# O SHA-256 do arquivo da atualização (o `Updater`).
+sha2 = { version = "0.10", optional = true }
 
 # As fontes do sistema para o PDF (fora da web, que não tem; lá valem as do projeto).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
@@ -49,6 +53,15 @@ rustls = { version = "0.23", optional = true, default-features = false, features
 webpki-roots = { version = "1", optional = true }
 
 # O fetch e o WebSocket do navegador (as features `http` e `websocket` na web).
+# As raízes do sistema (`system_roots` do projeto) no HttpClient, pelo verificador da
+# plataforma: só onde ele não exige o JNI (no Android e no iOS ficam as embutidas).
+[target.'cfg(any(windows, target_os = "macos", target_os = "linux"))'.dependencies]
+ureq = { version = "3", optional = true, features = ["platform-verifier"] }
+
+# A assinatura Authenticode do `.exe` da atualização (o `Updater`).
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", optional = true, features = ["Win32_Foundation", "Win32_Security_WinTrust", "Win32_Security_Cryptography", "Win32_Security_Cryptography_Catalog", "Win32_Security_Cryptography_Sip"] }
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 web-sys = { version = "0.3", optional = true, features = ["Window", "Headers", "Request", "RequestInit", "RequestCredentials", "RequestRedirect", "Response", "AbortController", "AbortSignal", "WebSocket", "MessageEvent", "CloseEvent", "BinaryType"] }
 wasm-bindgen = { version = "0.2", optional = true }
@@ -62,6 +75,6 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 # Ler de volta o PDF do krilla nos testes (o texto desenhado de verdade).
 aylis-docview = { path = "../aylis-docview" }
 # Os testes de rede: os clientes ligados e o servidor WebSocket de teste.
-aylis-providers = { path = ".", features = ["http", "websocket"] }
+aylis-providers = { path = ".", features = ["http", "websocket", "update"] }
 aylis-json = { path = "../aylis-json" }
 tungstenite = "0.26"

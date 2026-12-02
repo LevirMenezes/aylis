@@ -14,6 +14,7 @@ Um ícone sozinho. `icon` é o nome (os do aylis ou os registrados com `Ui::regi
 |---|---|---|---|
 | `icon` | Ícone | texto | O nome do ícone (os do Aylis ou os registrados com `Ui::register_icon`). |
 | `color` | Cor | cor | A cor do ícone; vazio: a do texto do tema (ou a da variante). |
+| `stroke_width` | Largura do traço | número | A espessura do traço dos ícones de contorno, na grade do ícone (2 é a dos ícones do Aylis, na grade de 24); 0: a do ícone (a do pacote, ou `size / 12`). |
 
 ## Em código
 

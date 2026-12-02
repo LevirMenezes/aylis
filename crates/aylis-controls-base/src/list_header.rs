@@ -65,13 +65,15 @@ pub struct ListHeader {
     drag: Option<(usize, f32, f32)>,
     /// O mouse andou desde o apertar (não é clique).
     moved: Cell<bool>,
+    /// O cursor do form: o de redimensionar na divisa, o declarado no resto.
+    cursor: crate::basic::DeclaredCursor,
 }
 
 impl Default for ListHeader {
     fn default() -> Self {
         let mut base = ControlBase::new(320.0, 32.0);
         base.set_cursor(CursorShape::Default);
-        Self { base, list: None, columns: String::new(), sort_part: String::new(), sort_descending: false, drag: None, moved: Cell::new(false) }
+        Self { base, list: None, columns: String::new(), sort_part: String::new(), sort_descending: false, drag: None, moved: Cell::new(false), cursor: crate::basic::DeclaredCursor::new(CursorShape::Default) }
     }
 }
 
@@ -176,7 +178,7 @@ impl Component for ListHeader {
         // A divisa mostra o cursor de redimensionar.
         let spans = self.spans(ctx.ui, ctx.id);
         let over = self.grip_at(&spans, &cols, event.position.x).is_some();
-        self.base.set_cursor(if over { CursorShape::ResizeHorizontal } else { CursorShape::Default });
+        self.cursor.show(&mut self.base, over.then_some(CursorShape::ResizeHorizontal));
     }
 
     fn pointer_up(&mut self, ctx: &mut EventCtx<'_>, event: &PointerEvent) {

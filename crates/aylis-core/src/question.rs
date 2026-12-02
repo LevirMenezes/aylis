@@ -1,7 +1,8 @@
 //! Eventos que perguntam (item 3 dos ajustes): o `on_close_query` (`CanClose`), o
 //! `before_post` e o `before_delete` (recusar a gravação), o `on_validate` do campo, o
-//! `on_key_down`/`on_key_press` (engolir ou trocar a tecla), o `on_drag_start` e o
-//! `on_drag_over`. Quem dispara pergunta com [`Ui::ask`] e recebe a resposta:
+//! `on_key_down`/`on_key_press` (engolir ou trocar a tecla), o `on_drag_start`, o
+//! `on_drag_over` e o `on_paste` dos campos de texto (recusar o colar para tratar no app).
+//! Quem dispara pergunta com [`Ui::ask`] e recebe a resposta:
 //!
 //! - um handler em Rust responde na hora, dentro do `fire`: [`Ui::refuse`] recusa (o `Err`
 //!   do handler que devolve `Result`), [`Ui::reply`] grava um campo da resposta
@@ -277,6 +278,9 @@ pub const QUESTION_EVENTS: &[(&str, &[&str])] = &[
     // a chamada do agente.
     ("on_execute", &["result"]),
     ("on_call", &[]),
+    // O colar do `Edit` e do `Memo`: antes de colar, com o tipo do que há na área de
+    // transferência (`text`, `image`, `files`, `html`); recusar deixa o colar com o app.
+    ("on_paste", &[]),
 ];
 
 /// Os campos da resposta do evento-pergunta `event` (`None` se não é pergunta).

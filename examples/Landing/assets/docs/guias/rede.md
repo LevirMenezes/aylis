@@ -111,10 +111,26 @@ pub fn ws_alertas_message(&mut self, ui: &mut Ui, _: WebSocketClient, texto: Str
 }
 ```
 
+## O User-Agent
+
+Os pedidos do `HttpClient` e do serviço HTTP da plataforma (o que o `MapView` e as imagens
+usam) mandam o nome e a versão do app (`MeuApp/1.2.0`, do `publish` do projeto); sem projeto,
+`aylis/<versão>`. O `publish.user_agent` ("User-Agent do HTTP" em Publicar) troca o texto, e
+em execução vale `ui.set_http_user_agent("MeuApp/1.2 (empresa)")` ou, em qualquer linguagem, o
+método `set_http_user_agent` do `HttpClient`. Um `User-Agent` posto no pedido (o `headers`) ou
+no `AylisHttpProvider` vence. No navegador, quem manda é o próprio navegador.
+
 ## Segurança
 
 - **TLS sempre verificado**, com as raízes do Mozilla embutidas (as mesmas em todo sistema).
   Não há opção para aceitar certificado inválido.
+- **Raízes do sistema, se o app quiser:** com `"system_roots": true` no `.aylisproj` (nas
+  Opções do projeto da IDE, "Conferir o HTTPS pelos certificados do sistema"), o `HttpClient` e
+  o HTTP da plataforma (os blocos do mapa, as imagens de endereço) conferem o certificado pelo
+  verificador do sistema, com as raízes que a empresa instalou (a rede que inspeciona o HTTPS).
+  Vale no Windows, no macOS e no Linux; no Android (o verificador de lá exige o JNI) e no iOS
+  ficam as embutidas, e no navegador quem confere é ele. O `WebSocketClient` segue nas
+  embutidas.
 - **Sem TLS só para este computador:** `http://` e `ws://` valem para `localhost`, `127.x` e
   `::1`; para fora, só com `allow_http` / `allow_insecure` ligados (a decisão é do app).
 - **Prazos** em todo pedido e na abertura do WebSocket, e **limite do tamanho** da resposta e

@@ -413,6 +413,16 @@ pub fn project_options(ui: &mut Ui, project: &Project, ide_locale: &str, on_ok: 
     ui.control_mut(screen_capture).unwrap().set_align(Align::Client);
     let _ = ui.set_prop(screen_capture, "checked", project.allow_screen_capture);
     let _ = ui.set_prop(screen_capture, "hint", "Desligado por privacidade: a imagem leva o que os outros programas mostram na tela.");
+    // As raízes do sistema no TLS do HTTP do app (o `system_roots`).
+    let line = field(ui, d.body, "");
+    let system_roots = ui.add(CheckBox::new("Conferir o HTTPS pelos certificados do sistema (system_roots)"), line);
+    ui.control_mut(system_roots).unwrap().set_align(Align::Client);
+    let _ = ui.set_prop(system_roots, "checked", project.system_roots);
+    let _ = ui.set_prop(
+        system_roots,
+        "hint",
+        "Para a rede da empresa com certificado próprio. Desligado: as raízes do Mozilla, embutidas no app. Windows, macOS e Linux; no Android e no iOS, sem efeito.",
+    );
     let render = render_section(ui, d.body, project.render());
     let text_modes = text_section(ui, d.body, project.text());
     // O ClearType (o `text_antialias`), desligado por padrão.
@@ -554,6 +564,7 @@ pub fn project_options(ui: &mut Ui, project: &Project, ide_locale: &str, on_ok: 
             };
             p.single_instance_name = text_of(ui, single_name).trim().to_string();
             p.allow_screen_capture = ui.get::<CheckBox>(screen_capture).is_some_and(|c| c.checked);
+            p.system_roots = ui.get::<CheckBox>(system_roots).is_some_and(|c| c.checked);
             p.render = Some(render_value(ui, &render));
             // Sem `text` no arquivo e nada mudado, continua sem (antes, aplicar gravava o padrão).
             let text = text_value(ui, &text_modes);
@@ -877,7 +888,12 @@ pub fn appearance(
         put(ui, p, 14.0, 138.0, 396.0, 6.0);
         let _ = ui.set_prop(p, "value", 45.0);
     }
-    let update_preview = move |ui: &mut Ui| {
+    // A herança de um tema do projeto (`"base"`): "app → marca → Aylis Dark".
+    let inheritance = ui.add(Label::new(""), preview);
+    ui.control_mut(inheritance).unwrap().set_rect(14.0, 154.0, 396.0, 22.0);
+    ui.control_mut(inheritance).unwrap().set_visible(false);
+    let project_files = aylis_project::Files::Dir(project.dir());
+    let update_preview = Rc::new(move |ui: &mut Ui| {
         let fam = combo_text(ui, family);
         // Pela posição (o item 1 é "Escuro"): o texto vem traduzido na tela.
         let dark = ui.get::<ComboBox>(mode).is_some_and(|c| c.item_index == 1);
@@ -892,9 +908,24 @@ pub fn appearance(
                 let _ = ui.set_prop(preview, "theme", "");
             }
         }
-    };
+        let text = fam.ends_with(".json").then(|| match aylis_project::theme_inheritance(&project_files, &fam) {
+            Ok(chain) if chain.is_empty() => String::new(),
+            Ok(chain) => {
+                let own = aylis_json::ThemeBase::File(fam.clone());
+                let names: Vec<&str> = std::iter::once(own.label()).chain(chain.iter().map(aylis_json::ThemeBase::label)).collect();
+                ui.tr("Herança: {0}").replace("{0}", &names.join(" → "))
+            }
+            Err(e) => format!("⚠ {e}"),
+        });
+        let text = text.unwrap_or_default();
+        let _ = ui.set_prop(inheritance, "text", text.as_str());
+        if let Some(c) = ui.control_mut(inheritance) {
+            c.set_visible(!text.is_empty());
+        }
+    });
     update_preview(ui);
-    ui.on(family, "on_change", move |ui, _, _| update_preview(ui));
+    let again = update_preview.clone();
+    ui.on(family, "on_change", move |ui, _, _| again(ui));
     ui.on(mode, "on_change", move |ui, _, _| update_preview(ui));
 
     // Linhas da mistura: classe, tema e remover.

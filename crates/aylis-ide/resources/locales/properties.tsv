@@ -549,6 +549,7 @@ allowed_navigation	Navegação permitida	Allowed navigation	Navegación permitid
 allowed_origins	Origens permitidas	Allowed origins	Orígenes permitidos	Origines autorisées	Erlaubte Ursprünge	Разрешённые источники	允许的来源	許可するオリジン	المصادر المسموحة	অনুমোদিত উৎস	अनुमत स्रोत	Asal yang diizinkan
 max_document_size	Tamanho máximo do documento (MB)	Max document size (MB)	Tamaño máximo del documento (MB)	Taille maximale du document (Mo)	Maximale Dokumentgröße (MB)	Макс. размер документа (МБ)	文档最大大小 (MB)	文書の最大サイズ (MB)	الحجم الأقصى للمستند (ميغابايت)	নথির সর্বোচ্চ আকার (MB)	दस्तावेज़ का अधिकतम आकार (MB)	Ukuran dokumen maksimum (MB)
 max_pixels	Máximo de megapixels por página	Max megapixels per page	Máximo de megapíxeles por página	Mégapixels max. par page	Max. Megapixel pro Seite	Макс. мегапикселей на страницу	每页最大百万像素	ページあたりの最大メガピクセル	الحد الأقصى للميغابكسل لكل صفحة	প্রতি পৃষ্ঠায় সর্বোচ্চ মেগাপিক্সেল	प्रति पृष्ठ अधिकतम मेगापिक्सेल	Megapiksel maksimum per halaman
+async_load	Carregar em segundo plano	Load in the background	Cargar en segundo plano	Charger en arrière-plan	Im Hintergrund laden	Загружать в фоне	后台加载	バックグラウンドで読み込む	التحميل في الخلفية	পটভূমিতে লোড করুন	पृष्ठभूमि में लोड करें	Muat di latar belakang
 sandbox	Restrições do iframe (sandbox)	Iframe restrictions (sandbox)	Restricciones del iframe (sandbox)	Restrictions de l'iframe (sandbox)	Iframe-Einschränkungen (Sandbox)	Ограничения iframe (sandbox)	iframe 限制 (sandbox)	iframe の制限 (sandbox)	قيود iframe (sandbox)	iframe সীমাবদ্ধতা (sandbox)	iframe प्रतिबंध (sandbox)	Batasan iframe (sandbox)
 sensitive	Dado pessoal (LGPD: mascarado nas gravações)	Sensitive (personal data)	Dato personal (LGPD)	Donnée personnelle (RGPD)	Personenbezogene Daten (DSGVO)	Персональные данные	个人数据	個人データ	بيانات شخصية	ব্যক্তিগত তথ্য	व्यक्तिगत डेटा	Data pribadi
 field_sensitive	Campo com dado pessoal (do Field)	Field is sensitive	Campo con dato personal	Champ avec donnée personnelle	Feld mit personenbezogenen Daten	Поле с персональными данными	字段含个人数据	個人データのフィールド	حقل ببيانات شخصية	ব্যক্তিগত তথ্যের ফিল্ড	व्यक्तिगत डेटा वाला फ़ील्ड	Kolom data pribadi
@@ -838,3 +839,46 @@ color_gain_red	Ganho (vermelho)	Gain (red)	Ganancia (rojo)	Gain (rouge)	Gain (Ro
 color_gain_green	Ganho (verde)	Gain (green)	Ganancia (verde)	Gain (vert)	Gain (Grün)	Усиление (зелёный)	增益（绿）	ゲイン（緑）	الكسب (الأخضر)	গেইন (সবুজ)	गेन (हरा)	Gain (hijau)
 color_gain_blue	Ganho (azul)	Gain (blue)	Ganancia (azul)	Gain (bleu)	Gain (Blau)	Усиление (синий)	增益（蓝）	ゲイン（青）	الكسب (الأزرق)	গেইন (নীল)	गेन (नीला)	Gain (biru)
 scroll_gutter	Reservar a faixa das barras	Reserve scrollbar space	Reservar el espacio de las barras	Réserver la place des barres	Platz für Bildlaufleisten reservieren	Резервировать место для полос прокрутки	为滚动条保留空间	スクロールバーの場所を確保	حجز مساحة أشرطة التمرير	স্ক্রলবারের জায়গা রাখা	स्क्रॉलबार के लिए जगह रखें	Sediakan ruang bilah gulir
+accepts_files	Aceita arquivos	Accepts files	Acepta archivos	Accepte les fichiers	Akzeptiert Dateien	Принимает файлы	接受文件	ファイルを受け付ける	يقبل الملفات	ফাইল গ্রহণ করে	फ़ाइलें स्वीकार करे	Menerima berkas
+auto_width	Largura automática	Auto width	Ancho automático	Largeur automatique	Automatische Breite	Автоширина	自动宽度	自動幅	عرض تلقائي	স্বয়ংক্রিয় প্রস্থ	स्वचालित चौड़ाई	Lebar otomatis
+captures_zoom_wheel	Captura o Ctrl+roda	Captures Ctrl+wheel	Captura Ctrl+rueda	Capture Ctrl+molette	Fängt Strg+Mausrad	Перехватывает Ctrl+колесо	捕获 Ctrl+滚轮	Ctrl+ホイールを取得	يلتقط Ctrl+العجلة	Ctrl+চাকা ধরে	Ctrl+व्हील पकड़े	Menangkap Ctrl+roda
+hover_card	Cartão ao passar o mouse	Hover card	Tarjeta al pasar el ratón	Carte au survol	Hover-Karte	Карточка при наведении	悬停卡片	ホバーカード	بطاقة عند التمرير	হোভার কার্ড	होवर कार्ड	Kartu saat diarahkan
+hover_delay	Atraso do cartão (ms)	Hover delay (ms)	Retardo de la tarjeta (ms)	Délai de survol (ms)	Hover-Verzögerung (ms)	Задержка наведения (мс)	悬停延迟（毫秒）	ホバーの遅延（ミリ秒）	تأخير التمرير (مللي ثانية)	হোভার বিলম্ব (মি.সে.)	होवर विलंब (मि.से.)	Jeda arahkan (md)
+idle_threshold	Limite de inatividade (s)	Idle threshold (s)	Umbral de inactividad (s)	Seuil d'inactivité (s)	Leerlaufschwelle (s)	Порог бездействия (с)	空闲阈值（秒）	アイドルのしきい値（秒）	حد الخمول (ث)	নিষ্ক্রিয়তার সীমা (সে.)	निष्क्रियता सीमा (से.)	Ambang diam (dtk)
+reduced_motion	Menos animação	Reduced motion	Menos animación	Animations réduites	Reduzierte Bewegung	Меньше анимации	减少动画	アニメーションを減らす	تقليل الحركة	কম অ্যানিমেশন	कम एनिमेशन	Kurangi animasi
+theme_mode	Modo do tema	Theme mode	Modo del tema	Mode du thème	Designmodus	Режим темы	主题模式	テーマモード	وضع السمة	থিম মোড	थीम मोड	Mode tema
+initials	Iniciais	Initials	Iniciales	Initiales	Initialen	Инициалы	首字母	イニシャル	الأحرف الأولى	আদ্যক্ষর	आद्याक्षर	Inisial
+microphone	Microfone	Microphone	Micrófono	Microphone	Mikrofon	Микрофон	麦克风	マイク	الميكروفون	মাইক্রোফোন	माइक्रोफ़ोन	Mikrofon
+record_audio	Gravar o som	Record audio	Grabar audio	Enregistrer le son	Ton aufnehmen	Записывать звук	录制声音	音声を録音	تسجيل الصوت	শব্দ রেকর্ড	ध्वनि रिकॉर्ड करें	Rekam suara
+highlight_words	Palavras destacadas	Highlighted words	Palabras resaltadas	Mots surlignés	Hervorgehobene Wörter	Выделенные слова	高亮单词	強調する語	كلمات مميزة	হাইলাইট করা শব্দ	हाइलाइट शब्द	Kata yang disorot
+suggest_triggers	Gatilhos de sugestão	Suggestion triggers	Disparadores de sugerencias	Déclencheurs de suggestions	Vorschlagsauslöser	Триггеры подсказок	建议触发字符	候補のトリガー	مشغلات الاقتراح	প্রস্তাবের ট্রিগার	सुझाव ट्रिगर	Pemicu saran
+load_more_at	Carregar mais em	Load more at	Cargar más en	Charger plus à	Mehr laden bei	Подгружать у	在此加载更多	追加読み込みの位置	تحميل المزيد عند	আরও লোড করুন	और लोड करें	Muat lagi di
+measure_items	Medir os itens	Measure items	Medir los elementos	Mesurer les éléments	Elemente messen	Измерять элементы	测量项目	項目を測る	قياس العناصر	আইটেম মাপুন	आइटम मापें	Ukur item
+group_icons	Ícones dos grupos	Group icons	Iconos de los grupos	Icônes des groupes	Gruppensymbole	Значки групп	分组图标	グループのアイコン	أيقونات المجموعات	গ্রুপের আইকন	समूह आइकन	Ikon grup
+hidden_groups	Grupos escondidos	Hidden groups	Grupos ocultos	Groupes masqués	Ausgeblendete Gruppen	Скрытые группы	隐藏的分组	非表示のグループ	المجموعات المخفية	লুকানো গ্রুপ	छिपे समूह	Grup tersembunyi
+hide_unsupported	Esconder os sem suporte	Hide unsupported	Ocultar los no compatibles	Masquer les non pris en charge	Nicht unterstützte ausblenden	Скрывать неподдерживаемые	隐藏不支持的	非対応を隠す	إخفاء غير المدعوم	অসমর্থিত লুকান	असमर्थित छिपाएँ	Sembunyikan yang tak didukung
+max_results	Máximo de resultados	Max results	Máximo de resultados	Résultats max.	Max. Ergebnisse	Макс. результатов	最多结果数	最大結果数	الحد الأقصى للنتائج	সর্বোচ্চ ফলাফল	अधिकतम परिणाम	Hasil maks.
+fill_rows	Linhas preenchem a altura	Fill rows	Filas llenan el alto	Lignes remplissent la hauteur	Zeilen füllen	Заполнять строки	行填满高度	行で高さを埋める	ملء الصفوف	সারি পূরণ	पंक्तियाँ भरें	Isi baris
+min_row_height	Altura mínima da linha	Min row height	Alto mínimo de fila	Hauteur min. de ligne	Min. Zeilenhöhe	Мин. высота строки	最小行高	最小行高	أدنى ارتفاع للصف	সারির সর্বনিম্ন উচ্চতা	न्यूनतम पंक्ति ऊँचाई	Tinggi baris min.
+highlight_mode	Modo de destaque	Highlight mode	Modo de resaltado	Mode de surlignage	Hervorhebungsmodus	Режим выделения	高亮模式	強調モード	وضع التمييز	হাইলাইট মোড	हाइलाइट मोड	Mode sorot
+dark_filter	Filtro escuro	Dark filter	Filtro oscuro	Filtre sombre	Dunkelfilter	Тёмный фильтр	暗色滤镜	ダークフィルター	مرشح داكن	ডার্ক ফিল্টার	डार्क फ़िल्टर	Filter gelap
+layers	Camadas	Layers	Capas	Calques	Ebenen	Слои	图层	レイヤー	الطبقات	স্তর	परतें	Lapisan
+lines	Linhas	Lines	Líneas	Lignes	Linien	Линии	线条	線	الخطوط	রেখা	रेखाएँ	Garis
+code_header	Faixa do código	Code header	Cabecera del código	En-tête du code	Code-Kopfzeile	Заголовок кода	代码标题栏	コードのヘッダー	ترويسة الكود	কোডের হেডার	कोड हेडर	Header kode
+code_max_height	Altura máxima do código	Code max height	Alto máximo del código	Hauteur max. du code	Max. Codehöhe	Макс. высота кода	代码最大高度	コードの最大高さ	أقصى ارتفاع للكود	কোডের সর্বোচ্চ উচ্চতা	कोड की अधिकतम ऊँचाई	Tinggi maks. kode
+code_open	Blocos abertos	Open blocks	Bloques abiertos	Blocs ouverts	Geöffnete Blöcke	Открытые блоки	展开的代码块	開いたブロック	الكتل المفتوحة	খোলা ব্লক	खुले ब्लॉक	Blok terbuka
+code_previews	Prévias do código	Code previews	Vistas previas del código	Aperçus du code	Code-Vorschauen	Предпросмотр кода	代码预览	コードのプレビュー	معاينات الكود	কোডের প্রিভিউ	कोड पूर्वावलोकन	Pratinjau kode
+code_raw	Blocos como código	Blocks as code	Bloques como código	Blocs en code	Blöcke als Code	Блоки как код	以代码显示的块	コード表示のブロック	كتل ككود	কোড হিসেবে ব্লক	कोड के रूप में ब्लॉक	Blok sebagai kode
+code_renderers	Desenhistas de bloco	Block renderers	Dibujantes de bloque	Rendus de bloc	Block-Renderer	Отрисовщики блоков	代码块渲染器	ブロックの描画	مُصيِّرات الكتل	ব্লক রেন্ডারার	ब्लॉक रेंडरर	Perender blok
+code_scroll	Rolar o código de lado	Scroll code sideways	Desplazar el código	Défilement horizontal du code	Code seitlich scrollen	Горизонтальная прокрутка кода	代码横向滚动	コードを横にスクロール	تمرير الكود أفقيًا	কোড পাশে স্ক্রল	कोड को बगल में स्क्रॉल	Gulir kode ke samping
+selectable	Selecionável	Selectable	Seleccionable	Sélectionnable	Auswählbar	Выделяемый	可选择	選択可能	قابل للتحديد	নির্বাচনযোগ্য	चयन योग्य	Dapat dipilih
+spans	Trechos com estilo	Styled spans	Fragmentos con estilo	Segments stylés	Formatierte Abschnitte	Стилизованные фрагменты	带样式的片段	スタイル付きの範囲	مقاطع منسقة	স্টাইলযুক্ত অংশ	शैलीबद्ध अंश	Bagian bergaya
+captions	Textos dos botões	Button captions	Textos de los botones	Libellés des boutons	Schaltflächentexte	Надписи кнопок	按钮文字	ボタンの文字	نصوص الأزرار	বোতামের লেখা	बटन के पाठ	Teks tombol
+show_icon	Mostrar o ícone	Show icon	Mostrar el icono	Afficher l'icône	Symbol anzeigen	Показывать значок	显示图标	アイコンを表示	إظهار الأيقونة	আইকন দেখান	आइकन दिखाएँ	Tampilkan ikon
+channels	Canais	Channels	Canales	Canaux	Kanäle	Каналы	声道	チャンネル	القنوات	চ্যানেল	चैनल	Kanal
+inputs	Campos	Inputs	Campos	Champs	Eingabefelder	Поля ввода	输入框	入力欄	الحقول	ইনপুট	इनपुट	Isian
+badge_description	Descrição do selo	Badge description	Descripción de la insignia	Description du badge	Badge-Beschreibung	Описание значка	徽标说明	バッジの説明	وصف الشارة	ব্যাজের বিবরণ	बैज विवरण	Deskripsi lencana
+register_mode	Modo de registro	Register mode	Modo de registro	Mode d'enregistrement	Registrierungsmodus	Режим регистрации	注册模式	登録モード	وضع التسجيل	নিবন্ধন মোড	पंजीकरण मोड	Mode pendaftaran
+available_version	Versão disponível	Available version	Versión disponible	Version disponible	Verfügbare Version	Доступная версия	可用版本	利用可能なバージョン	الإصدار المتاح	উপলব্ধ সংস্করণ	उपलब्ध संस्करण	Versi tersedia
+current_version	Versão atual	Current version	Versión actual	Version actuelle	Aktuelle Version	Текущая версия	当前版本	現在のバージョン	الإصدار الحالي	বর্তমান সংস্করণ	वर्तमान संस्करण	Versi saat ini
+manifest_url	Endereço do manifesto	Manifest URL	URL del manifiesto	URL du manifeste	Manifest-URL	URL манифеста	清单地址	マニフェストの URL	عنوان البيان	ম্যানিফেস্টের ঠিকানা	मैनिफ़ेस्ट का पता	URL manifes

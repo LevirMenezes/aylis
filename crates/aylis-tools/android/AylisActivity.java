@@ -38,7 +38,7 @@ public class AylisActivity extends NativeActivity {
     static native void nativeKey(int keyCode);
     /** Eventos do WebView: kind 0 = carregou, 1 = vai navegar, 2 = mensagem da página. */
     static native void nativeWebEvent(long id, int kind, String text);
-    static native void nativeNotification(long component, String action);
+    static native void nativeNotification(long component, String action, int id, String tag, String path);
     /** Resposta do seletor de documentos: os caminhos (ou URIs, ao salvar) separados por \n; vazio = cancelou. */
     static native void nativeFilesPicked(long request, String paths);
     /** Resposta da biometria: 0 confirmou, 1 cancelou, 2 falhou (com o motivo). */
@@ -2709,17 +2709,23 @@ public class AylisActivity extends NativeActivity {
         }
         if (intent != null && intent.hasExtra("aylis.component")) {
             String action = intent.getStringExtra("aylis.action");
-            nativeNotification(intent.getLongExtra("aylis.component", 0), action == null ? "" : action);
+            String tag = intent.getStringExtra("aylis.tag");
+            String path = intent.getStringExtra("aylis.path");
+            nativeNotification(intent.getLongExtra("aylis.component", 0), action == null ? "" : action,
+                intent.getIntExtra("aylis.id", 0), tag == null ? "" : tag, path == null ? "" : path);
         } else if (intent != null) {
             deliver(intent);
         }
     }
 
-    private android.app.PendingIntent notificationIntent(int request, long component, String action) {
+    private android.app.PendingIntent notificationIntent(int request, long component, String action, int id, String tag, String path) {
         android.content.Intent intent = new android.content.Intent(this, AylisActivity.class);
         intent.setFlags(android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP | android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP);
         intent.putExtra("aylis.component", component);
         intent.putExtra("aylis.action", action);
+        intent.putExtra("aylis.id", id);
+        intent.putExtra("aylis.tag", tag == null ? "" : tag);
+        intent.putExtra("aylis.path", path == null ? "" : path);
         intent.setAction("aylis.notification." + request);
         return android.app.PendingIntent.getActivity(this, request, intent,
             android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE);
@@ -2732,7 +2738,7 @@ public class AylisActivity extends NativeActivity {
     public void showNotification(final int id, final String channel, final String channelName, final int importance,
             final String title, final String text, final byte[] png, final boolean big,
             final String[] actionIds, final String[] actionTitles, final boolean ongoing, final int progress, final long component,
-            final boolean fullScreen) {
+            final boolean fullScreen, final String tag, final String path) {
         Runnable post = new Runnable() {
             @Override
             public void run() {
@@ -2745,7 +2751,7 @@ public class AylisActivity extends NativeActivity {
                     .setContentText(text)
                     .setOngoing(ongoing)
                     .setAutoCancel(!ongoing)
-                    .setContentIntent(notificationIntent(id * 16, component, ""));
+                    .setContentIntent(notificationIntent(id * 16, component, "", id, tag, path));
                 if (png != null && png.length > 0) {
                     android.graphics.Bitmap bmp = android.graphics.BitmapFactory.decodeByteArray(png, 0, png.length);
                     if (bmp != null) {
@@ -2763,13 +2769,13 @@ public class AylisActivity extends NativeActivity {
                 }
                 if (fullScreen) {
                     // Por cima de tudo (a tela de bloqueio também): uma ligação, um alarme.
-                    android.app.PendingIntent full = notificationIntent(id * 16 + 15, component, "");
+                    android.app.PendingIntent full = notificationIntent(id * 16 + 15, component, "", id, tag, path);
                     b.setFullScreenIntent(full, true).setCategory(android.app.Notification.CATEGORY_CALL);
                 }
                 for (int i = 0; i < actionIds.length && i < 3; i++) {
                     b.addAction(new android.app.Notification.Action.Builder(
                         android.graphics.drawable.Icon.createWithResource(AylisActivity.this, android.R.drawable.ic_menu_send),
-                        actionTitles[i], notificationIntent(id * 16 + 1 + i, component, actionIds[i])).build());
+                        actionTitles[i], notificationIntent(id * 16 + 1 + i, component, actionIds[i], id, tag, path)).build());
                 }
                 manager.notify(id, b.build());
             }
@@ -2790,6 +2796,12 @@ public class AylisActivity extends NativeActivity {
     public void cancelNotification(int id) {
         android.app.NotificationManager manager = (android.app.NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
         manager.cancel(id);
+    }
+
+    /** Tira todas as notificações do app (o cancel_all da Notification). */
+    public void cancelAllNotifications() {
+        android.app.NotificationManager manager = (android.app.NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        manager.cancelAll();
     }
 
     /**

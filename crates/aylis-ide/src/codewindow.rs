@@ -2307,16 +2307,16 @@ pub fn edit_text(ui: &mut Ui, file: &Path, old: &str, new: &str, all: bool) -> R
             return Err(format!("{} é somente leitura (código gerado pela IDE: mude o form, e o Gerar código refaz)", file.display()));
         }
         let whole = m.text.contents().into_owned();
-        let starts: Vec<usize> = whole.match_indices(old).map(|(i, _)| i).collect();
-        match (starts.len(), all) {
+        let found = find_ignoring_cr(&whole, old);
+        match (found.len(), all) {
             (0, _) => return Err("`old` não aparece no arquivo (o texto do editor, com o que ainda não foi salvo; leia com read_code)".into()),
             (n, false) if n > 1 => return Err(format!("`old` aparece {n} vezes: ponha mais linhas em volta para ser único, ou use `all`")),
             _ => {}
         }
         let chars = |byte: usize| whole[..byte].chars().count();
-        let old_chars = old.chars().count();
-        let line = whole[..starts[0]].matches('\n').count() + 1;
-        let edits: Vec<(usize, usize, String)> = starts.iter().map(|&b| (chars(b), chars(b) + old_chars, new.to_string())).collect();
+        let line = whole[..found[0].0].matches('\n').count() + 1;
+        // O `new` entra com a quebra da linha trocada: num fonte CRLF, as linhas novas também.
+        let edits: Vec<(usize, usize, String)> = found.iter().map(|&(a, b)| (chars(a), chars(b), with_line_ending(new, crlf_at(&whole, a)))).collect();
         let count = edits.len();
         let read_only = std::mem::replace(&mut m.read_only, false);
         m.apply_edits(edits, now);
@@ -2327,6 +2327,56 @@ pub fn edit_text(ui: &mut Ui, file: &Path, old: &str, new: &str, all: bool) -> R
     ui.fire(memo, "on_change", &aylis_core::EventArgs::Value(text.into()));
     ui.request_repaint();
     Ok(result)
+}
+
+/// A quebra de linha de um texto, como o `read_code` informa: `"crlf"`, `"lf"` (também sem
+/// quebra nenhuma) ou `"mixed"`.
+pub fn line_ending(text: &str) -> &'static str {
+    let crlf = text.matches("\r\n").count();
+    let lf = text.matches('\n').count() - crlf;
+    match (crlf, lf) {
+        (0, _) => "lf",
+        (_, 0) => "crlf",
+        _ => "mixed",
+    }
+}
+
+/// Onde `old` aparece em `text` (bytes de começo e fim), com `\r\n` e `\n` valendo o mesmo: o
+/// agente lê o texto com `\n` (`read_code`), e o editor guarda o fonte CRLF como veio do disco.
+/// O fim de um trecho que acaba antes de uma quebra fica antes do `\r`, que continua no arquivo.
+fn find_ignoring_cr(text: &str, old: &str) -> Vec<(usize, usize)> {
+    if !text.contains('\r') && !old.contains('\r') {
+        return text.match_indices(old).map(|(i, s)| (i, i + s.len())).collect();
+    }
+    // As posições (no texto sem eles) dos `\r` tirados; a posição p no texto sem eles é
+    // p + (quantos foram tirados antes de p) no original.
+    let mut removed = Vec::new();
+    let mut plain = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find("\r\n") {
+        plain.push_str(&rest[..i]);
+        removed.push(plain.len());
+        rest = &rest[i + 1..];
+    }
+    plain.push_str(rest);
+    let original = |p: usize| p + removed.partition_point(|&q| q < p);
+    let old = old.replace("\r\n", "\n");
+    plain.match_indices(&old).map(|(i, s)| (original(i), original(i + s.len()))).collect()
+}
+
+/// A linha de `text` que contém o byte `at` termina com CRLF. A última linha, sem quebra, segue a
+/// maioria do arquivo.
+fn crlf_at(text: &str, at: usize) -> bool {
+    match text[at..].find('\n') {
+        Some(i) => text[..at + i].ends_with('\r'),
+        None => text.matches("\r\n").count() * 2 > text.matches('\n').count(),
+    }
+}
+
+/// `text` com as quebras do arquivo: `\r\n` com `crlf`, `\n` sem.
+fn with_line_ending(text: &str, crlf: bool) -> String {
+    let lf = text.replace("\r\n", "\n");
+    if crlf { lf.replace('\n', "\r\n") } else { lf }
 }
 
 /// Abre o arquivo com o cursor numa posição do LSP (linha a partir de 0, coluna UTF-16).

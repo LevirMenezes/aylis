@@ -151,6 +151,10 @@
           "arquivo": "componentes/AutoComplete.md"
         },
         {
+          "titulo": "BlockEditor",
+          "arquivo": "componentes/BlockEditor.md"
+        },
+        {
           "titulo": "Button",
           "arquivo": "componentes/Button.md"
         },
@@ -691,6 +695,10 @@
           "arquivo": "componentes/TrayIcon.md"
         },
         {
+          "titulo": "Updater",
+          "arquivo": "componentes/Updater.md"
+        },
+        {
           "titulo": "UrlScheme",
           "arquivo": "componentes/UrlScheme.md"
         },
@@ -1125,6 +1133,10 @@
         {
           "titulo": "LoftyTagsProvider",
           "arquivo": "componentes/LoftyTagsProvider.md"
+        },
+        {
+          "titulo": "OfficeConverter",
+          "arquivo": "componentes/OfficeConverter.md"
         },
         {
           "titulo": "TileServerProvider",

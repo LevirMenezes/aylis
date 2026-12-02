@@ -47,7 +47,7 @@ pub use reload::{ReloadReport, reload};
 pub use schema::{catalog, catalog_enums_test, class_info, schema};
 /// O JSON (o acesso tipado gerado em Rust lê os registros com ele).
 pub use serde_json;
-pub use theme::{load_theme, save_theme, theme_from_value, theme_to_value};
+pub use theme::{ThemeBase, load_theme, load_theme_with, save_theme, theme_base, theme_chain, theme_dependencies, theme_from_value, theme_to_value};
 
 /// Versão do formato gravada em `"aylis"`.
 pub const FORMAT_VERSION: u64 = 1;

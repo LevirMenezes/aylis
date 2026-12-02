@@ -9,7 +9,7 @@ use std::cell::{Cell, RefCell};
 
 use aylis_core::{
     Brush, Canvas, Color, Component, ComponentId, ControlBase, CursorShape, EventArgs, EventCtx, FontWeight, Image, Key, KeyEvent,
-    PaintCtx, Path, PointF, PointerButton, PointerEvent, PropEnum, RectF, Stroke, TextAlign, Trimming,
+    PaintCtx, Path, PointF, PointerButton, PointerEvent, PropEnum, PropInfo, PropKind, PropValue, RectF, Stroke, TextAlign, Trimming,
     properties,
 };
 
@@ -42,13 +42,16 @@ pub struct IconView {
     pub icon: String,
     /// A cor do ícone; vazio: a do texto do tema (ou a da variante).
     pub color: Option<Color>,
+    /// A espessura do traço dos ícones de contorno, na grade do ícone (2 é a dos ícones do
+    /// Aylis, na grade de 24); 0: a do ícone (a do pacote, ou `size / 12`).
+    pub stroke_width: f32,
 }
 
 impl Default for IconView {
     fn default() -> Self {
         let mut base = ControlBase::new(24.0, 24.0);
         base.set_hit_test(false);
-        Self { base, icon: "star".into(), color: None }
+        Self { base, icon: "star".into(), color: None, stroke_width: 0.0 }
     }
 }
 
@@ -69,12 +72,38 @@ impl Component for IconView {
     properties! {
         icon: String => "Appearance",
         color: Option<Color> => "Appearance",
+        stroke_width: f32 => "Appearance",
     }
 
     fn paint(&self, canvas: &mut dyn Canvas, ctx: &PaintCtx<'_>) {
         let token = tone(ctx.variant(), "");
         let color = self.color.unwrap_or_else(|| if token.is_empty() { ctx.style.text } else { ctx.theme.color(token) });
-        ctx.draw_icon(canvas, &self.icon, ctx.rect, color);
+        ctx.draw_icon_width(canvas, &self.icon, ctx.rect, color, self.stroke_width.max(0.0));
+    }
+
+    fn methods(&self) -> &'static [aylis_core::MethodInfo] {
+        use aylis_core::{MethodInfo, PropKind};
+        const METHODS: &[MethodInfo] = &[
+            // `Ui::icon_rgba`: os pixels RGBA (lado × lado) em base64.
+            MethodInfo::new("icon_rgba", &[PropKind::String, PropKind::Color, PropKind::Int], Some(PropKind::String)).params(&["name", "color", "side"]),
+        ];
+        METHODS
+    }
+
+    /// `icon_rgba(name, color, side)`: um ícone qualquer (não só o deste controle) em pixels
+    /// RGBA, `side` × `side`, em base64 ([`Ui::icon_rgba`](aylis_core::Ui::icon_rgba)); pelo
+    /// protocolo, é como o backend pega o ícone para a bandeja ou uma notificação.
+    fn invoke(&mut self, ctx: &mut EventCtx<'_>, method: &str, args: &[aylis_core::PropValue]) -> Result<aylis_core::PropValue, String> {
+        match method {
+            "icon_rgba" => {
+                let name = args.first().and_then(|v| v.to_str().ok()).ok_or("icon_rgba pede o nome do ícone, a cor e o lado")?;
+                let color = args.get(1).and_then(|v| v.to_color().ok()).ok_or("icon_rgba: cor inválida")?;
+                let side = args.get(2).and_then(|v| v.to_i64().ok()).filter(|s| *s > 0 && *s <= u32::MAX as i64).ok_or("icon_rgba: lado inválido")?;
+                let rgba = ctx.ui.icon_rgba(name, color, side as u32).ok_or_else(|| format!("icon_rgba: o ícone '{name}' não existe, ou sem o desenho fora da tela"))?;
+                Ok(aylis_core::PropValue::String(aylis_core::image::encode_base64(&rgba)))
+            }
+            _ => Err(format!("método desconhecido: {method}")),
+        }
     }
 }
 
@@ -365,6 +394,62 @@ impl PropEnum for Presence {
     }
 }
 
+/// Quantas iniciais o avatar mostra sem foto.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AvatarInitials {
+    /// A primeira do primeiro e a do último nome (`Ana Souza` → `AS`).
+    #[default]
+    Two,
+    /// Só a do primeiro nome (`Ana Souza` → `A`).
+    One,
+}
+
+impl PropEnum for AvatarInitials {
+    const NAMES: &'static [&'static str] = &["two", "one"];
+    fn from_index(index: usize) -> Option<Self> {
+        [Self::Two, Self::One].get(index).copied()
+    }
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// O primeiro grafema de uma palavra, inteiro: a letra com os acentos que vêm depois
+/// (`e` + U+0301), o emoji com o tom de pele, o seletor de variação e as partes unidas por ZWJ,
+/// e a bandeira (dois indicadores regionais). A letra vai em maiúscula.
+fn first_grapheme(word: &str) -> String {
+    let mut chars = word.chars().peekable();
+    let Some(first) = chars.next() else { return String::new() };
+    let mut out: String = first.to_uppercase().collect();
+    let regional = |c: char| ('\u{1F1E6}'..='\u{1F1FF}').contains(&c);
+    let extends = |c: char| {
+        matches!(c as u32,
+            0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F
+            | 0xFE00..=0xFE0F | 0xE0100..=0xE01EF | 0x1F3FB..=0x1F3FF | 0xE0020..=0xE007F | 0x200C)
+    };
+    if regional(first) {
+        if let Some(c) = chars.next().filter(|c| regional(*c)) {
+            out.push(c);
+        }
+        return out;
+    }
+    while let Some(&c) = chars.peek() {
+        if extends(c) {
+            out.push(c);
+            chars.next();
+        } else if c == '\u{200D}' {
+            out.push(c);
+            chars.next();
+            if let Some(next) = chars.next() {
+                out.push(next);
+            }
+        } else {
+            break;
+        }
+    }
+    out
+}
+
 /// Foto ou iniciais de uma pessoa, redondo (ou quadrado arredondado com a variante
 /// `square`), com a presença no canto. Sem foto, as iniciais de `display_name` sobre uma cor
 /// tirada do próprio nome (a mesma pessoa tem sempre a mesma cor).
@@ -376,6 +461,8 @@ pub struct Avatar {
     pub image: String,
     /// A bolinha de presença no canto: online, ausente, ocupado ou offline; `none`: sem bolinha.
     pub presence: Presence,
+    /// Quantas iniciais sem foto: `two` (a do primeiro e a do último nome) ou `one`.
+    pub initials: AvatarInitials,
     picture: Option<Image>,
     loaded: RefCell<Option<(String, Option<Image>)>>,
 }
@@ -389,6 +476,7 @@ impl Default for Avatar {
             display_name: "Aylis".into(),
             image: String::new(),
             presence: Presence::None,
+            initials: AvatarInitials::Two,
             picture: None,
             loaded: RefCell::new(None),
         }
@@ -423,14 +511,28 @@ impl Avatar {
         self.picture = picture;
     }
 
-    /// As iniciais: primeira letra do primeiro e do último nome.
+    /// As iniciais: o primeiro grafema do primeiro e do último nome (`one`: só o do primeiro).
     pub fn initials(&self) -> String {
         let words: Vec<&str> = self.display_name.split_whitespace().collect();
-        let first = |w: &str| w.chars().next().map(|c| c.to_uppercase().collect::<String>()).unwrap_or_default();
-        match words.as_slice() {
-            [] => String::new(),
-            [one] => first(one),
-            [a, .., b] => first(a) + &first(b),
+        match (words.as_slice(), self.initials) {
+            ([], _) => String::new(),
+            ([one], _) | ([one, ..], AvatarInitials::One) => first_grapheme(one),
+            ([a, .., b], AvatarInitials::Two) => first_grapheme(a) + &first_grapheme(b),
+        }
+    }
+
+    /// Tem uma foto para mostrar: a posta por código ou a de `image` que carregou. Antes da
+    /// primeira pintura, `image` preenchido conta como foto (a carga é na pintura).
+    pub fn has_picture(&self) -> bool {
+        if self.picture.is_some() {
+            return true;
+        }
+        if self.image.is_empty() {
+            return false;
+        }
+        match self.loaded.borrow().as_ref() {
+            Some((path, image)) if *path == self.image => image.is_some(),
+            _ => true,
         }
     }
 
@@ -456,10 +558,40 @@ impl Avatar {
 impl Component for Avatar {
     leaf_control!("Avatar");
 
-    properties! {
-        display_name: String => "Appearance",
-        image: String => "Appearance",
-        presence: Presence => "Appearance",
+    // À mão (não pelo `properties!`): o `has_picture` é só de leitura.
+    fn props(&self) -> &'static [PropInfo] {
+        const PROPS: &[PropInfo] = &[
+            PropInfo::new("display_name", PropKind::String, "Appearance").rust_type("String"),
+            PropInfo::new("image", PropKind::String, "Appearance").rust_type("String"),
+            PropInfo::new("presence", PropKind::Enum(Presence::NAMES), "Appearance").rust_type("Presence"),
+            PropInfo::new("initials", PropKind::Enum(AvatarInitials::NAMES), "Appearance").rust_type("AvatarInitials"),
+            PropInfo::new("has_picture", PropKind::Bool, "Runtime").read_only().runtime().rust_type("bool"),
+        ];
+        PROPS
+    }
+
+    fn get_prop(&self, name: &str) -> Option<PropValue> {
+        Some(match name {
+            "display_name" => self.display_name.clone().into(),
+            "image" => self.image.clone().into(),
+            "presence" => PropValue::enum_value(self.presence),
+            "initials" => PropValue::enum_value(self.initials),
+            "has_picture" => self.has_picture().into(),
+            _ => return None,
+        })
+    }
+
+    fn set_prop(&mut self, name: &str, value: PropValue) -> aylis_core::Result<()> {
+        use aylis_core::prop::PropType;
+        match name {
+            "display_name" => self.display_name = String::from_value(value)?,
+            "image" => self.image = String::from_value(value)?,
+            "presence" => self.presence = Presence::from_value(value)?,
+            "initials" => self.initials = AvatarInitials::from_value(value)?,
+            "has_picture" => return Err(aylis_core::Error::ReadOnly(name.into())),
+            _ => return Err(aylis_core::Error::UnknownProperty(name.into())),
+        }
+        Ok(())
     }
 
     fn paint(&self, canvas: &mut dyn Canvas, ctx: &PaintCtx<'_>) {
@@ -1376,6 +1508,7 @@ pub fn hotkey_text(event: &KeyEvent) -> Option<String> {
         Key::Tab => "Tab".into(),
         Key::Backspace => "Backspace".into(),
         Key::Delete => "Delete".into(),
+        Key::ContextMenu => "Menu".into(),
         Key::Shift | Key::Control | Key::Alt | Key::Meta | Key::Unknown => return None,
     };
     let m = event.modifiers;

@@ -13,6 +13,7 @@ fn log(ui: &mut Ui, id: ComponentId, event: &str) -> Rc<RefCell<Vec<String>>> {
     ui.on(id, event, move |_, _, args| {
         c.borrow_mut().push(match args {
             EventArgs::Text(t) => t.clone(),
+            EventArgs::List(l) => l.join("|"),
             other => format!("{other:?}"),
         })
     });

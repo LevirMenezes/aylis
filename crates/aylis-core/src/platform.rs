@@ -445,6 +445,15 @@ impl crate::prop::PropEnum for Biometry {
 pub trait PermissionService {
     fn state(&self, permission: Permission) -> PermissionState;
     fn request(&mut self, permissions: Vec<Permission>, done: Box<dyn FnOnce(Vec<(Permission, PermissionState)>) + Send>);
+    /// Quem negou: o usuário (`false`) ou a política da empresa (`true`). Só com o estado
+    /// `Denied`; `None` onde o sistema não diz.
+    fn denied_by_policy(&self, _permission: Permission) -> Option<bool> {
+        None
+    }
+    /// Abre a tela do sistema em que o usuário libera a permissão. `Err` onde não há.
+    fn open_settings(&mut self, _permission: Permission) -> Result<(), String> {
+        Err(crate::messages::t("As configurações de permissão não existem neste sistema."))
+    }
 }
 
 /// O tipo de biometria do aparelho.
@@ -548,7 +557,156 @@ pub struct SystemNotification {
     pub full_screen: bool,
     /// O componente que recebe `on_click` e `on_action` quando o usuário toca.
     pub component: Option<crate::ComponentId>,
+    /// O caminho do `component` (`frmPrincipal.notificacao`): volta no toque, para achar o
+    /// componente mesmo com o app aberto de novo pela notificação.
+    pub component_path: String,
+    /// O texto do app que volta no toque (`on_click`, `on_action`): qual pedido, qual conversa.
+    pub tag: String,
+    /// Os campos de texto da notificação (no Windows, o `<input>` do toast).
+    pub inputs: Vec<NotificationInput>,
+    /// O campo ao lado de cada botão: (id do botão, id do campo). No Windows, o `hint-inputId`.
+    pub action_inputs: Vec<(String, String)>,
+    /// Os botões que não abrem o app (no Windows, `activationType="background"`): o toque chega
+    /// ao app aberto, ou abre o app sem janela pelo ativador (veja [`NotificationActivation`]).
+    pub background_actions: Vec<String>,
 }
+
+/// Um campo de texto da notificação: o id (o que volta no `on_action`) e a dica.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NotificationInput {
+    pub id: String,
+    pub hint: String,
+}
+
+/// O toque numa notificação, como volta da plataforma: qual notificação (o `id` e a `tag` do
+/// app), o botão (vazio: o corpo) e os campos preenchidos. `component` é o caminho do componente
+/// que mostrou (`frmPrincipal.notificacao`): o app pode ter aberto agora, pelo toque.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NotificationActivation {
+    pub id: u32,
+    pub tag: String,
+    pub action: String,
+    pub inputs: Vec<(String, String)>,
+    pub component: String,
+    /// O número do componente neste processo (`ComponentId::to_u64`; 0: nenhum), para quem
+    /// mostra sem caminho (as ações do aparelho). Só vale com o app aberto desde que mostrou.
+    pub component_id: u64,
+    /// O botão é dos que não abrem o app (`background_actions`).
+    pub background: bool,
+}
+
+impl NotificationActivation {
+    /// O texto que vai na notificação e volta no toque (o `launch`/`arguments` do toast):
+    /// `aylis-notification?id=1&tag=..&action=..&c=..&bg=1`, com os valores codificados.
+    pub fn encode(&self) -> String {
+        let mut out = format!("aylis-notification?id={}", self.id);
+        for (key, value) in [("tag", &self.tag), ("action", &self.action), ("c", &self.component)] {
+            if !value.is_empty() {
+                out.push_str(&format!("&{key}={}", percent_encode(value)));
+            }
+        }
+        if self.component_id != 0 {
+            out.push_str(&format!("&cid={}", self.component_id));
+        }
+        if self.background {
+            out.push_str("&bg=1");
+        }
+        out
+    }
+
+    /// Lê o texto de [`encode`](Self::encode); `None` se não é de uma notificação do Aylis.
+    pub fn decode(text: &str) -> Option<Self> {
+        let query = text.strip_prefix("aylis-notification?")?;
+        let mut a = NotificationActivation::default();
+        for pair in query.split('&') {
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            let value = percent_decode(value);
+            match key {
+                "id" => a.id = value.parse().ok()?,
+                "tag" => a.tag = value,
+                "action" => a.action = value,
+                "c" => a.component = value,
+                "cid" => a.component_id = value.parse().unwrap_or(0),
+                "bg" => a.background = value == "1",
+                _ => {}
+            }
+        }
+        Some(a)
+    }
+
+    /// O registro do evento (`NotificationEvent`, em JSON): `id`, `tag`, `action` e `inputs`.
+    pub fn event_json(&self) -> String {
+        let inputs: Vec<String> = self.inputs.iter().map(|(id, value)| format!("{{\"id\":{},\"value\":{}}}", json_quote(id), json_quote(value))).collect();
+        format!(
+            "{{\"id\":{},\"tag\":{},\"action\":{},\"component\":{},\"inputs\":[{}]}}",
+            self.id,
+            json_quote(&self.tag),
+            json_quote(&self.action),
+            json_quote(&self.component),
+            inputs.join(",")
+        )
+    }
+}
+
+/// Os bytes fora de letras, números e `-._~` viram `%XX` (os valores do texto da notificação).
+fn percent_encode(text: &str) -> String {
+    text.bytes().map(|b| if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let hex = |b: u8| (b as char).to_digit(16);
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(h), Some(l)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// O identificador do app nas notificações: o `app_id` dado; vazio, o AppUserModelID do projeto
+/// (`publish.windows.app_user_model_id`); sem ele, `aylis.<nome>` derivado do nome do app.
+pub fn notification_app_id(explicit: &str, app_name: &str) -> String {
+    let explicit = explicit.trim();
+    if !explicit.is_empty() {
+        return explicit.to_string();
+    }
+    if let Some(id) = crate::providers::app_user_model_id() {
+        return id;
+    }
+    format!("aylis.{}", app_name.to_lowercase().chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>())
+}
+
+/// O CLSID do ativador das notificações do Windows para o AppUserModelID `app_id` (o
+/// `CustomActivator`): o mesmo no app e no instalador, derivado do id (dois FNV-1a de 64 bits,
+/// com os bits de versão e variante de um GUID).
+pub fn toast_activator_clsid(app_id: &str) -> u128 {
+    let fnv = |seed: u64| app_id.trim().to_lowercase().bytes().fold(seed, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    let (high, low) = (fnv(0xcbf2_9ce4_8422_2325), fnv(0x6c62_272e_07bb_0142 ^ 0x4159_4C49_53));
+    let mut value = (u128::from(high) << 64) | u128::from(low);
+    // Versão 5 (nome) e variante RFC 4122.
+    value = (value & !(0xF_u128 << 76)) | (0x5_u128 << 76);
+    value = (value & !(0x3_u128 << 62)) | (0x2_u128 << 62);
+    value
+}
+
+/// O CLSID como o registro escreve: `{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}`.
+pub fn clsid_text(clsid: u128) -> String {
+    let h = format!("{clsid:032X}");
+    format!("{{{}-{}-{}-{}-{}}}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
+}
+
+/// O argumento com que o Windows abre o app pelo ativador das notificações (o
+/// `LocalServer32`): o app parte sem janela até decidir ([`crate::Ui::fire_notification`]).
+pub const TOAST_ACTIVATED_ARG: &str = "--aylis-toast-activated";
 
 /// Importância da notificação (no Android, a do canal: som, vibração, aparecer por cima).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -578,6 +736,46 @@ pub trait NotificationService {
     fn cancel(&mut self, id: u32) -> Result<(), String> {
         let _ = id;
         Ok(())
+    }
+    /// Tira todas as notificações do app da lista.
+    fn cancel_all(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+impl crate::Ui {
+    /// Entrega o toque numa notificação: o componente que mostrou (pelo caminho) recebe
+    /// `on_click` (o corpo) ou `on_action` (um botão; quem não tem `on_action` recebe
+    /// `on_button` com o id), com o registro `NotificationEvent`. Sem o componente vivo (o form
+    /// fechou), ou com `starting` (o app abriu agora pelo toque, sem janela), o `on_notification`
+    /// de cada `ApplicationEvents` recebe o mesmo registro e pode recusar a janela: devolve se o
+    /// app abre a janela (padrão: abre, menos nos botões que não abrem o app; um handler muda com
+    /// `ui.reply("open_window", ..)` ou recusa).
+    pub fn fire_notification(&mut self, a: &NotificationActivation, starting: bool) -> bool {
+        let args = crate::EventArgs::Text(a.event_json());
+        // Pelo caminho; sem ele, pelo número (só com o app aberto desde que mostrou: aberto agora
+        // pelo toque, o número seria de outro componente).
+        let by_id = (!starting && a.component_id != 0).then(|| crate::ComponentId::from_u64(a.component_id)).filter(|&c| self.contains(c));
+        let component = Some(a.component.as_str()).filter(|p| !p.is_empty()).and_then(|p| self.find_path(p)).or(by_id);
+        if let Some(c) = component {
+            if a.action.is_empty() {
+                self.fire(c, "on_click", &args);
+            } else if !self.fire(c, "on_action", &args) {
+                self.fire(c, "on_button", &crate::EventArgs::Text(a.action.clone()));
+            }
+        }
+        let mut open = !a.background;
+        if component.is_none() || starting {
+            for app in self.components().filter(|&c| self.class_name(c) == Some("ApplicationEvents")).collect::<Vec<_>>() {
+                match self.ask(app, "on_notification", &args) {
+                    crate::question::Asked::Answered(answer) => open = !answer.is_refused() && answer.flag("open_window", open),
+                    // O backend responde depois: a janela não espera por ele.
+                    crate::question::Asked::Deferred(_) => {}
+                }
+            }
+        }
+        self.process_events();
+        open
     }
 }
 
@@ -619,6 +817,12 @@ pub trait LinkService {
     }
     /// Se o prefixo abre este app.
     fn scheme_registered(&mut self, scheme: &str) -> bool {
+        let _ = scheme;
+        false
+    }
+    /// Se o prefixo abre outro programa que ainda existe (o `register_mode = if_missing` do
+    /// `UrlScheme` não toma o lugar dele). Onde não se sabe, `false`.
+    fn scheme_taken(&mut self, scheme: &str) -> bool {
         let _ = scheme;
         false
     }
@@ -900,12 +1104,32 @@ pub trait DesktopService {
     fn set_start_with_login(&mut self, _on: bool) -> Result<(), String> {
         Err(crate::messages::t("Iniciar com o sistema não existe nesta plataforma."))
     }
+    /// Liga a abertura do app com o login com estes argumentos (cada um inteiro, sem shell), ou
+    /// desliga.
+    fn set_start_with_login_args(&mut self, on: bool, args: &[String]) -> Result<(), String> {
+        if args.is_empty() { self.set_start_with_login(on) } else { Err(crate::messages::t("Iniciar com o sistema não existe nesta plataforma.")) }
+    }
     /// Solta a trava da instância única (veja [`Ui::release_single_instance`](crate::Ui::release_single_instance)).
     fn release_single_instance(&mut self) {}
     /// O Caps Lock, o Num Lock e o Scroll Lock agora, fora de um evento de tecla (veja
     /// [`Ui::lock_keys`](crate::Ui::lock_keys)); `None`: o sistema não informa.
     fn lock_keys(&self) -> Option<crate::LockKeys> {
         None
+    }
+    /// Há quantos segundos ninguém mexe no computador, em qualquer programa (`None`: o
+    /// sistema não informa).
+    fn idle_seconds(&self) -> Option<f64> {
+        None
+    }
+    /// O "não perturbe" do sistema agora (`None`: o sistema não informa).
+    fn do_not_disturb(&self) -> Option<bool> {
+        None
+    }
+    /// Começa a arrastar `paths` para fora da janela (o arrasto do sistema: soltar no Explorer,
+    /// no e-mail). Volta quando o arrasto termina: `true` se alguém aceitou. O laço da tela
+    /// continua rodando enquanto isso (os vídeos e os timers).
+    fn drag_files(&mut self, _form: crate::ComponentId, _paths: &[String]) -> Result<bool, String> {
+        Err(crate::messages::t("Arrastar arquivos para fora não existe neste sistema."))
     }
 }
 
@@ -968,23 +1192,53 @@ impl SecondInstance {
 }
 
 impl crate::Ui {
-    /// Outra abertura do app (com `single_instance`) entregou os argumentos dela e saiu: a
+    /// Outra abertura do app (com `single_instance`) entregou os argumentos dela e saiu: o
+    /// `on_second_instance` de cada `ApplicationEvents` recebe a lista (`EventArgs::List`, cada
+    /// argumento inteiro) **antes** de a janela vir para a frente, e pode recusar (o erro do
+    /// handler, ou `ui.refuse("")`): o app que trata a abertura sem mostrar nada. Sem recusa, a
     /// janela ativa (ou a principal) vem para a frente, como o `Show` (a escondida na bandeja
-    /// também aparece), e o `on_second_instance` de cada `ApplicationEvents` recebe a lista.
-    /// Os argumentos vêm de outro processo do mesmo usuário: o app valida o que usa.
+    /// também aparece). Um handler do backend, que responde depois, não segura a janela. Os
+    /// argumentos vêm de outro processo do mesmo usuário: o app valida o que usa.
     pub fn fire_second_instance(&mut self, args: Vec<String>) {
-        if let Some(form) = self.active_form().or_else(|| self.main_form()).filter(|f| self.is_open(*f)) {
-            self.window_command(form, crate::WindowCommand::Show);
-        }
-        // Como o `on_files_drop`: a lista separada por `;` (um argumento com `;` chega
-        // inteiro só pelo `second_instance_args`).
-        let text = args.join(";");
-        self.extension::<SecondInstanceArgs>().0 = args;
+        self.extension::<SecondInstanceArgs>().0 = args.clone();
+        let list = crate::EventArgs::List(args);
+        let mut show = true;
         for app in self.components().filter(|&c| self.class_name(c) == Some("ApplicationEvents")).collect::<Vec<_>>() {
-            self.fire(app, "on_second_instance", &crate::EventArgs::Text(text.clone()));
+            if let crate::question::Asked::Answered(answer) = self.ask(app, "on_second_instance", &list) {
+                show &= !answer.is_refused();
+            }
+        }
+        if show {
+            if let Some(form) = self.active_form().or_else(|| self.main_form()).filter(|f| self.is_open(*f)) {
+                self.window_command(form, crate::WindowCommand::Show);
+            }
         }
         self.process_events();
     }
+
+    /// Na segunda abertura, a lista que vai para a primeira no lugar dos argumentos da linha
+    /// de comando (veja [`send_to_first_instance`]).
+    pub fn send_to_first_instance(&mut self, args: Vec<String>) {
+        send_to_first_instance(args);
+    }
+}
+
+/// O que a segunda abertura repassa à primeira ([`send_to_first_instance`]).
+static FIRST_INSTANCE_ARGS: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);
+
+/// A segunda abertura do app (`single_instance`) repassa `args` à primeira, no lugar dos
+/// argumentos da linha de comando: chame antes do `run` (em Rust) ou no `on_create` de um
+/// DataModule do início (o `send_to_first_instance` do `ApplicationEvents`, nas outras
+/// linguagens). Na primeira abertura, não faz nada.
+pub fn send_to_first_instance(args: Vec<String>) {
+    if let Ok(mut a) = FIRST_INSTANCE_ARGS.lock() {
+        *a = Some(args);
+    }
+}
+
+/// A lista que a segunda abertura repassa: a do [`send_to_first_instance`], se o app deu.
+pub fn first_instance_args() -> Option<Vec<String>> {
+    FIRST_INSTANCE_ARGS.lock().ok().and_then(|a| a.clone())
 }
 
 /// Os argumentos da última outra abertura do app ([`Ui::second_instance_args`](crate::Ui::second_instance_args)).
@@ -992,8 +1246,8 @@ impl crate::Ui {
 struct SecondInstanceArgs(Vec<String>);
 
 impl crate::Ui {
-    /// Os argumentos da última outra abertura do app, exatos (o `on_second_instance` os
-    /// recebe separados por `;`). Vazio antes da primeira.
+    /// Os argumentos da última outra abertura do app (os mesmos do `on_second_instance`).
+    /// Vazio antes da primeira.
     pub fn second_instance_args(&self) -> &[String] {
         self.extension_ref::<SecondInstanceArgs>().map_or(&[], |a| a.0.as_slice())
     }
@@ -1024,6 +1278,17 @@ impl crate::Ui {
     pub fn set_start_with_login(&mut self, on: bool) -> Result<(), String> {
         match self.services_mut().desktop.as_mut() {
             Some(d) => d.set_start_with_login(on),
+            None => Err(crate::messages::t("Iniciar com o sistema não existe nesta plataforma.")),
+        }
+    }
+
+    /// Como o [`set_start_with_login`](Self::set_start_with_login), com os argumentos com que o
+    /// sistema abre o app (`--minimizado`): cada um vai inteiro, escapado para o lugar onde é
+    /// gravado (a linha do `Run` no Windows, o `Exec` do `.desktop`, o `ProgramArguments` do
+    /// macOS), sem passar por um shell.
+    pub fn set_start_with_login_args(&mut self, on: bool, args: &[String]) -> Result<(), String> {
+        match self.services_mut().desktop.as_mut() {
+            Some(d) => d.set_start_with_login_args(on, args),
             None => Err(crate::messages::t("Iniciar com o sistema não existe nesta plataforma.")),
         }
     }

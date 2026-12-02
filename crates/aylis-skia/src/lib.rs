@@ -1068,6 +1068,50 @@ impl TextService for SkiaTextService {
         };
         SizeF::new(width.ceil(), paragraph.height().ceil())
     }
+
+    fn has_glyphs(&self, text: &str, style: &TextStyle) -> Option<bool> {
+        sync_fonts(&self.fonts, &self.font_sync);
+        Some(has_glyphs(&self.fonts, text, style))
+    }
+}
+
+thread_local! {
+    /// As respostas do `has_glyphs` (família + texto), da geração de fontes registradas
+    /// guardada junto (`aylis_core::fonts::generation`): cada consulta monta um parágrafo.
+    static GLYPH_ANSWERS: RefCell<(u64, HashMap<(String, String), bool>)> = RefCell::default();
+}
+
+/// O parágrafo do Skia (a fonte pedida e as de reserva do sistema) acha todos os caracteres
+/// de `text`; e a sequência com ZWJ sai numa figura só (sem ela, as partes saem lado a lado,
+/// bem mais largas que um emoji).
+fn has_glyphs(fonts: &FontCollection, text: &str, style: &TextStyle) -> bool {
+    let generation = aylis_core::fonts::generation();
+    let cache_key = (style.font.family.clone(), text.to_string());
+    let known = GLYPH_ANSWERS.with(|a| {
+        let a = a.borrow();
+        if a.0 == generation { a.1.get(&cache_key).copied() } else { None }
+    });
+    if let Some(known) = known {
+        return known;
+    }
+    let width = |t: &str| -> (f32, Option<usize>) {
+        let mut paragraph = build_paragraph(fonts, t, style);
+        paragraph.layout(1.0e6);
+        (paragraph.max_intrinsic_width(), paragraph.unresolved_glyphs())
+    };
+    let (w, unresolved) = width(text);
+    let mut found = unresolved.is_none_or(|n| n == 0);
+    if found && text.contains('\u{200D}') {
+        found = w < width("\u{1F600}").0 * 1.4;
+    }
+    GLYPH_ANSWERS.with(|a| {
+        let mut a = a.borrow_mut();
+        if a.0 != generation {
+            *a = (generation, HashMap::new());
+        }
+        a.1.insert(cache_key, found);
+    });
+    found
 }
 
 /// Converte pixels RGBA (como os de [`SkiaRenderer::render_rgba`]) em PNG.
@@ -1552,13 +1596,28 @@ fn build_paragraph(fonts: &FontCollection, text: &str, style: &TextStyle) -> Par
     }
     // Os símbolos de apresentação de texto (`⚠`, `ℹ`, ou qualquer um com U+FE0E) procuram
     // primeiro numa fonte de símbolos monocromática, depois da fonte pedida: sem isso, a
-    // fonte de emoji do sistema os pintava coloridos.
+    // fonte de emoji do sistema os pintava coloridos. E o emoji pedido com U+FE0F (`❤️`)
+    // procura primeiro nas fontes de emoji coloridas: a pedida, quando tinha o caractere, o
+    // desenhava sem cor.
+    let mut ranges: Vec<(usize, usize, bool)> = text_presentation_ranges(text).into_iter().map(|(a, b)| (a, b, false)).collect();
+    ranges.extend(emoji_presentation_ranges(text).into_iter().map(|(a, b)| (a, b, true)));
+    ranges.sort_unstable();
     let mut at = 0;
-    for (start, end) in text_presentation_ranges(text) {
+    for (start, end, emoji) in ranges {
+        if start < at {
+            continue;
+        }
         builder.add_text(&text[at..start]);
         let mut mono = text_style.clone();
-        let mut families = font_families(&style.font);
-        families.extend_from_slice(SYMBOL_FONTS);
+        let families = if emoji {
+            let mut families = EMOJI_FONTS.to_vec();
+            families.extend(font_families(&style.font));
+            families
+        } else {
+            let mut families = font_families(&style.font);
+            families.extend_from_slice(SYMBOL_FONTS);
+            families
+        };
         mono.set_font_families(&families);
         builder.push_style(&mono);
         builder.add_text(&text[start..end]);
@@ -1596,6 +1655,40 @@ fn text_presentation_ranges(text: &str) -> Vec<(usize, usize)> {
         } else if matches!(c.emoji_status(), EmojiStatus::EmojiOther | EmojiStatus::EmojiModifierBase) {
             out.push((i, i + c.len_utf8()));
         }
+    }
+    out
+}
+
+/// As fontes de emoji coloridas de cada sistema (Windows, macOS, Linux e Android).
+const EMOJI_FONTS: &[&str] = &["Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji"];
+
+/// Os trechos (em bytes) que pedem emoji colorido com U+FE0F depois de um caractere que a
+/// fonte do texto também pode ter (`❤️`, `☺️`, a tecla `#️⃣`): o caractere, o U+FE0F e o resto
+/// da sequência (ZWJ, tom de pele, tecla). A mesma regra do Direct2D (`aylis-d2d`); o navegador
+/// já faz assim.
+fn emoji_presentation_ranges(text: &str) -> Vec<(usize, usize)> {
+    use unicode_properties::UnicodeEmoji;
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut out = Vec::new();
+    let mut k = 0;
+    while k < chars.len() {
+        let (i, c) = chars[k];
+        let after = |n: usize| chars.get(k + n).map(|&(_, c)| c);
+        let joined = k > 0 && chars[k - 1].1 == '\u{200D}';
+        if after(1) != Some('\u{FE0F}') || joined || !c.is_emoji_char() || (c.is_ascii() && after(2) != Some('\u{20E3}')) {
+            k += 1;
+            continue;
+        }
+        let mut e = k + 2;
+        loop {
+            match chars.get(e).map(|&(_, c)| c) {
+                Some('\u{FE0F}' | '\u{20E3}' | '\u{1F3FB}'..='\u{1F3FF}' | '\u{E0020}'..='\u{E007F}') => e += 1,
+                Some('\u{200D}') if e + 1 < chars.len() => e += 2,
+                _ => break,
+            }
+        }
+        out.push((i, chars.get(e).map_or(text.len(), |&(j, _)| j)));
+        k = e;
     }
     out
 }
@@ -1680,5 +1773,24 @@ fn clear_alpha(pixels: &mut [u32], width: u32, height: u32, scale: f32, areas: &
                 *p &= 0x00FF_FFFF;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod emoji_presentation_tests {
+    use super::emoji_presentation_ranges;
+
+    /// O U+FE0F pede a fonte de emoji: o caractere e a sequência inteira; sem ele, nada muda.
+    #[test]
+    fn the_variation_selector_marks_the_whole_sequence() {
+        let heart = "\u{2764}\u{FE0F}";
+        assert_eq!(emoji_presentation_ranges(heart), vec![(0, heart.len())]);
+        assert_eq!(emoji_presentation_ranges("a \u{2764}\u{FE0F} b"), vec![(2, 2 + heart.len())]);
+        assert!(emoji_presentation_ranges("\u{2764} a1\u{FE0F}").is_empty(), "sem U+FE0F, ou letra comum");
+        // A tecla (`#️⃣`) e o coração em chamas (ZWJ) entram inteiros.
+        let key = "#\u{FE0F}\u{20E3}";
+        assert_eq!(emoji_presentation_ranges(key), vec![(0, key.len())]);
+        let fire = "\u{2764}\u{FE0F}\u{200D}\u{1F525}";
+        assert_eq!(emoji_presentation_ranges(fire), vec![(0, fire.len())]);
     }
 }

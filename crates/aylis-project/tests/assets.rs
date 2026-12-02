@@ -159,9 +159,10 @@ fn an_imported_svg_joins_the_app_pack_on_the_24_grid() {
     assert!((b.x - 2.0).abs() < 0.01 && (b.y - 2.0).abs() < 0.01 && (b.right() - 18.0).abs() < 0.05, "{b:?}");
     install(&mut ui, &project).unwrap();
     assert!(ui.icon("app:formas").is_some());
-    // Só traço não cabe num ícone preenchido: erro que explica.
-    let err = assets::import_svg(&project, "x", r#"<svg viewBox="0 0 24 24"><circle r="3" fill="none" stroke="black"/></svg>"#).unwrap_err();
-    assert!(err.to_string().contains("traços"), "{err}");
+    // Sem forma nenhuma: erro que explica (o SVG só de traço entra como traço: o teste
+    // `stroke_svg_import`).
+    let err = assets::import_svg(&project, "x", r#"<svg viewBox="0 0 24 24"></svg>"#).unwrap_err();
+    assert!(err.to_string().contains("formas"), "{err}");
 }
 
 #[test]

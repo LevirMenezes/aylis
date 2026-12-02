@@ -75,6 +75,7 @@ pub mod overscroll;
 pub mod orientation;
 pub mod system_bars;
 pub mod system_keys;
+pub mod system_state;
 /// Um form em vários monitores (uma janela por monitor).
 pub mod span;
 pub mod pages;
@@ -117,12 +118,14 @@ pub use canvas::{
 };
 pub use color::Color;
 pub use component::{
-    ArrangeItem, ChildPointer, ClipShape, ColorOverride, Component, ComponentId, Connection, ControlBase, ControlState, DesignHooks, DragDrop, LayoutHooks, Popup, Timed, AccessibleItems, FONT_WEIGHTS, FontOverride, MethodInfo, NativeCommand, NativeView, NativeViewSlot, PlatformHooks, WebMessage, navigation_allowed, url_origin,
+    ArrangeItem, ChildPointer, ClipShape, ColorOverride, Component, ComponentId, Connection, ControlBase, ControlState, DesignHooks, DragDrop, LayoutHooks, Popup, TextCaret, Timed, AccessibleItems, FONT_WEIGHTS, FontOverride, MethodInfo, NativeCommand, NativeView, NativeViewSlot, PlatformHooks, WebMessage, navigation_allowed, url_origin,
     prop_infos_of, read_prop,
 };
 pub use error::{Error, Result};
+pub use system_state::{MotionPreference, NetworkState, SystemEvent, ThemeMode};
+pub use monitors::FormVisibility;
 pub use ui::DesignChanged;
-pub use input::{DragEnd, DragVisual, FORM_DRAG, HINT_DELAY, ScreenPointer};
+pub use input::{DragEnd, DragVisual, FORM_DRAG, FocusReason, HINT_DELAY, ScreenPointer};
 pub use event::{
     ClickPointer, EventArgs, EventCtx, GestureEvent, GesturePhase, Intercepted, Key, KeyEvent, Modifiers, PointerButton, PointerEvent, PointerKind,
     PopupRequest, ScrollOptions, SwipeDirection, SwipeEvent, WHEEL_LINE, WheelEvent,

@@ -14,6 +14,10 @@ use aylis_core::{Component, ComponentId, EventArgs, EventCtx, MethodInfo, PropVa
 /// recebe antes de agir. `register()`, `unregister()` e `is_registered()` fazem o mesmo
 /// por código; um erro vai para o `on_error`.
 ///
+/// `register_mode` diz se o `active` registra: `always` (o padrão: toma o prefixo, mesmo de
+/// outro programa), `if_missing` (só se ninguém registrou, ou se o programa registrado não
+/// existe mais) ou `never` (só recebe: quem registra é o instalador ou o usuário).
+///
 /// | Plataforma | Registro | Com o app aberto |
 /// |---|---|---|
 /// | Windows | em execução, no registro do usuário (`HKCU\Software\Classes`) | chega no app aberto |
@@ -21,6 +25,40 @@ use aylis_core::{Component, ComponentId, EventArgs, EventCtx, MethodInfo, PropVa
 /// | Android | na publicação (os `deep_links` do projeto) | chega no app aberto |
 /// | macOS, iOS | na publicação (ainda não) | — |
 /// | Navegador | não existe: o app web recebe pelo endereço da página | — |
+/// Quando o `UrlScheme` ligado registra o prefixo no sistema.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SchemeRegister {
+    /// Sempre (toma o prefixo de outro programa).
+    #[default]
+    Always,
+    /// Só se ninguém registrou, ou se o programa registrado não existe mais.
+    IfMissing,
+    /// Nunca: só recebe os links (quem registra é o instalador ou o usuário).
+    Never,
+}
+
+impl aylis_core::PropEnum for SchemeRegister {
+    const NAMES: &'static [&'static str] = &["always", "if_missing", "never"];
+    fn from_index(index: usize) -> Option<Self> {
+        [Self::Always, Self::IfMissing, Self::Never].get(index).copied()
+    }
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl SchemeRegister {
+    /// Registra agora? `mine`: o prefixo já abre este app; `taken`: abre outro programa que
+    /// ainda existe.
+    pub fn should_register(self, mine: bool, taken: bool) -> bool {
+        match self {
+            SchemeRegister::Always => !mine,
+            SchemeRegister::IfMissing => !mine && !taken,
+            SchemeRegister::Never => false,
+        }
+    }
+}
+
 pub struct UrlScheme {
     /// O prefixo, sem `://` (`meuapp`): letras, números, `+`, `-` e `.`.
     pub scheme: String,
@@ -30,13 +68,15 @@ pub struct UrlScheme {
     pub active: bool,
     /// Trazer a janela do form para a frente quando um link chega com o app aberto.
     pub bring_to_front: bool,
+    /// Se o `active` registra: `always`, `if_missing` ou `never` (veja [`SchemeRegister`]).
+    pub register_mode: SchemeRegister,
     /// Já pediu à plataforma os links das outras cópias.
     listening: bool,
 }
 
 impl Default for UrlScheme {
     fn default() -> Self {
-        Self { scheme: String::new(), description: String::new(), active: false, bring_to_front: true, listening: false }
+        Self { scheme: String::new(), description: String::new(), active: false, bring_to_front: true, register_mode: SchemeRegister::Always, listening: false }
     }
 }
 
@@ -73,7 +113,7 @@ impl UrlScheme {
         if !this.active {
             return;
         }
-        let (scheme, description, listening) = (this.scheme.clone(), this.description.clone(), this.listening);
+        let (scheme, description, listening, mode) = (this.scheme.clone(), this.description.clone(), this.listening, this.register_mode);
         let scheme = match check_scheme(&scheme) {
             Ok(s) => s,
             Err(e) => {
@@ -84,8 +124,12 @@ impl UrlScheme {
         let poster = ui.poster();
         let mut error = None;
         if let Some(links) = ui.services_mut().links.as_mut() {
-            if links.can_register_schemes() && !links.scheme_registered(&scheme) {
-                error = links.register_scheme(&scheme, &description).err();
+            if links.can_register_schemes() && mode != SchemeRegister::Never {
+                let mine = links.scheme_registered(&scheme);
+                let taken = mode == SchemeRegister::IfMissing && !mine && links.scheme_taken(&scheme);
+                if mode.should_register(mine, taken) {
+                    error = links.register_scheme(&scheme, &description).err();
+                }
             }
             if !listening {
                 links.receive_links(Box::new(move |url| poster.post(move |ui| Self::deliver(ui, id, url))));
@@ -127,7 +171,8 @@ impl Component for UrlScheme {
         scheme: String => "Behavior",
         description: String => "Behavior",
         active: bool => "Behavior",
-        bring_to_front: bool => "Behavior";
+        bring_to_front: bool => "Behavior",
+        register_mode: SchemeRegister => "Behavior";
         events: on_link: String, on_error: String
     }
 

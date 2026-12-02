@@ -337,3 +337,31 @@ fn the_version_comes_from_the_tag_series_and_marks_development_builds() {
     assert_eq!(next_dev_version("1.4.0"), "1.4.1-dev");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// O `.res` (ícone e dados de versão) vai para os programas, os testes e os exemplos do app, e
+/// nunca pelo `rustc-link-arg` geral (que iria também para a biblioteca).
+#[test]
+fn the_version_resource_goes_to_the_bins_the_tests_and_the_examples() {
+    let dir = std::env::temp_dir().join(format!("aylis-res-link-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"app\"\n").unwrap();
+    let kinds = |dir: &std::path::Path| -> Vec<String> {
+        res_link_lines(std::path::Path::new("out/app.res"), dir).iter().map(|l| l.split('=').next().unwrap().to_string()).collect()
+    };
+    // Sem testes nem exemplos, só os programas: o cargo recusa o `-tests`/`-examples` sem alvo.
+    assert_eq!(kinds(&dir), ["cargo:rustc-link-arg-bins"]);
+    std::fs::create_dir_all(dir.join("tests")).unwrap();
+    std::fs::create_dir_all(dir.join("examples")).unwrap();
+    assert_eq!(kinds(&dir), ["cargo:rustc-link-arg-bins", "cargo:rustc-link-arg-tests", "cargo:rustc-link-arg-examples"]);
+    assert!(res_link_lines(std::path::Path::new("out/app.res"), &dir).iter().all(|l| l.ends_with("app.res")));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A versão do `[workspace.package]` (o workspace sem pacote).
+#[test]
+fn the_workspace_package_version_is_read_from_the_manifest() {
+    let text = "[workspace]\nmembers = [\"rust\"]\n\n[workspace.package]\nedition = \"2021\"\nversion = \"2.3.4\"\n\n[package]\nversion = \"9.9.9\"\n";
+    assert_eq!(workspace_package_version(text).as_deref(), Some("2.3.4"));
+    assert_eq!(workspace_package_version("[package]\nversion = \"1.0.0\"\n"), None);
+}

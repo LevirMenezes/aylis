@@ -531,10 +531,23 @@ clique do usuário antes, e os serviços usados depois de conectar têm de estar
 Na paleta "Media": o `CameraView` mostra a câmera ao vivo, desenhada pelo Aylis (cantos
 arredondados com `radius`, `mirror` espelha, `fit` ajusta), com `active` para ligar e
 `camera` para escolher (vazio: a primeira; `aylis_media::cameras()` lista nome e id).
-`CameraView::photo(ui, id, caminho)` salva o quadro atual em PNG e `CameraView::frame` dá o
-quadro para análise. O `Microphone` mostra o nível do som numa barra, com `device`
-(`capture::input_devices()` lista), `Microphone::level`, `record` e `stop_recording`
-(WAV). Sem tela, `camera::open_camera` e `capture::AudioInput` leem direto.
+`CameraView::photo(ui, id, caminho)` salva o quadro atual (JPEG pela extensão `.jpg`, PNG nas
+outras) e `CameraView::take_photo` faz o mesmo numa thread, avisando no `on_photo`;
+`CameraView::frame` dá o quadro para análise. `CameraView::start_recording(ui, id, caminho)`
+grava um MP4 (H.264 + AAC) no tamanho cheio da câmera, na thread dela, com o som do microfone
+(`record_audio`, `microphone`); `stop_recording` fecha o arquivo e o `on_recorded` avisa com o
+caminho. Grava no Windows (Media Foundation) e no navegador (`MediaRecorder`: WebM ou MP4, o
+navegador escolhe; o arquivo vai pelo `aylis_core::files`, `download:/` ou `memory:/`); nas
+outras plataformas, o `on_error` avisa.
+
+O `Microphone` mostra o nível do som numa barra, com `device` (o nome ou o `id` de uma da lista
+`devices`), `Microphone::level`, `record`, `pause_recording`/`resume_recording` e
+`stop_recording`, no `format` (`wav`; `m4a`, o AAC do sistema, no Windows; `opus` num Ogg, com a
+feature `opus`) e nos `channels` (0: os da entrada; 1 ou 2). `devices` é uma lista de registros
+`InputDevice` (`name`, `id`, `is_default`, `is_communications`, `is_loopback`; o de
+comunicação só o Windows separa). `Microphone::audio_tap` (ou `AudioInput::tap_with_limit`)
+entrega o som aos pedaços, a 48 kHz estéreo, sem o teto de 1 s do mixer, para quem grava ou
+manda pela rede. Sem tela, `camera::open_camera` e `capture::AudioInput` leem direto.
 
 | Sistema | Câmera | Microfone |
 |---|---|---|
@@ -571,7 +584,17 @@ Exemplo: `cargo run -p aylis-media --example camera`.
 - **Loopback.** A lista de entradas (`capture::input_devices()`) traz também o som de cada
   saída, como `loopback:<saída>`: WASAPI no Windows e o agregado do CoreAudio no macOS
   14.4+. No Linux, o monitor de cada saída do PipeWire/Pulse já aparece como microfone. No
-  Android (`AudioPlaybackCapture`, com autorização do usuário), ainda não.
+  Android, `loopback:Android` (`AudioPlaybackCapture`, com autorização do usuário). No Windows
+  10 2004+, `loopback:exclude-self` grava tudo o que toca menos o próprio app (o loopback por
+  processo): numa chamada, a voz dos outros sem o eco do que o app toca. Nas outras plataformas
+  ele não aparece na lista.
+- **Velocidade.** `rate` no `MediaPlayer`, no `VideoPlayer` e no `Sound`, de 0,25 a 3, muda a
+  velocidade sem mudar o tom (um esticador de tempo WSOLA em Rust, igual em todas as
+  plataformas; no navegador, o `playbackRate` do `<video>` com `preservesPitch`). A posição
+  fica no tempo do arquivo. O `VideoPlayer` toca o som em qualquer velocidade dessa faixa (fora
+  dela, mudo); `mirror` espelha a imagem, como no `CameraView`.
+- **Opus.** Com a feature `opus` do aylis-media (o `opus-rs`, Rust puro), o `.opus`, o Ogg e o
+  som de um WebM/MKV tocam no `MediaPlayer` e no `VideoPlayer`, e o microfone grava em Opus.
 - **Monitor.** `monitor` no `Microphone` manda a entrada para uma ou mais saídas, no mesmo
   formato do `output`. Cuidado com a microfonia: o microfone perto do alto-falante.
 - **AudioMixer.** Não visual. `sources` são as fontes, uma lista de registros `MixSource`

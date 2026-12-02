@@ -16,7 +16,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Shell::{
     DefSubclassProc, ICustomDestinationList, IShellLinkW, ITaskbarList3, SetWindowSubclass, THB_FLAGS, THB_ICON,
-    THB_TOOLTIP, THBF_ENABLED, THBN_CLICKED, THUMBBUTTON, TBPF_ERROR, TBPF_INDETERMINATE, TBPF_NOPROGRESS, TBPF_NORMAL, TBPF_PAUSED,
+    THB_TOOLTIP, THBF_DISABLED, THBF_ENABLED, THBF_HIDDEN, THBN_CLICKED, THUMBBUTTONFLAGS, THUMBBUTTON, TBPF_ERROR, TBPF_INDETERMINATE, TBPF_NOPROGRESS, TBPF_NORMAL, TBPF_PAUSED,
 };
 use windows::Win32::UI::Shell::Common::{IObjectArray, IObjectCollection};
 use windows::Win32::UI::WindowsAndMessaging::{CreateIconFromResourceEx, DestroyIcon, GetQueueStatus, HICON, KillTimer, LR_DEFAULTCOLOR, QS_INPUT, RegisterWindowMessageW, SetTimer, WM_COMMAND, WM_TIMER};
@@ -270,6 +270,20 @@ static LOOP_WAKE: Mutex<Option<winit::event_loop::EventLoopProxy<()>>> = Mutex::
 /// threads (veja o `WM_ENTERSIZEMOVE` no `subclass`).
 const SIZE_MOVE_TIMER: usize = 0x4159_4C53;
 
+/// Liga (ou desliga) o timer que acorda o laço do app enquanto um laço modal do Windows segura
+/// a thread (o `DoDragDrop` do arrasto de arquivos para fora): os vídeos e os timers continuam.
+pub(crate) fn keep_loop_awake(hwnd: HWND, on: bool) {
+    // SAFETY: a janela é do app, na thread da tela; o timer é o mesmo do arrasto da janela, que o
+    // `subclass` dela já atende.
+    unsafe {
+        if on {
+            SetTimer(Some(hwnd), SIZE_MOVE_TIMER, 15, None);
+        } else {
+            let _ = KillTimer(Some(hwnd), SIZE_MOVE_TIMER);
+        }
+    }
+}
+
 /// Quem acorda o laço quando um gancho da janela anota algo para o `about_to_wait`, e o laço
 /// em si (para o timer do arraste).
 pub(crate) fn set_wake(poster: aylis_core::Poster, proxy: winit::event_loop::EventLoopProxy<()>) {
@@ -472,6 +486,12 @@ unsafe extern "system" fn subclass(hwnd: HWND, message: u32, wparam: WPARAM, lpa
     let form_id = ComponentId::from_u64(form as u64);
     keep_ex_styles(hwnd, message, wparam.0, lparam.0);
     packet_text(form as u64, message, wparam.0);
+    // Dormir e voltar; as configurações do sistema (o tema, as animações, o modo de foco).
+    if message == msg::WM_POWERBROADCAST {
+        crate::system_events::power(wparam.0);
+    } else if message == msg::WM_SETTINGCHANGE {
+        crate::system_events::settings_changed();
+    }
     if message == msg::WM_DISPLAYCHANGE || message == msg::WM_SETTINGCHANGE || message == color_changed() {
         HDR_CHECKS.with(|h| {
             let mut h = h.borrow_mut();
@@ -1078,6 +1098,36 @@ pub(crate) fn wake_for_frames() -> bool {
     unsafe { RedrawWindow(Some(HWND(hwnd as *mut _)), None, None, RDW_INTERNALPAINT) }.as_bool()
 }
 
+/// O pedido do `FlashWindowEx` para piscar `count` vezes (0: até a janela ganhar o foco): o
+/// botão da barra sempre; a moldura também com `critical`.
+fn flash_info(hwnd: HWND, critical: bool, count: u32) -> windows::Win32::UI::WindowsAndMessaging::FLASHWINFO {
+    use windows::Win32::UI::WindowsAndMessaging::{FLASHW_ALL, FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO};
+    let what = if critical { FLASHW_ALL } else { FLASHW_TRAY };
+    let flags = if count == 0 { what | FLASHW_TIMERNOFG } else { what };
+    FLASHWINFO { cbSize: std::mem::size_of::<FLASHWINFO>() as u32, hwnd, dwFlags: flags, uCount: count, dwTimeout: 0 }
+}
+
+/// Pisca o botão da janela na barra de tarefas `count` vezes (0: até ela ganhar o foco).
+pub(crate) fn flash(window: &winit::window::Window, critical: bool, count: u32) {
+    let Some(hwnd) = hwnd_of(window) else { return };
+    let info = flash_info(hwnd, critical, count);
+    // SAFETY: a estrutura vive até o fim da chamada e a janela é do app.
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::FlashWindowEx(&info);
+    }
+}
+
+/// Para de piscar (o `FLASHW_STOP`): o botão volta ao normal.
+pub(crate) fn stop_flash(window: &winit::window::Window) {
+    use windows::Win32::UI::WindowsAndMessaging::{FLASHW_STOP, FLASHWINFO, FlashWindowEx};
+    let Some(hwnd) = hwnd_of(window) else { return };
+    let info = FLASHWINFO { cbSize: std::mem::size_of::<FLASHWINFO>() as u32, hwnd, dwFlags: FLASHW_STOP, uCount: 0, dwTimeout: 0 };
+    // SAFETY: como no `flash`.
+    unsafe {
+        let _ = FlashWindowEx(&info);
+    }
+}
+
 pub(crate) fn hwnd_of(window: &winit::window::Window) -> Option<HWND> {
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     match window.window_handle().ok()?.as_raw() {
@@ -1156,11 +1206,18 @@ pub(crate) fn hicon_from_rgba(rgba: &[u8], w: u32, h: u32) -> Option<HICON> {
 #[derive(Default)]
 struct Applied {
     progress: Option<(TaskbarProgress, u32)>,
-    badge: Option<(String, aylis_core::Color)>,
-    buttons: Option<Vec<(usize, String)>>,
+    badge: Option<(String, String, aylis_core::Color)>,
+    buttons: Option<Vec<ButtonKey>>,
     added: bool,
     tasks: Option<Vec<aylis_core::JumpTask>>,
 }
+
+/// O que muda um botão da miniatura: o ícone (tamanho do arquivo ou o nome do catálogo, e os
+/// pixels desenhados), a dica, escondido e ligado.
+type ButtonKey = (usize, String, usize, String, bool, bool);
+
+/// O ícone do catálogo desenhado: os pixels RGBA e o lado.
+type Rendered = Option<(std::rc::Rc<Vec<u8>>, u32)>;
 
 #[derive(Default)]
 pub(crate) struct Taskbars {
@@ -1168,6 +1225,9 @@ pub(crate) struct Taskbars {
     applied: HashMap<ComponentId, Applied>,
     /// Janelas cujo botão na barra já existe (o Windows avisa).
     ready: std::collections::HashSet<u64>,
+    /// Os ícones do catálogo já desenhados (nome, lado, claro): o `sync` roda a cada volta do
+    /// laço, e o desenho só quando o nome, o tamanho ou o tema mudam.
+    icons: HashMap<(String, u32, bool), Rendered>,
 }
 
 impl Taskbars {
@@ -1195,8 +1255,23 @@ impl Taskbars {
                 continue;
             }
             let (Some(hwnd), Some(list)) = (hwnd_of(window), self.list()) else { continue };
+            // Os ícones do catálogo no tamanho do ícone pequeno do sistema (16 a 96 dpi), na cor
+            // do tema da barra (claros no escuro).
+            let side = (16.0 * window.scale_factor()).round().clamp(16.0, 64.0) as u32;
+            let light = window.theme() == Some(winit::window::Theme::Dark);
+            let color = if light { aylis_core::Color::WHITE } else { aylis_core::Color::BLACK };
+            let rendered: Vec<Rendered> = spec
+                .buttons
+                .iter()
+                .map(|b| {
+                    if b.icon.is_some() || b.icon_name.is_empty() {
+                        return None;
+                    }
+                    self.icons.entry((b.icon_name.clone(), side, light)).or_insert_with(|| ui.icon_rgba(&b.icon_name, color, side).map(|px| (std::rc::Rc::new(px), side))).clone()
+                })
+                .collect();
             let applied = self.applied.entry(*comp).or_default();
-            apply(&list, hwnd, spec, applied);
+            apply(&list, hwnd, spec, &rendered, applied);
         }
         self.applied.retain(|id, _| specs.iter().any(|(c, _, _)| c == id));
         let clicks = THUMB_CLICKS.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
@@ -1222,7 +1297,26 @@ fn debug(what: &str, result: &windows::core::Result<()>) {
     }
 }
 
-fn apply(list: &ITaskbarList3, hwnd: HWND, spec: &TaskbarSpec, applied: &mut Applied) {
+/// Quantos botões a miniatura comporta.
+const THUMB_SLOTS: usize = 7;
+
+/// O estado de cada um dos 7 lugares da miniatura, ou `None` se não há o que mandar. O
+/// Windows só aceita pôr os botões uma vez (`ThumbBarAddButtons`) e depois só atualizá-los:
+/// por isso vão sempre os 7, e os que a lista não tem ficam escondidos (assim a lista pode
+/// crescer, diminuir ou ficar vazia depois). Lista vazia antes de pôr: nada. Cada botão da lista:
+/// escondido (`hidden`), cinza (`enabled` desligado) ou ligado.
+fn thumb_flags(added: bool, changed: bool, buttons: &[(bool, bool)]) -> Option<[THUMBBUTTONFLAGS; THUMB_SLOTS]> {
+    if !changed || (!added && buttons.is_empty()) {
+        return None;
+    }
+    Some(std::array::from_fn(|i| match buttons.get(i) {
+        None | Some((true, _)) => THBF_HIDDEN,
+        Some((false, false)) => THBF_DISABLED,
+        Some((false, true)) => THBF_ENABLED,
+    }))
+}
+
+fn apply(list: &ITaskbarList3, hwnd: HWND, spec: &TaskbarSpec, rendered: &[Rendered], applied: &mut Applied) {
     // SAFETY: chamadas COM com a janela viva e objetos criados aqui.
     unsafe {
         let progress = (spec.progress, (spec.value * 10.0) as u32);
@@ -1240,7 +1334,7 @@ fn apply(list: &ITaskbarList3, hwnd: HWND, spec: &TaskbarSpec, applied: &mut App
             }
             applied.progress = Some(progress);
         }
-        let badge = (spec.badge.clone(), spec.badge_color);
+        let badge = (spec.badge.clone(), spec.badge_description.clone(), spec.badge_color);
         if applied.badge.as_ref() != Some(&badge) {
             if spec.badge.is_empty() {
                 let _ = list.SetOverlayIcon(hwnd, HICON::default(), PCWSTR::null());
@@ -1249,22 +1343,39 @@ fn apply(list: &ITaskbarList3, hwnd: HWND, spec: &TaskbarSpec, applied: &mut App
                 let mut px = vec![0u8; 32 * 32 * 4];
                 crate::badge::draw(&mut px, 32, 32, &spec.badge, spec.badge_color, 1.0);
                 if let Some(icon) = hicon_from_rgba(&px, 32, 32) {
-                    debug("indicador", &list.SetOverlayIcon(hwnd, icon, &HSTRING::from(spec.badge.as_str())));
+                    // O texto do leitor de tela: a descrição, ou o próprio indicador.
+                    let description = if spec.badge_description.trim().is_empty() { spec.badge.as_str() } else { spec.badge_description.as_str() };
+                    debug("indicador", &list.SetOverlayIcon(hwnd, icon, &HSTRING::from(description)));
                     let _ = DestroyIcon(icon);
                 }
             }
             applied.badge = Some(badge);
         }
-        let buttons: Vec<(usize, String)> = spec.buttons.iter().map(|b| (b.icon.as_ref().map_or(0, |i| i.len()), b.tooltip.clone())).collect();
-        if !spec.buttons.is_empty() && applied.buttons.as_ref() != Some(&buttons) {
+        let buttons: Vec<ButtonKey> = spec
+            .buttons
+            .iter()
+            .enumerate()
+            .map(|(i, b)| {
+                let drawn = rendered.get(i).and_then(|r| r.as_ref()).map_or(0, |(px, side)| px.len() + *side as usize);
+                (b.icon.as_ref().map_or(0, |i| i.len()), b.icon_name.clone(), drawn, b.tooltip.clone(), b.hidden, b.enabled)
+            })
+            .collect();
+        let states: Vec<(bool, bool)> = spec.buttons.iter().map(|b| (b.hidden, b.enabled)).collect();
+        if let Some(flags) = thumb_flags(applied.added, applied.buttons.as_ref() != Some(&buttons), &states) {
             let mut icons = Vec::new();
-            let thumbs: Vec<THUMBBUTTON> = spec
-                .buttons
+            let thumbs: Vec<THUMBBUTTON> = flags
                 .iter()
                 .enumerate()
-                .map(|(i, b)| {
-                    let mut t = THUMBBUTTON { dwMask: THB_ICON | THB_TOOLTIP | THB_FLAGS, iId: i as u32, dwFlags: THBF_ENABLED, ..Default::default() };
-                    if let Some((px, w, h)) = b.icon.as_ref().and_then(|bytes| crate::decode_rgba(bytes)) {
+                .map(|(i, &flag)| {
+                    let Some(b) = spec.buttons.get(i).filter(|_| flag != THBF_HIDDEN) else {
+                        return THUMBBUTTON { dwMask: THB_FLAGS, iId: i as u32, dwFlags: flag, ..Default::default() };
+                    };
+                    let mut t = THUMBBUTTON { dwMask: THB_ICON | THB_TOOLTIP | THB_FLAGS, iId: i as u32, dwFlags: flag, ..Default::default() };
+                    // O arquivo decodificado, ou o ícone do catálogo já desenhado.
+                    let pixels = b.icon.as_ref().and_then(|bytes| crate::decode_rgba(bytes)).or_else(|| {
+                        rendered.get(i).and_then(|r| r.as_ref()).map(|(px, side)| (px.as_ref().clone(), *side, *side))
+                    });
+                    if let Some((px, w, h)) = pixels {
                         if let Some(icon) = hicon_from_rgba(&px, w, h) {
                             t.hIcon = icon;
                             icons.push(icon);
@@ -1392,6 +1503,40 @@ fn capture_client(raw: isize) -> Option<(u32, u32, Vec<u8>)> {
 #[cfg(test)]
 mod caption_tests {
     use super::*;
+
+    /// Piscar com número: o botão (e a moldura, no `critical`) pisca as vezes pedidas; 0 pisca
+    /// até a janela ganhar o foco (`FLASHW_TIMERNOFG`).
+    #[test]
+    fn the_flash_counts_or_waits_for_the_focus() {
+        use windows::Win32::UI::WindowsAndMessaging::{FLASHW_ALL, FLASHW_TIMERNOFG, FLASHW_TRAY};
+        let three = flash_info(HWND::default(), false, 3);
+        assert_eq!((three.dwFlags, three.uCount), (FLASHW_TRAY, 3));
+        let forever = flash_info(HWND::default(), true, 0);
+        assert_eq!(forever.dwFlags, FLASHW_ALL | FLASHW_TIMERNOFG);
+    }
+
+    /// Os botões da miniatura vão sempre nos 7 lugares: a lista que diminui ou fica vazia
+    /// esconde os que saíram (antes a vazia não mudava nada e a menor deixava os que sobravam).
+    #[test]
+    fn the_thumb_buttons_that_leave_the_list_are_hidden() {
+        let on = (false, true);
+        assert_eq!(thumb_flags(false, true, &[]), None, "nada a pôr");
+        let three = thumb_flags(false, true, &[on; 3]).expect("põe os 3");
+        assert_eq!(three[..3], [THBF_ENABLED; 3]);
+        assert_eq!(three[3..], [THBF_HIDDEN; 4]);
+        let one = thumb_flags(true, true, &[on]).expect("a lista menor");
+        assert_eq!(one[0], THBF_ENABLED);
+        assert_eq!(one[1..], [THBF_HIDDEN; 6]);
+        assert_eq!(thumb_flags(true, true, &[]), Some([THBF_HIDDEN; 7]), "a lista vazia tira todos");
+        assert_eq!(thumb_flags(true, false, &[on; 2]), None, "nada mudou");
+    }
+
+    /// Cada botão escondido (`hidden`) ou cinza (`enabled` desligado) pelo registro.
+    #[test]
+    fn the_thumb_buttons_can_be_hidden_or_disabled() {
+        let flags = thumb_flags(false, true, &[(false, true), (true, true), (false, false)]).expect("põe os 3");
+        assert_eq!(flags[..3], [THBF_ENABLED, THBF_HIDDEN, THBF_DISABLED]);
+    }
 
     /// O clique no maximizar só é da barra própria na janela que registrou o botão; na que usa
     /// a barra do Windows, segue para o Windows (antes era engolido e a janela não maximizava).

@@ -191,19 +191,24 @@ impl Component for Battery {
 
 sensor_timed!(Battery, Sensor::Battery, true);
 
-/// A rede: `connected` e `kind` (`wifi`, `cellular`, `ethernet`, `other` ou `none`).
+/// A rede: `connected`, `kind` (`wifi`, `cellular`, `ethernet`, `other` ou `none`) e `state`
+/// (`none`, `local`: sem internet, `internet`). Onde o sistema avisa as mudanças (no Windows),
+/// lê uma vez e depois só quando ele avisa, sem conferir de tempos em tempos; nos outros, confere
+/// a cada `interval`.
 pub struct Network {
-    /// De quanto em quanto tempo confere a rede, em segundos.
+    /// De quanto em quanto tempo confere a rede, em segundos (onde o sistema não avisa).
     pub interval: f32,
     values: Vec<f64>,
     available: bool,
     started: bool,
     active: bool,
+    /// O estado avisado pelo sistema (e que o timer não precisa mais conferir).
+    notified: Option<aylis_core::NetworkState>,
 }
 
 impl Default for Network {
     fn default() -> Self {
-        Self { interval: 2.0, values: Vec::new(), available: false, started: false, active: true }
+        Self { interval: 2.0, values: Vec::new(), available: false, started: false, active: true, notified: None }
     }
 }
 
@@ -211,6 +216,11 @@ impl Network {
     pub fn connected(&self) -> bool {
         at(&self.values, 0) > 0.5
     }
+    /// `none`, `local` (rede sem internet) ou `internet`.
+    pub fn state(&self) -> aylis_core::NetworkState {
+        self.notified.unwrap_or(if self.connected() { aylis_core::NetworkState::Internet } else { aylis_core::NetworkState::None })
+    }
+    fn set_state(&mut self, _: aylis_core::NetworkState) {}
     pub fn kind(&self) -> String {
         match at(&self.values, 1) as i64 {
             1 => "wifi",
@@ -236,13 +246,43 @@ impl Component for Network {
     properties! {
         interval: f32 => "Behavior";
         events: on_change: ();
-        computed: connected: bool => connected / set_b, kind: String => kind / set_s, available: bool => available / set_b
+        computed: connected: bool => connected / set_b, kind: String => kind / set_s, state: aylis_core::NetworkState => state / set_state, available: bool => available / set_b
     }
 
     sensor_common!(Sensor::Network, true);
+
+    /// A rede mudou (o aviso do sistema): relê o tipo e avisa.
+    fn message(&mut self, ctx: &mut EventCtx<'_>, message: &dyn std::any::Any) {
+        let Some(aylis_core::system_state::NetworkChanged(state)) = message.downcast_ref() else { return };
+        self.notified = Some(*state);
+        poll(ctx.ui, Sensor::Network, &mut self.values, &mut self.available);
+        ctx.fire("on_change", EventArgs::None);
+    }
 }
 
-sensor_timed!(Network, Sensor::Network, true);
+impl aylis_core::Timed for Network {
+    /// Confere a cada `interval` só onde o sistema não avisa; onde avisa, a primeira leitura
+    /// basta.
+    fn timer_interval(&self) -> Option<f64> {
+        self.notified.is_none().then_some(f64::from(self.interval.max(0.05)))
+    }
+
+    fn timer(&mut self, ctx: &mut EventCtx<'_>) {
+        if ctx.ui.design_mode() {
+            return;
+        }
+        if !self.started {
+            self.started = true;
+            set_active(ctx.ui, Sensor::Network, true);
+        }
+        if ctx.ui.network_notified() {
+            self.notified = Some(ctx.ui.network_state());
+        }
+        if poll(ctx.ui, Sensor::Network, &mut self.values, &mut self.available) {
+            ctx.fire("on_change", EventArgs::None);
+        }
+    }
+}
 
 /// O acelerômetro (com a gravidade), em m/s²: `x`, `y` e `z`.
 pub struct MotionSensor {

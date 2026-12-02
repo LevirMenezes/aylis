@@ -309,7 +309,7 @@ impl Ui {
             self.free(entry.veil);
         }
         if let Some(before) = entry.focus_before.filter(|&f| self.contains(f) && !self.blocked_by_inner_modal(f)) {
-            self.set_focus(before);
+            self.return_focus(before);
         }
         if self.contains(form) {
             self.fire(form, "on_close", &EventArgs::Value(PropValue::Enum(result.name().to_string())));
@@ -455,6 +455,20 @@ impl Ui {
         out
     }
 
+    /// A janela de `form` saiu: a ativa passa ao dono dele (ou ao form do topo). Só se ela
+    /// tinha o foco (a convenção do Windows): o form fechado pelo código (um timer, outra
+    /// thread) com o foco em outra janela não tira o foco dela.
+    fn activate_after_closing(&mut self, form: ComponentId, owner: Option<ComponentId>) {
+        let next = owner.filter(|o| self.is_open(*o)).or_else(|| self.open_forms.last().map(|f| f.form));
+        let (focused, known) = self.focused_window;
+        if !known || focused == Some(form) {
+            self.activate = next;
+            self.active_form = next;
+        } else if self.active_form == Some(form) {
+            self.active_form = next;
+        }
+    }
+
     /// O form aberto numa janela deixa de ter janela, sem fechar: sem o `on_close_query`, o
     /// `on_close` nem o `close_action`, e continua com o estado dele (vai ser embutido em outro,
     /// como a aba de uma faixa). O principal não larga a janela (`false`), nem um modal.
@@ -468,8 +482,7 @@ impl Ui {
         if let Some(state) = self.input.get_mut(&form) {
             *state = Default::default();
         }
-        self.activate = entry.owner.filter(|o| self.is_open(*o)).or_else(|| self.open_forms.last().map(|f| f.form));
-        self.active_form = self.activate;
+        self.activate_after_closing(form, entry.owner);
         self.invalidate();
         true
     }
@@ -543,8 +556,7 @@ impl Ui {
         if let Some(state) = self.input.get_mut(&form) {
             *state = Default::default();
         }
-        self.activate = entry.owner.filter(|o| self.is_open(*o)).or_else(|| self.open_forms.last().map(|f| f.form));
-        self.active_form = self.activate;
+        self.activate_after_closing(form, entry.owner);
         let result = entry.result;
         self.cancel_inner_modals_of(form);
         self.fire(form, "on_close", &EventArgs::Value(PropValue::Enum(result.name().to_string())));

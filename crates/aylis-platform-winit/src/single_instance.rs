@@ -15,6 +15,10 @@
 //! A instância de outro usuário (`machine`) não recebe os argumentos: a segunda abertura só sai,
 //! com o aviso no stderr.
 //!
+//! A segunda abertura repassa os argumentos da linha de comando, ou a lista que o app deu
+//! ([`aylis_core::platform::send_to_first_instance`]); a primeira recebe a lista no
+//! `on_second_instance` antes de vir para a frente, e o handler pode recusar a janela.
+//!
 //! O projeto pode dar o nome exato da trava (`single_instance_name`: o mesmo de um programa
 //! anterior, para os dois não rodarem juntos), fazer a segunda abertura sair calada
 //! (`single_instance_second = quiet`: sem entregar nada e sem trazer a primeira) e soltar a trava
@@ -92,11 +96,30 @@ pub fn claim_single_instance_with(mode: SingleInstance, app_id: &str, name: &str
     if second == SecondInstance::Quiet {
         return false;
     }
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // A lista que o app escolheu (`send_to_first_instance`), ou a da linha de comando.
+    let args: Vec<String> = aylis_core::platform::first_instance_args().unwrap_or_else(|| std::env::args().skip(1).collect());
     if platform::forward(channel, &args) {
+        forward_links(&args);
         return false;
     }
     aylis_core::stderr_line!("aylis: o app já está aberto (por outro usuário desta máquina, ou por outro programa com a mesma trava); esta abertura sai");
+    false
+}
+
+/// Os links (`meuapp://...`) da segunda abertura vão também pelo canal dos links, para o
+/// `on_link` dos `UrlScheme` da primeira: a segunda sai aqui, antes de chegar à entrega dos
+/// links do começo da janela. Sem um `UrlScheme` ligado na primeira, ninguém recebe (e não se
+/// espera). Os mesmos argumentos já foram pelo canal da instância única (`on_second_instance`).
+fn forward_links(args: &[String]) -> bool {
+    let links: Vec<String> = args.iter().filter(|a| a.contains("://")).cloned().collect();
+    if links.is_empty() {
+        return false;
+    }
+    #[cfg(windows)]
+    return crate::url_scheme::forward(&links);
+    #[cfg(target_os = "linux")]
+    return crate::url_scheme_linux::forward(&links);
+    #[cfg(not(any(windows, target_os = "linux")))]
     false
 }
 
@@ -410,9 +433,22 @@ mod tests {
         assert!(claim_single_instance(SingleInstance::User, &app), "a primeira abertura segue");
         let mut ui = aylis_core::Ui::new();
         attach(ui.poster());
+        // Um `UrlScheme` ligado na primeira: o link da segunda chega no canal dos links (o
+        // `on_link`), além do `on_second_instance`.
+        #[cfg(windows)]
+        let links = {
+            let (tx, rx) = std::sync::mpsc::channel::<String>();
+            let tx = Mutex::new(tx);
+            crate::url_scheme::receive(Box::new(move |url| {
+                let _ = tx.lock().map(|t| t.send(url));
+            }));
+            // A thread do canal dos links cria o pipe dela.
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            rx
+        };
         let exe = std::env::current_exe().unwrap();
         let status = std::process::Command::new(exe)
-            .args(["--exact", "single_instance::tests::second_instance_helper", "--ignored", "--nocapture", "--test-threads=1"])
+            .args(["--exact", "single_instance::tests::second_instance_helper", "--ignored", "--nocapture", "--test-threads=1", "testeaylis://pedido/42"])
             .env(APP_ENV, &app)
             .status()
             .unwrap();
@@ -426,6 +462,8 @@ mod tests {
         let args = ui.second_instance_args().to_vec();
         assert!(args.iter().any(|a| a == "single_instance::tests::second_instance_helper"), "{args:?}");
         assert!(args.iter().any(|a| a == "--test-threads=1"), "{args:?}");
+        #[cfg(windows)]
+        assert_eq!(links.recv_timeout(std::time::Duration::from_secs(10)).as_deref(), Ok("testeaylis://pedido/42"), "o link chega no canal dos links");
     }
 
     #[test]
@@ -433,6 +471,37 @@ mod tests {
     fn second_instance_helper() {
         let Ok(app) = std::env::var(APP_ENV) else { return };
         assert!(!claim_single_instance(SingleInstance::User, &app), "com a primeira aberta, a segunda não segue");
+    }
+
+    /// A segunda abertura repassa a lista que o app deu (`send_to_first_instance`), no lugar da
+    /// linha de comando, cada item inteiro.
+    #[test]
+    fn the_second_instance_can_send_another_list() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let app = format!("dev.aylis.single-send-{}", std::process::id());
+        assert!(claim_single_instance(SingleInstance::User, &app), "a primeira abertura segue");
+        let mut ui = aylis_core::Ui::new();
+        attach(ui.poster());
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "single_instance::tests::send_list_helper", "--ignored", "--nocapture", "--test-threads=1"])
+            .env(APP_ENV, &app)
+            .status()
+            .unwrap();
+        assert!(status.success(), "a segunda abertura falhou: {status}");
+        let started = std::time::Instant::now();
+        while ui.second_instance_args().is_empty() && started.elapsed().as_secs() < 10 {
+            ui.process_posted();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(ui.second_instance_args(), ["abrir".to_string(), "pedido; 42".to_string()]);
+    }
+
+    #[test]
+    #[ignore = "a segunda abertura do teste acima, noutro processo"]
+    fn send_list_helper() {
+        let Ok(app) = std::env::var(APP_ENV) else { return };
+        aylis_core::platform::send_to_first_instance(vec!["abrir".into(), "pedido; 42".into()]);
+        assert!(!claim_single_instance(SingleInstance::User, &app));
     }
 
     /// A trava com o nome do projeto, o que a outra abertura espera dela.

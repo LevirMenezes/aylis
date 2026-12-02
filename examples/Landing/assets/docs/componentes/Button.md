@@ -25,6 +25,7 @@ Botão que dispara uma ação: texto, ícone opcional (à esquerda, à direita o
 | Propriedade | No Object Inspector | Tipo | O que faz |
 |---|---|---|---|
 | `checkable` | Marcável | lógico | Cada clique alterna o `checked` (um botão de ligar e desligar). |
+| `auto_check` | Marca sozinho | lógico | Com `checkable`, o clique alterna o `checked` sozinho (o padrão). Desligado, o clique só dispara o `on_click` e o app decide se marca (o botão que espera a resposta do backend). |
 | `modal_result` | Resultado do modal | um de: `none`, `ok`, `cancel`, `abort`, `retry`, `ignore`, `yes`, `no`, `close` | Num form modal, clicar fecha o form com este resultado: `ok` num "Confirmar", `cancel` num "Cancelar". |
 | `repeat_enter` | Repetir com Enter | lógico | O Enter seguro repete o clique (a repetição do teclado). Desligado, só o primeiro Enter clica. |
 | `default_button` | Botão padrão (Enter) | lógico | O botão padrão do form: o Enter que nenhum controle usou o clica. |

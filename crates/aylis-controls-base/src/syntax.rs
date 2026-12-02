@@ -96,6 +96,26 @@ struct Def {
     json_keys: bool,
     /// `TNome`, `INome` e `ENome` são tipos (a convenção do Pascal).
     pascal_types: bool,
+    /// Os caracteres de operador que saem coloridos (como palavra-chave): `*`, `=`, `<>` no SQL.
+    operators: &'static str,
+    /// Como a linha é lida ([`Mode`]).
+    mode: Mode,
+}
+
+/// Como uma linguagem é lida: código (a tabela de palavras) ou um dos formatos que não são
+/// código no mesmo sentido (marcação, folha de estilo, terminal).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Code,
+    /// HTML, XML e SVG: o nome da tag como palavra-chave, os atributos como tipo, os valores
+    /// como texto e as entidades (`&amp;`) como número.
+    Markup,
+    /// CSS: o seletor como chamada, a propriedade como tipo, as regras `@` como palavra-chave e
+    /// os números com unidade (e as cores `#fff`) como número.
+    Css,
+    /// Bash e sh: o comando (a primeira palavra) como chamada, as variáveis `$x` como tipo e o
+    /// `#` só como comentário no começo de uma palavra.
+    Shell,
 }
 
 const C_BLOCK: &[(&str, &str, bool)] = &[("/*", "*/", false)];
@@ -118,6 +138,8 @@ static RUST: Def = Def {
     rust_chars: true,
     json_keys: false,
     pascal_types: false,
+    operators: "",
+    mode: Mode::Code,
 };
 
 static PYTHON: Def = Def {
@@ -143,6 +165,8 @@ static PYTHON: Def = Def {
     rust_chars: false,
     json_keys: false,
     pascal_types: false,
+    operators: "",
+    mode: Mode::Code,
 };
 
 static JSON: Def = Def {
@@ -159,6 +183,8 @@ static JSON: Def = Def {
     rust_chars: false,
     json_keys: true,
     pascal_types: false,
+    operators: "",
+    mode: Mode::Code,
 };
 
 static PASCAL: Def = Def {
@@ -185,6 +211,8 @@ static PASCAL: Def = Def {
     rust_chars: false,
     json_keys: false,
     pascal_types: true,
+    operators: "",
+    mode: Mode::Code,
 };
 
 static TYPESCRIPT: Def = Def {
@@ -206,6 +234,8 @@ static TYPESCRIPT: Def = Def {
     rust_chars: false,
     json_keys: false,
     pascal_types: false,
+    operators: "",
+    mode: Mode::Code,
 };
 
 static CSHARP: Def = Def {
@@ -233,6 +263,8 @@ static CSHARP: Def = Def {
     rust_chars: false,
     json_keys: false,
     pascal_types: false,
+    operators: "",
+    mode: Mode::Code,
 };
 
 static JAVA: Def = Def {
@@ -254,6 +286,8 @@ static JAVA: Def = Def {
     rust_chars: false,
     json_keys: false,
     pascal_types: false,
+    operators: "",
+    mode: Mode::Code,
 };
 
 static GO: Def = Def {
@@ -276,6 +310,8 @@ static GO: Def = Def {
     rust_chars: false,
     json_keys: false,
     pascal_types: false,
+    operators: "",
+    mode: Mode::Code,
 };
 
 static CPP: Def = Def {
@@ -298,6 +334,8 @@ static CPP: Def = Def {
     rust_chars: false,
     json_keys: false,
     pascal_types: false,
+    operators: "",
+    mode: Mode::Code,
 };
 
 /// SQL: o comum aos dialetos (ANSI, com o que SQL Server, PostgreSQL, MySQL, SQLite e Oracle
@@ -328,6 +366,68 @@ static SQL: Def = Def {
     rust_chars: false,
     json_keys: false,
     pascal_types: false,
+    operators: "*=<>!+-/%|",
+    mode: Mode::Code,
+};
+
+/// HTML, XML e SVG ([`Mode::Markup`]): `<!-- -->` é o comentário.
+static MARKUP: Def = Def {
+    line_comments: &[],
+    blocks: &[("<!--", "-->", false)],
+    quotes: &[],
+    keywords: &[],
+    primitives: &[],
+    case_insensitive: false,
+    upper_is_type: false,
+    attr: Attr::None,
+    preprocessor: false,
+    pascal_numbers: false,
+    rust_chars: false,
+    json_keys: false,
+    pascal_types: false,
+    operators: "",
+    mode: Mode::Markup,
+};
+
+/// CSS ([`Mode::Css`]).
+static CSS: Def = Def {
+    line_comments: &[],
+    blocks: C_BLOCK,
+    quotes: &[q("\"", "\"", Escape::Backslash, false, ""), q("'", "'", Escape::Backslash, false, "")],
+    keywords: &[],
+    primitives: &[],
+    case_insensitive: false,
+    upper_is_type: false,
+    attr: Attr::None,
+    preprocessor: false,
+    pascal_numbers: false,
+    rust_chars: false,
+    json_keys: false,
+    pascal_types: false,
+    operators: "",
+    mode: Mode::Css,
+};
+
+/// Bash e sh ([`Mode::Shell`]).
+static SHELL: Def = Def {
+    line_comments: &["#"],
+    blocks: &[],
+    quotes: &[q("\"", "\"", Escape::Backslash, true, "$"), q("'", "'", Escape::None, true, "$")],
+    keywords: &[
+        "if", "then", "else", "elif", "fi", "for", "in", "do", "done", "case", "esac", "while", "until", "function", "select", "return", "exit", "export",
+        "local", "readonly", "declare", "unset", "source", "alias", "break", "continue", "shift", "trap", "set", "time",
+    ],
+    primitives: &[],
+    case_insensitive: false,
+    upper_is_type: false,
+    attr: Attr::None,
+    preprocessor: false,
+    pascal_numbers: false,
+    rust_chars: false,
+    json_keys: false,
+    pascal_types: false,
+    operators: "",
+    mode: Mode::Shell,
 };
 
 /// A tabela de uma linguagem pelo nome (ou pela extensão do arquivo).
@@ -343,12 +443,15 @@ fn def_of(name: &str) -> Option<&'static Def> {
         "go" | "golang" => &GO,
         "cpp" | "c++" | "cc" | "cxx" | "hpp" | "hh" | "c" | "h" => &CPP,
         "sql" => &SQL,
+        "html" | "htm" | "xhtml" | "xml" | "svg" | "xaml" | "plist" => &MARKUP,
+        "css" => &CSS,
+        "bash" | "sh" | "shell" | "zsh" => &SHELL,
         _ => return None,
     })
 }
 
 /// As linguagens que o realce conhece (o primeiro nome de cada uma).
-pub const LANGUAGES: [&str; 10] = ["rust", "python", "json", "pascal", "typescript", "csharp", "java", "go", "cpp", "sql"];
+pub const LANGUAGES: [&str; 13] = ["rust", "python", "json", "pascal", "typescript", "csharp", "java", "go", "cpp", "sql", "html", "css", "bash"];
 
 /// A linguagem não diferencia maiúsculas nas palavras (Pascal, SQL): os tokens do controle
 /// também não.
@@ -365,6 +468,8 @@ pub(crate) enum Carry {
     Block(usize, u32),
     /// Texto de várias linhas (qual).
     Str(usize),
+    /// Dentro de uma tag de marcação que continua na linha de baixo (os atributos um por linha).
+    Tag,
 }
 
 /// Os trechos de cada linha (`text.split('\n')`) na linguagem `language`. Linguagem
@@ -511,6 +616,11 @@ fn scan_quote(c: &[char], mut i: usize, quote: &Quote) -> (usize, bool) {
 }
 
 fn line_spans(def: &Def, line: &str, carry: &mut Carry) -> Vec<Span> {
+    match def.mode {
+        Mode::Markup => return markup_spans(def, line, carry),
+        Mode::Css => return css_spans(def, line, carry),
+        Mode::Code | Mode::Shell => {}
+    }
     let c: Vec<char> = line.chars().collect();
     let n = c.len();
     let mut out: Vec<Span> = Vec::new();
@@ -537,15 +647,38 @@ fn line_spans(def: &Def, line: &str, carry: &mut Carry) -> Vec<Span> {
             i = end;
             *carry = if closed { Carry::None } else { Carry::Str(k) };
         }
-        Carry::None => {}
+        Carry::None | Carry::Tag => {}
     }
+    let shell = def.mode == Mode::Shell;
+    // No terminal: a próxima palavra é um comando (no começo, depois de `|`, `;`, `&&`...).
+    let mut command = true;
     'scan: while i < n {
         let ch = c[i];
         let word_start = i == 0 || !is_ident(c[i - 1]);
-        // Comentário de linha.
-        if def.line_comments.iter().any(|lc| starts(&c, i, lc)) {
+        // Comentário de linha (no terminal, o `#` só no começo de uma palavra: `$#` não é).
+        if def.line_comments.iter().any(|lc| starts(&c, i, lc)) && (!shell || i == 0 || c[i - 1].is_whitespace()) {
             push(i, n, TokenKind::Comment);
             break;
+        }
+        // As variáveis do terminal: `$NOME`, `${...}`, `$1`, `$?`.
+        if shell && ch == '$' && c.get(i + 1).is_some_and(|x| *x != '\'' && *x != '"' && !x.is_whitespace()) {
+            let end = if c[i + 1] == '{' {
+                c[i..].iter().position(|&x| x == '}').map_or(n, |p| i + p + 1)
+            } else if is_ident(c[i + 1]) {
+                i + 1 + c[i + 1..].iter().take_while(|&&x| is_ident(x)).count()
+            } else {
+                i + 2
+            };
+            push(i, end, TokenKind::Type);
+            i = end;
+            command = false;
+            continue;
+        }
+        if shell && matches!(ch, '|' | ';' | '&' | '(' | '`') {
+            push(i, i + 1, TokenKind::Plain);
+            i += 1;
+            command = true;
+            continue;
         }
         // Comentário de bloco (no Pascal, `{$...}` é diretiva).
         for (b, block) in def.blocks.iter().enumerate() {
@@ -633,6 +766,25 @@ fn line_spans(def: &Def, line: &str, carry: &mut Carry) -> Vec<Span> {
             push(start, i, TokenKind::Number);
             continue;
         }
+        // O comando do terminal: a palavra inteira (`apt-get`, `./build.sh`, `/usr/bin/env`).
+        if shell && command && !ch.is_whitespace() {
+            let start = i;
+            while i < n && !c[i].is_whitespace() && !"|;&()<>\"'`$=".contains(c[i]) {
+                i += 1;
+            }
+            if i > start {
+                let word: String = c[start..i].iter().collect();
+                let keyword = def.keywords.contains(&word.as_str());
+                push(start, i, if keyword { TokenKind::Keyword } else { TokenKind::Function });
+                // Depois de `if`, `then`, `do`... vem outro comando; depois de `for x`, não.
+                command = keyword && matches!(word.as_str(), "if" | "then" | "else" | "elif" | "do" | "while" | "until" | "time" | "function");
+                continue;
+            }
+        }
+        if shell && !ch.is_whitespace() {
+            // Uma atribuição (`NOME=valor`) no lugar do comando também é palavra comum.
+            command = false;
+        }
         // Palavras.
         if is_ident(ch) && !ch.is_ascii_digit() {
             let start = i;
@@ -643,7 +795,9 @@ fn line_spans(def: &Def, line: &str, carry: &mut Carry) -> Vec<Span> {
             let lower = word.to_lowercase();
             let key = if def.case_insensitive { lower.as_str() } else { word.as_str() };
             let next = c[i..].iter().find(|x| !x.is_whitespace()).copied();
-            let kind = if def.keywords.contains(&key) {
+            let kind = if shell {
+                if def.keywords.contains(&key) { TokenKind::Keyword } else { TokenKind::Plain }
+            } else if def.keywords.contains(&key) {
                 TokenKind::Keyword
             } else if def.attr == Attr::Hash && next == Some('!') {
                 TokenKind::Function
@@ -663,7 +817,191 @@ fn line_spans(def: &Def, line: &str, carry: &mut Carry) -> Vec<Span> {
             push(start, i, kind);
             continue;
         }
-        push(i, i + 1, TokenKind::Plain);
+        push(i, i + 1, if def.operators.contains(ch) { TokenKind::Keyword } else { TokenKind::Plain });
+        i += 1;
+    }
+    out
+}
+
+/// Junta o trecho ao anterior quando é do mesmo tipo e encosta nele.
+fn push_span(out: &mut Vec<Span>, start: usize, end: usize, kind: TokenKind) {
+    if end > start {
+        match out.last_mut() {
+            Some(last) if last.kind == kind && last.end == start => last.end = end,
+            _ => out.push(Span { start, end, kind, scope: 0 }),
+        }
+    }
+}
+
+/// Uma linha de HTML, XML ou SVG ([`Mode::Markup`]).
+fn markup_spans(def: &Def, line: &str, carry: &mut Carry) -> Vec<Span> {
+    let c: Vec<char> = line.chars().collect();
+    let n = c.len();
+    let mut out = Vec::new();
+    let mut i = 0;
+    let mut in_tag = *carry == Carry::Tag;
+    if let Carry::Block(b, depth) = *carry {
+        let (end, left) = scan_block(&c, 0, def.blocks[b], depth);
+        push_span(&mut out, 0, end, TokenKind::Comment);
+        i = end;
+        if left > 0 {
+            return out;
+        }
+    }
+    *carry = Carry::None;
+    let name = |x: char| x.is_alphanumeric() || matches!(x, '-' | '_' | ':' | '.');
+    while i < n {
+        let ch = c[i];
+        if in_tag {
+            if ch == '>' || (ch == '/' && c.get(i + 1) == Some(&'>')) || (ch == '?' && c.get(i + 1) == Some(&'>')) {
+                let end = if ch == '>' { i + 1 } else { i + 2 };
+                push_span(&mut out, i, end, TokenKind::Plain);
+                i = end;
+                in_tag = false;
+            } else if ch == '"' || ch == '\'' {
+                let end = c[i + 1..].iter().position(|&x| x == ch).map_or(n, |p| i + p + 2);
+                push_span(&mut out, i, end, TokenKind::String);
+                i = end;
+            } else if name(ch) {
+                let start = i;
+                while i < n && name(c[i]) {
+                    i += 1;
+                }
+                // O valor sem aspas (`width=10`) depois do `=` também é texto.
+                let after_eq = out.last().is_some_and(|s: &Span| s.end == start) && start > 0 && c[start - 1] == '=';
+                push_span(&mut out, start, i, if after_eq { TokenKind::String } else { TokenKind::Type });
+            } else {
+                push_span(&mut out, i, i + 1, TokenKind::Plain);
+                i += 1;
+            }
+            continue;
+        }
+        if starts(&c, i, "<!--") {
+            let (end, left) = scan_block(&c, i + 4, def.blocks[0], 1);
+            push_span(&mut out, i, end, TokenKind::Comment);
+            if left > 0 {
+                *carry = Carry::Block(0, left);
+                return out;
+            }
+            i = end;
+            continue;
+        }
+        if ch == '<' && c.get(i + 1).is_some_and(|&x| x == '/' || x == '!' || x == '?' || x.is_alphabetic()) {
+            let open = if matches!(c[i + 1], '/' | '!' | '?') { 2 } else { 1 };
+            push_span(&mut out, i, i + open, TokenKind::Plain);
+            let start = i + open;
+            i = start + c[start..].iter().take_while(|&&x| name(x)).count();
+            push_span(&mut out, start, i, TokenKind::Keyword);
+            in_tag = true;
+            continue;
+        }
+        // As entidades (`&amp;`, `&#160;`).
+        if ch == '&' {
+            if let Some(p) = c[i + 1..].iter().take(10).position(|&x| x == ';') {
+                if p > 0 && c[i + 1..i + 1 + p].iter().all(|x| x.is_alphanumeric() || *x == '#') {
+                    push_span(&mut out, i, i + p + 2, TokenKind::Number);
+                    i += p + 2;
+                    continue;
+                }
+            }
+        }
+        push_span(&mut out, i, i + 1, TokenKind::Plain);
+        i += 1;
+    }
+    if in_tag {
+        *carry = Carry::Tag;
+    }
+    out
+}
+
+/// Uma linha de CSS ([`Mode::Css`]). Sem guardar as chaves entre as linhas: a linha sem `{`
+/// é de declarações (`color: red;`), e a com `{`, de seletor até ela.
+fn css_spans(def: &Def, line: &str, carry: &mut Carry) -> Vec<Span> {
+    let c: Vec<char> = line.chars().collect();
+    let n = c.len();
+    let mut out = Vec::new();
+    let mut i = 0;
+    if let Carry::Block(b, depth) = *carry {
+        let (end, left) = scan_block(&c, 0, def.blocks[b], depth);
+        push_span(&mut out, 0, end, TokenKind::Comment);
+        i = end;
+        if left > 0 {
+            return out;
+        }
+    }
+    *carry = Carry::None;
+    let mut inside = !c[i..].contains(&'{');
+    let word = |x: char| x.is_alphanumeric() || x == '-' || x == '_';
+    while i < n {
+        let ch = c[i];
+        if starts(&c, i, "/*") {
+            let (end, left) = scan_block(&c, i + 2, def.blocks[0], 1);
+            push_span(&mut out, i, end, TokenKind::Comment);
+            if left > 0 {
+                *carry = Carry::Block(0, left);
+                return out;
+            }
+            i = end;
+            continue;
+        }
+        if ch == '"' || ch == '\'' {
+            let quote = def.quotes.iter().find(|q| q.open.starts_with(ch)).copied().unwrap_or(def.quotes[0]);
+            let (end, _) = scan_quote(&c, i + 1, &quote);
+            push_span(&mut out, i, end, TokenKind::String);
+            i = end;
+            continue;
+        }
+        match ch {
+            '{' => inside = true,
+            '}' => inside = false,
+            _ => {}
+        }
+        // As regras `@media`, `@import` e o `!important`.
+        if (ch == '@' || ch == '!') && c.get(i + 1).is_some_and(|&x| word(x)) {
+            let end = i + 1 + c[i + 1..].iter().take_while(|&&x| word(x)).count();
+            push_span(&mut out, i, end, TokenKind::Keyword);
+            i = end;
+            continue;
+        }
+        let digit_start = ch.is_ascii_digit() || (ch == '.' && c.get(i + 1).is_some_and(char::is_ascii_digit));
+        let after_word = i > 0 && word(c[i - 1]);
+        if inside && ((digit_start && !after_word) || (ch == '#' && c.get(i + 1).is_some_and(char::is_ascii_hexdigit))) {
+            // O número com a unidade (`12px`, `1.5em`, `50%`) ou a cor (`#1E1E1E`).
+            let end = i + 1 + c[i + 1..].iter().take_while(|&&x| x.is_alphanumeric() || x == '.' || x == '%').count();
+            push_span(&mut out, i, end, TokenKind::Number);
+            i = end;
+            continue;
+        }
+        if word(ch) && !after_word {
+            let start = i;
+            while i < n && word(c[i]) {
+                i += 1;
+            }
+            let next = c[i..].iter().find(|x| !x.is_whitespace()).copied();
+            let kind = if next == Some('(') {
+                TokenKind::Function
+            } else if inside && next == Some(':') {
+                TokenKind::Type
+            } else if inside {
+                TokenKind::Plain
+            } else {
+                // O seletor (a tag, a `.classe`, o `#id`, o `:hover`) até a chave.
+                TokenKind::Function
+            };
+            let start = if !inside && start > 0 && matches!(c[start - 1], '.' | '#' | ':') { start - 1 } else { start };
+            if start < i && out.last().is_some_and(|s: &Span| s.end > start) {
+                // O `.`/`#` já entrou como sinal: o trecho dele passa a ser do seletor.
+                if let Some(last) = out.last_mut() {
+                    last.end = start;
+                    if last.end <= last.start {
+                        out.pop();
+                    }
+                }
+            }
+            push_span(&mut out, start, i, kind);
+            continue;
+        }
+        push_span(&mut out, i, i + 1, TokenKind::Plain);
         i += 1;
     }
     out

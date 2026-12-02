@@ -1,24 +1,25 @@
 //! Gera `crates/aylis-controls-base/data/emoji.tsv` (o seletor de emoji do aylis) a partir das listas
 //! oficiais, numa pasta com:
 //!
-//! - `emoji-test.txt`: <https://unicode.org/Public/emoji/latest/emoji-test.txt>;
-//! - `pt.json`: cldr-json, `cldr-annotations-full/annotations/pt/annotations.json`;
+//! - `emoji-test.txt`: <https://unicode.org/Public/17.0.0/emoji/emoji-test.txt>;
+//! - `pt.json`: cldr-json (a 48 em diante, a do Unicode 17), `cldr-annotations-full/annotations/pt/annotations.json`;
 //! - `pt-derived.json`: cldr-json, `cldr-annotations-derived-full/annotationsDerived/pt/annotations.json`.
 //!
 //! ```text
 //! aylis-tool emoji <pasta com os três arquivos>
 //! ```
 //!
-//! Só os emojis completos ("fully-qualified") até a versão 15.1 (as fontes de emoji dos
-//! sistemas já desenham), sem as variações de tom de pele (o seletor aplica o tom). Cada linha:
-//! grupo, emoji, nome em português, palavras de busca (português e inglês).
+//! Só os emojis completos ("fully-qualified") até a versão 17.0, sem as variações de tom de
+//! pele (o seletor aplica o tom). O que a fonte do sistema ainda não desenha o seletor esconde
+//! na hora (`TextService::has_glyphs`). Cada linha: grupo, emoji, nome em português, palavras
+//! de busca (português e inglês).
 
 use std::collections::HashMap;
 use std::path::Path;
 
 use serde_json::Value;
 
-const MAX_VERSION: f32 = 15.1;
+const MAX_VERSION: f32 = 17.0;
 const GROUPS: [(&str, &str); 9] = [
     ("Smileys & Emotion", "Carinhas e emoções"),
     ("People & Body", "Pessoas"),
@@ -109,7 +110,7 @@ mod tests {
 
     #[test]
     fn reads_the_unicode_list_with_portuguese_names() {
-        let text = "# group: Smileys & Emotion\n1F600 ; fully-qualified # 😀 E1.0 grinning face\n263A FE0F ; fully-qualified # ☺️ E0.6 smiling face\n263A ; unqualified # ☺ E0.6 smiling face\n# group: People & Body\n1F44B 1F3FB ; fully-qualified # 👋🏻 E1.0 waving hand: light skin tone\n1FAE8 ; fully-qualified # 🫨 E15.1 shaking face\n1FAE9 ; fully-qualified # 🫩 E16.0 face with bags\n";
+        let text = "# group: Smileys & Emotion\n1F600 ; fully-qualified # 😀 E1.0 grinning face\n263A FE0F ; fully-qualified # ☺️ E0.6 smiling face\n263A ; unqualified # ☺ E0.6 smiling face\n# group: People & Body\n1F44B 1F3FB ; fully-qualified # 👋🏻 E1.0 waving hand: light skin tone\n1FAE8 ; fully-qualified # 🫨 E15.1 shaking face\n1FAE9 ; fully-qualified # 🫩 E16.0 face with bags\n1FAEA ; fully-qualified # 🫪 E17.0 distorted face\n1FAEB ; fully-qualified # 🫫 E18.0 future face\n";
         let mut pt = HashMap::new();
         pt.insert("😀".to_string(), Names { tts: "rosto risonho".into(), words: vec!["Feliz".into(), "riso".into()] });
         pt.insert("☺".to_string(), Names { tts: "rosto sorridente".into(), words: vec![] });
@@ -117,6 +118,8 @@ mod tests {
         assert_eq!(out[0], "0\t😀\trosto risonho\tfeliz riso grinning face");
         assert_eq!(out[1], "0\t☺️\trosto sorridente\tsmiling face", "o CLDR sem o FE0F");
         assert_eq!(out[2], "1\t🫨\tshaking face\tshaking face", "sem nome em português: o inglês");
-        assert_eq!(out.len(), 3, "sem o não qualificado, o tom de pele e a versão 16");
+        assert_eq!(out[3], "1\t🫩\tface with bags\tface with bags", "o Unicode 16");
+        assert_eq!(out[4], "1\t🫪\tdistorted face\tdistorted face", "o Unicode 17");
+        assert_eq!(out.len(), 5, "sem o não qualificado, o tom de pele e o que passa do 17");
     }
 }

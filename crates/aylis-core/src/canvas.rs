@@ -734,6 +734,22 @@ pub enum SurfaceColor {
 pub trait TextService {
     /// Tamanho do texto; com `max_width`, considera a quebra de linha.
     fn measure(&self, text: &str, style: &TextStyle, max_width: Option<f32>) -> SizeF;
+
+    /// A fonte do estilo, ou a que o sistema põe no lugar dela, desenha `text` (um caractere,
+    /// um emoji com a sequência dele) sem o quadradinho do caractere que falta e, na sequência
+    /// com ZWJ, numa figura só? `None`: não dá para saber, e quem pergunta mostra. O padrão
+    /// responde `None`, para não quebrar quem implementa. Quem pergunta guarda a resposta (é
+    /// lenta: consulta as fontes do sistema).
+    fn has_glyphs(&self, _text: &str, _style: &TextStyle) -> Option<bool> {
+        None
+    }
+}
+
+/// O texto sem o que não é desenhado sozinho numa sequência de emoji (ZWJ, seletores de
+/// variação, a tecla U+20E3 e as etiquetas das bandeiras de região): os caracteres que a fonte
+/// tem de ter. Para as implementações de [`TextService::has_glyphs`].
+pub fn emoji_base_chars(text: &str) -> impl Iterator<Item = char> + '_ {
+    text.chars().filter(|c| !matches!(c, '\u{200D}' | '\u{FE0E}' | '\u{FE0F}' | '\u{20E3}' | '\u{E0020}'..='\u{E007F}'))
 }
 
 /// Sublinhado e tachado de uma linha de texto já desenhada (para os renderizadores que não

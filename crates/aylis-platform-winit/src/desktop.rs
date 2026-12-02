@@ -21,6 +21,20 @@ pub(crate) struct Desktop;
 
 #[cfg(not(any(web, mobile)))]
 impl DesktopService for Desktop {
+    fn idle_seconds(&self) -> Option<f64> {
+        crate::system_events::idle_seconds()
+    }
+
+    fn do_not_disturb(&self) -> Option<bool> {
+        crate::system_events::do_not_disturb()
+    }
+
+    #[cfg(windows)]
+    fn drag_files(&mut self, form: aylis_core::ComponentId, paths: &[String]) -> Result<bool, String> {
+        let hwnd = crate::win32::hwnd(form).ok_or_else(|| aylis_core::messages::t("A janela do form ainda não existe."))?;
+        crate::win_drag_out::drag(hwnd, paths)
+    }
+
     fn lock_keys(&self) -> Option<aylis_core::LockKeys> {
         Some(lock_keys())
     }
@@ -87,6 +101,9 @@ impl DesktopService for Desktop {
 
     fn set_start_with_login(&mut self, on: bool) -> Result<(), String> {
         crate::login::set_start_with_login(on)
+    }
+    fn set_start_with_login_args(&mut self, on: bool, args: &[String]) -> Result<(), String> {
+        crate::login::set_start_with_login_args(on, args)
     }
 
     fn release_single_instance(&mut self) {

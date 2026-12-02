@@ -16,6 +16,8 @@ struct FakeLinks {
     calls: Arc<Mutex<Vec<String>>>,
     registered: Arc<Mutex<Vec<String>>>,
     receivers: Arc<Mutex<Vec<Receiver>>>,
+    /// Os prefixos de outro programa que ainda existe.
+    taken: Arc<Mutex<Vec<String>>>,
 }
 
 impl LinkService for FakeLinks {
@@ -36,6 +38,9 @@ impl LinkService for FakeLinks {
     }
     fn scheme_registered(&mut self, scheme: &str) -> bool {
         self.registered.lock().unwrap().iter().any(|s| s == scheme)
+    }
+    fn scheme_taken(&mut self, scheme: &str) -> bool {
+        self.taken.lock().unwrap().iter().any(|s| s == scheme)
     }
     fn receive_links(&mut self, on_link: Receiver) {
         self.receivers.lock().unwrap().push(on_link);
@@ -137,4 +142,33 @@ fn in_the_designer_it_does_nothing() {
     ui.run_timers();
     assert!(links.calls.lock().unwrap().is_empty());
     assert!(links.receivers.lock().unwrap().is_empty());
+}
+
+/// O `register_mode`: `if_missing` não toma o prefixo de outro programa que existe (e registra
+/// quando ninguém tem), `never` só recebe, `always` (o padrão) registra sempre.
+#[test]
+fn the_register_mode_decides_whether_active_registers() {
+    let run = |mode: &str, scheme_name: &str, taken: bool| {
+        let mut ui = Ui::new();
+        aylis_controls::register(&mut ui);
+        let links = FakeLinks::default();
+        if taken {
+            links.taken.lock().unwrap().push(scheme_name.to_string());
+        }
+        ui.services_mut().links = Some(Box::new(links.clone()));
+        let form = ui.add_root(Form::new("t", 100.0, 100.0));
+        let scheme = ui.create("UrlScheme", Some(form)).unwrap();
+        ui.set_prop(scheme, "register_mode", mode).unwrap();
+        ui.set_prop(scheme, "scheme", scheme_name).unwrap();
+        ui.set_prop(scheme, "active", true).unwrap();
+        ui.set_time(0.01);
+        ui.run_timers();
+        let registered = !links.calls.lock().unwrap().is_empty();
+        let receives = links.receivers.lock().unwrap().len() == 1;
+        (registered, receives)
+    };
+    assert_eq!(run("always", "modoum", true), (true, true), "always toma o prefixo");
+    assert_eq!(run("if_missing", "mododois", true), (false, true), "if_missing deixa o do outro programa");
+    assert_eq!(run("if_missing", "modotres", false), (true, true), "if_missing registra quando ninguém tem");
+    assert_eq!(run("never", "modoquatro", false), (false, true), "never só recebe");
 }

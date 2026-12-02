@@ -176,30 +176,47 @@ pub fn import_svg(project: &Project, name: &str, svg: &str) -> Result<String, Er
     let image = aylis_vector::SvgImage::parse(svg)?;
     let view = image.view_box();
     let scale = 24.0 / view.width.max(view.height).max(1e-3);
-    let (outlines, stroke_only) = image.fill_outlines();
-    let parts: Vec<String> = outlines
-        .iter()
-        .map(|p| p.transformed(scale, aylis_core::PointF::new(-view.x * scale, -view.y * scale)).to_svg())
-        .collect();
-    if parts.is_empty() {
-        return Err(if stroke_only > 0 {
-            "o SVG só tem traços (ícone de contorno); os ícones do Aylis são preenchidos: converta os traços em formas no editor (\"Stroke to path\")".into()
-        } else {
-            "o SVG não tem formas".into()
-        });
-    }
+    let to_grid = |p: &aylis_core::Path| p.transformed(scale, aylis_core::PointF::new(-view.x * scale, -view.y * scale)).to_svg();
+    let (outlines, _) = image.fill_outlines();
+    // Com formas preenchidas, o ícone é preenchido (os traços soltos ficam de fora). Só de
+    // traço (o Lucide, o Tabler): a linha ganha a coluna da espessura, na grade de 24.
+    let row = if !outlines.is_empty() {
+        format!("{name}\t{}", outlines.iter().map(to_grid).collect::<Vec<_>>().join(" "))
+    } else {
+        let strokes = image.stroke_outlines();
+        if strokes.is_empty() {
+            return Err("o SVG não tem formas".into());
+        }
+        format!("{name}\t{}\t{}", strokes.iter().map(|(p, _)| to_grid(p)).collect::<Vec<_>>().join(" "), grid_stroke_width(&strokes, scale))
+    };
     let file = project.dir().join("assets/icons/app.txt");
     let mut text = std::fs::read_to_string(&file)
         .unwrap_or_else(|_| "# aylis-icons 1\n# title: Ícones do app\n# license: do próprio app\n# view: 0 0 24 24\n".into());
     let line_start = format!("{name}\t");
     let mut lines: Vec<String> = text.lines().filter(|l| !l.starts_with(&line_start)).map(str::to_string).collect();
-    lines.push(format!("{name}\t{}", parts.join(" ")));
+    lines.push(row);
     text = lines.join("\n") + "\n";
     if let Some(parent) = file.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     std::fs::write(&file, text).map_err(|e| e.to_string())?;
     Ok(format!("app:{name}"))
+}
+
+/// A espessura do traço de um ícone importado, na grade de 24: a das formas (uma linha do
+/// pacote tem uma espessura só; com várias, a mais comum), sem casas a mais.
+fn grid_stroke_width(strokes: &[(aylis_core::Path, f32)], scale: f32) -> String {
+    let mut counts: Vec<(i64, usize)> = Vec::new();
+    for (_, w) in strokes {
+        let key = (w * scale * 1000.0).round() as i64;
+        match counts.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, n)) => *n += 1,
+            None => counts.push((key, 1)),
+        }
+    }
+    let best = counts.iter().max_by_key(|(_, n)| *n).map_or(2000, |(k, _)| *k).max(1);
+    let text = format!("{:.3}", best as f64 / 1000.0);
+    text.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
 /// O caminho de um arquivo dentro do projeto (para a IDE mostrar).

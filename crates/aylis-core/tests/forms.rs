@@ -218,3 +218,38 @@ fn the_monitor_list_tracks_changes_and_goes_out_as_json() {
     let json = ui.monitors()[0].to_json(0);
     assert!(json.contains(r#""device":"\\\\.\\DISPLAY1""#) && json.contains("\"refresh_hz\":160") && json.contains("\"primary\":true"), "{json}");
 }
+
+/// Fechar pelo código um form que não tem o foco (um timer, outra thread) não ativa outra
+/// janela: o foco fica onde o usuário está. Fechar o que tem o foco ativa o dono (a convenção
+/// do Windows).
+#[test]
+fn closing_a_form_without_focus_does_not_activate_another_window() {
+    let mut ui = Ui::new();
+    let (main_form, _) = form(&mut ui, "frmPrincipal");
+    let (status, _) = form(&mut ui, "frmStatus");
+    let (editor, _) = form(&mut ui, "frmEditor");
+    ui.show(main_form).unwrap();
+    ui.show(status).unwrap();
+    ui.show(editor).unwrap();
+    let _ = ui.take_activation();
+    // A plataforma diz que o editor tem o foco.
+    ui.fire(status, "on_deactivate", &EventArgs::None);
+    ui.fire(editor, "on_activate", &EventArgs::None);
+
+    assert!(ui.close(status));
+    assert_eq!(ui.take_activation(), None, "o status não tinha o foco: ninguém é ativado");
+    assert_eq!(ui.active_form(), Some(editor));
+
+    // O que tem o foco fecha: a ativação passa para outra.
+    assert!(ui.close(editor));
+    assert_eq!(ui.take_activation(), Some(main_form));
+
+    // Com o foco em outro programa, também não.
+    let (other, _) = form(&mut ui, "frmOutro");
+    ui.show(other).unwrap();
+    let _ = ui.take_activation();
+    ui.fire(other, "on_activate", &EventArgs::None);
+    ui.fire(other, "on_deactivate", &EventArgs::None);
+    assert!(ui.close(other));
+    assert_eq!(ui.take_activation(), None);
+}

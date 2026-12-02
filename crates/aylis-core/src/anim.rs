@@ -358,9 +358,10 @@ impl Ui {
         owner: Option<ComponentId>,
     ) -> Result<()> {
         let invalid = || Error::invalid("só propriedades numéricas ou de cor podem ser animadas").with_property(property);
-        // Cor com nome (`success`, `text/85`): a do tema em uso.
+        // Cor com nome (`success`, `text/85`): a do tema em uso; o hex com opacidade
+        // (`#2563EB/15`) também passa por ela.
         let named = |v: PropValue| match v {
-            PropValue::String(s) if crate::palette::is_named(&s) => self.theme.resolve_color(&s).map_or(PropValue::String(s), PropValue::Color),
+            PropValue::String(s) if crate::palette::is_named(&s) || crate::ui::is_hex_with_opacity(&s) => self.theme.resolve_color(&s).map_or(PropValue::String(s), PropValue::Color),
             v => v,
         };
         let (from, to) = (named(from), named(to));
@@ -419,9 +420,18 @@ impl Ui {
         self.animations.iter().filter(|a| matches!(a.property.as_str(), "translate_x" | "translate_y" | "opacity")).map(|a| a.target)
     }
 
-    /// Há animação ou transição de estilo em andamento.
+    /// Há animação ou transição de estilo em andamento, num form à mostra: a de um form com a
+    /// janela escondida ou minimizada ([`Ui::form_shown`]) não pede quadro e continua quando
+    /// ele volta.
     pub fn is_animating(&self) -> bool {
-        !self.animations.is_empty() || !self.frame_hooks.is_empty() || self.frame_requests.borrow().iter().any(|(id, f)| f.0 && self.contains(*id)) || self.is_flinging() || self.is_middle_scrolling() || self.overscroll_active() || !self.transitions.is_empty()
+        let shown = |id: ComponentId| self.form_shown(id);
+        self.animations.iter().any(|a| shown(a.target))
+            || self.frame_hooks.iter().any(|&id| shown(id))
+            || self.frame_requests.borrow().iter().any(|(id, f)| f.0 && self.contains(*id) && shown(*id))
+            || self.is_flinging()
+            || self.is_middle_scrolling()
+            || self.overscroll_active()
+            || !self.transitions.is_empty()
     }
 
     /// Avança as animações até o tempo atual ([`Ui::time`]). A plataforma chama isto antes

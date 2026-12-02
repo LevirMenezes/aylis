@@ -78,3 +78,32 @@ fn texts_without_letters_are_not_translated() {
         assert!(aylis_project::i18n::translatable(t), "{t}");
     }
 }
+
+/// O `accessible_name` (o que o leitor de tela fala) e o `helper` do `Edit` são texto para o
+/// usuário: entram na lista e são traduzidos ao abrir.
+#[test]
+fn the_accessible_name_and_the_helper_are_translated() {
+    let base = temp("acc");
+    let project = create(&base, "Loja", Language::Rust).unwrap();
+    let form = r#"{ "aylis": 1, "root": { "class": "Form", "name": "frmPrincipal", "children": [
+        { "class": "Button", "name": "btnSalvar", "text": "Ok", "accessible_name": "Salvar o cliente" },
+        { "class": "Edit", "name": "edtNome", "helper": "Como no documento" } ] } }"#;
+    std::fs::write(project.file("forms/principal.json"), form).unwrap();
+    let texts = i18n::texts(&project).unwrap();
+    for t in ["Salvar o cliente", "Como no documento"] {
+        assert!(texts.contains(t), "{t}");
+    }
+    let mut map = std::collections::BTreeMap::new();
+    map.insert("Salvar o cliente".to_string(), "Save the customer".to_string());
+    map.insert("Como no documento".to_string(), "As in the document".to_string());
+    i18n::save_locale(&project, "en-US", &map).unwrap();
+    let mut en = project.clone();
+    en.locale = "en-US".into();
+    let mut ui = Ui::new();
+    aylis_controls::register(&mut ui);
+    let main = install(&mut ui, &en).unwrap();
+    let text = |ui: &Ui, name: &str, prop: &str| ui.get_prop(ui.find_in(main, name).unwrap(), prop).unwrap().to_str().unwrap().to_string();
+    assert_eq!(text(&ui, "btnSalvar", "accessible_name"), "Save the customer");
+    assert_eq!(text(&ui, "edtNome", "helper"), "As in the document");
+    let _ = std::fs::remove_dir_all(&base);
+}

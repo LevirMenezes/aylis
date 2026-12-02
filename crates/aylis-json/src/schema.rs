@@ -322,6 +322,11 @@ pub fn catalog(ui: &Ui) -> String {
         if instance.control().is_some_and(|cb| cb.can_focus()) {
             methods.push(("set_focus()".into(), "focus:void".into()));
         }
+        // Todo controle: a altura do conteúdo numa largura (`Ui::content_height`).
+        if instance.control().is_some() {
+            methods.push(("content_height(width:float)".into(), "invoke:float".into()));
+            methods.push(("begin_drag_files(paths:list)".into(), "invoke:void".into()));
+        }
         let commands: &[(&str, &str)] = match class.name {
             // O foco do form: quem tem e o próximo/anterior do Tab.
             "Form" => &[("show()", "show:void"), ("close()", "close:bool"), ("focused()", "focused:string"), ("focus_next()", "focus_next:void"), ("focus_prev()", "focus_prev:void")],

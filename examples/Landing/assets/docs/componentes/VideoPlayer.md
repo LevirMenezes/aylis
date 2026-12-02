@@ -14,6 +14,7 @@ Mostra vídeo: **ele mesmo desenha cada quadro**, então dá para ter cantos arr
 |---|---|---|---|
 | `fit` | Ajuste | um de: `contain`, `cover`, `stretch`, `center`, `original` | Como o quadro ocupa o controle: `contain` (inteiro), `cover` (cobre, cortando as bordas), `stretch`, `center` ou `original`. |
 | `radius` | Raio dos cantos | número | O raio dos cantos arredondados, em pontos (0: retos). |
+| `mirror` | Espelhado | lógico | Espelha a imagem na horizontal (como no `CameraView`): o vídeo gravado com a câmera da tela, que parece "ao contrário" sem ele. |
 | `show_video` | Mostrar o vídeo | lógico | Pinta o quadro no próprio lugar (o padrão). Desligado, o player só decodifica e segue o relógio: o app pinta o `current_frame`(VideoPlayer::current_frame) onde quiser, na ordem da cena (a letra por cima do vídeo), avisado por `on_frame`. O relatório do Tabernáculo, W12. |
 
 ### Comportamento
@@ -23,9 +24,9 @@ Mostra vídeo: **ele mesmo desenha cada quadro**, então dá para ter cantos arr
 | `file` | Arquivo | texto | Arquivo do aplicativo (`assets/video/abertura.mp4`) ou caminho no disco. |
 | `autoplay` | Toca sozinho | lógico | Começa a tocar assim que o arquivo abre. |
 | `looping` | Repetindo | lógico | Volta ao começo ao terminar, sem parar. |
-| `volume` | Volume | número | O volume, de 0 (mudo) a 1 (o máximo). |
+| `volume` | Volume | número | O volume, de 0 (mudo) a 2 (o dobro): 1 é o volume do arquivo; no navegador, até 1. |
 | `muted` | Mudo | lógico | Sem som, sem perder o `volume`. |
-| `rate` | Velocidade | número | A velocidade: 1 é a normal, 2 o dobro, 0.5 a metade. Fora de 1 o som fica mudo (volta no lugar certo em 1). Só áudio e o navegador tocam sempre em 1. |
+| `rate` | Velocidade | número | A velocidade: 1 é a normal, 2 o dobro, 0.5 a metade. De 0,25 a 3 o som acompanha com o tom preservado; fora disso fica mudo (volta no lugar certo). A posição fica no tempo do arquivo. No navegador, o `playbackRate` do `<video>` (com `preservesPitch`). |
 | `output` | Saída | lista de `OutputSpec` | As saídas do som (como no `MediaPlayer`). No navegador, o `<video>` toca na saída padrão. |
 | `frames_ahead` | Quadros à frente | inteiro | Quantos quadros o decodificador prepara à frente do relógio (0: o padrão, 6; W13). |
 | `decoder` | Decodificador | um de: `auto`, `gpu`, `cpu` | Onde decodificar: `auto` (o padrão) na CPU até 480p e na placa os maiores, `gpu` ou `cpu`. Cada vídeo na placa é uma sessão do decodificador, que pesa (~16 MB no Windows): numa parede de câmeras pequenas, a CPU sai mais leve. Só o Windows escolhe; nas outras plataformas o sistema decide. Vale ao abrir o arquivo (o próximo `file`). |

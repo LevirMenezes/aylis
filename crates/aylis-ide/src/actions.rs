@@ -1609,9 +1609,15 @@ pub fn push_reload(st: &crate::state::State, kind: &str, name: &str, path: &Path
         return None;
     }
     let dev = st.dev.as_ref().filter(|d| d.connected())?;
-    let text = match std::fs::read_to_string(path) {
+    // Um tema que parte de outro do projeto (`"base": "marca"`) vai já resolvido: o app não lê
+    // os outros arquivos de `themes/`.
+    let project_theme = (kind == "theme").then_some(st.project.as_ref()).flatten().and_then(|p| {
+        let rel = path.strip_prefix(p.dir()).ok()?.to_str()?.replace('\\', "/");
+        Some(aylis_project::theme_for_app(&aylis_project::Files::Dir(p.dir()), &rel))
+    });
+    let text = match project_theme.map_or_else(|| std::fs::read_to_string(path).map_err(|e| e.to_string()), |r| r) {
         Ok(t) => t,
-        Err(e) => return Some(Err(e.to_string())),
+        Err(e) => return Some(Err(e)),
     };
     Some(dev.reload(kind, name, &text))
 }

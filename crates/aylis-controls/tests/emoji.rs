@@ -88,7 +88,10 @@ fn map_projection_round_trips_and_parses_markers() {
     m.markers = r#"[{"latitude": -23.56, "longitude": -46.65, "label": "MASP"}, {"latitude": 1, "longitude": 2}]"#.into();
     assert_eq!(
         m.marker_list(),
-        vec![MapMarker { latitude: -23.56, longitude: -46.65, label: "MASP".into() }, MapMarker { latitude: 1.0, longitude: 2.0, label: String::new() }]
+        vec![
+            MapMarker { latitude: -23.56, longitude: -46.65, label: "MASP".into(), ..Default::default() },
+            MapMarker { latitude: 1.0, longitude: 2.0, ..Default::default() }
+        ]
     );
     // JSON inválido (o texto antigo): nenhum marcador, sem pânico.
     m.markers = "-23.56,-46.65,MASP".into();

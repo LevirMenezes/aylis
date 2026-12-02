@@ -14,6 +14,10 @@ default = ["http"]
 # rustls; o mesmo que o aylis-platform-winit já usa). Sem ela, no Windows o Media Foundation
 # ainda abre o endereço.
 http = ["dep:ureq"]
+# Opus em Ogg e em WebM (o som do `AudioPlayer` e do `VideoPlayer`) e a gravação do microfone
+# em `.opus`: o `opus-rs` (Rust puro, sem dependências, BSD-3) e o leitor de Matroska/WebM do
+# Symphonia. Desligada por padrão (veja docs/medidas.md); no navegador, o `<video>` já toca Opus.
+opus = ["dep:opus-rs", "symphonia/mkv"]
 # Liga o teste `busy_ui_thread`, que mexe no mouse de verdade e abre janelas (fora do `test-all`).
 real-input = []
 
@@ -23,6 +27,11 @@ symphonia = { version = "0.5", default-features = false, features = ["mp3", "aac
 cpal = "0.18"
 # Foto da câmera em PNG.
 png = "0.18"
+# Foto da câmera em JPEG: o codificador do `image` (o mesmo crate e os mesmos formatos que o
+# aylis-controls-base já leva; o `jpeg-encoder` tem a licença IJG, fora do deny.toml).
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+# O decodificador e o codificador de Opus (feature `opus`).
+opus-rs = { version = "0.1.42", optional = true }
 # As saídas (`output`) e as fontes do mixer (`sources`) são listas de registros em JSON.
 serde_json = "1"
 # Os registros dos eventos (o `on_probe` do `MediaInfo`).
@@ -32,6 +41,8 @@ serde = { version = "1", features = ["derive"] }
 ureq = { version = "3", optional = true }
 
 [target.'cfg(windows)'.dependencies]
+# O `#[implement]` do aviso da ativação do loopback por processo usa o `windows_core` direto.
+windows-core = "0.62"
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",
@@ -41,6 +52,9 @@ windows = { version = "0.62", features = [
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Media_MediaFoundation",
+    # As entradas e saídas padrão de cada papel (IMMDeviceEnumerator) e o loopback por processo.
+    "Win32_Media_Audio",
+    "Win32_System_Threading",
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_Foundation",
@@ -74,6 +88,8 @@ web-sys = { version = "0.3", features = [
     "MediaDevices", "MediaStream", "MediaStreamConstraints", "MediaStreamTrack", "Navigator",
     "Blob", "BlobPropertyBag", "CanvasRenderingContext2d", "Document", "Element", "HtmlCanvasElement", "HtmlMediaElement",
     "HtmlVideoElement", "ImageData", "MediaError", "Url", "Window",
+    # A gravação da câmera no navegador.
+    "MediaRecorder", "BlobEvent",
 ] }
 
 [dev-dependencies]
@@ -94,6 +110,11 @@ windows = { version = "0.62", features = ["Win32_Graphics_Dwm", "Win32_Graphics_
 name = "busy_ui_thread"
 harness = false
 required-features = ["real-input"]
+
+# O Opus dentro de um WebM (a feature `opus`).
+[[test]]
+name = "opus_webm"
+required-features = ["opus"]
 
 # As janelas, os timers e os vídeos com a thread da tela ocupada (sem mouse: roda no `test-all`).
 [[test]]

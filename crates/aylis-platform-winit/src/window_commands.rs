@@ -189,6 +189,27 @@ impl App {
                 } else {
                     winit::window::UserAttentionType::Informational
                 })),
+                // No Windows, o `FlashWindowEx` com o número de piscadas; nos outros, o pedido de
+                // atenção do sistema (sem contar).
+                WindowCommand::Flash { critical, count } => {
+                    #[cfg(windows)]
+                    win32::flash(window, critical, count);
+                    #[cfg(not(windows))]
+                    {
+                        let _ = count;
+                        window.request_user_attention(Some(if critical {
+                            winit::window::UserAttentionType::Critical
+                        } else {
+                            winit::window::UserAttentionType::Informational
+                        }));
+                    }
+                }
+                WindowCommand::StopAttention => {
+                    #[cfg(windows)]
+                    win32::stop_flash(window);
+                    #[cfg(not(windows))]
+                    window.request_user_attention(None);
+                }
                 WindowCommand::UpdateOpacity => {
                     #[cfg(windows)]
                     win32::set_opacity(window, self.form_opacity(form));

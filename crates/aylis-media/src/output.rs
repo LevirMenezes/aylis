@@ -15,23 +15,40 @@ use std::sync::{Arc, Mutex};
 #[derive(Clone, Debug, PartialEq)]
 pub struct OutputDevice {
     pub name: String,
+    /// O id do sistema, que não muda quando o nome muda (também serve no `output`).
+    pub id: String,
     /// A saída padrão do sistema.
     pub is_default: bool,
+    /// A saída padrão das chamadas (o Windows separa as duas; nas outras plataformas, `false`).
+    pub is_communications: bool,
     pub channels: u16,
     pub sample_rate: u32,
 }
 
-/// As saídas de áudio do sistema (a padrão marcada).
+/// As saídas de áudio do sistema (a padrão e a de comunicação marcadas).
 pub fn output_devices() -> Vec<OutputDevice> {
     use cpal::traits::{DeviceTrait, HostTrait};
     let host = cpal::default_host();
-    let default = host.default_output_device().and_then(|d| d.description().ok()).map(|d| d.name().to_string());
+    #[cfg(windows)]
+    let (default_id, communications_id) = crate::win_audio::default_endpoint_ids(false);
+    #[cfg(not(windows))]
+    let (default_id, communications_id): (Option<String>, Option<String>) =
+        (host.default_output_device().and_then(|d| d.id().ok()).map(|i| i.id().to_string()), None);
     let Ok(devices) = host.output_devices() else { return Vec::new() };
     devices
         .filter_map(|d| {
             let name = d.description().ok()?.name().to_string();
             let config = d.default_output_config().ok()?;
-            Some(OutputDevice { is_default: default.as_deref() == Some(name.as_str()), name, channels: config.channels(), sample_rate: config.sample_rate() })
+            let raw = d.id().ok();
+            let native = raw.as_ref().map(|i| i.id().to_string());
+            Some(OutputDevice {
+                is_default: native.is_some() && native == default_id,
+                is_communications: native.is_some() && native == communications_id,
+                id: raw.map(|i| i.to_string()).unwrap_or_else(|| name.clone()),
+                name,
+                channels: config.channels(),
+                sample_rate: config.sample_rate(),
+            })
         })
         .collect()
 }
@@ -147,14 +164,14 @@ pub struct Sink {
     pub queue: Arc<SinkQueue>,
 }
 
-/// Procura a saída pelo nome (vazio: a padrão).
+/// Procura a saída pelo nome ou pelo id do sistema (vazio: a padrão).
 pub(crate) fn find_output(name: &str) -> Option<cpal::Device> {
     use cpal::traits::{DeviceTrait, HostTrait};
     let host = cpal::default_host();
     if name.is_empty() {
         return host.default_output_device();
     }
-    host.output_devices().ok()?.find(|d| d.description().is_ok_and(|n| n.name() == name))
+    host.output_devices().ok()?.find(|d| d.description().is_ok_and(|n| n.name() == name) || d.id().is_ok_and(|i| i.to_string() == name))
 }
 
 impl Sink {
@@ -236,10 +253,23 @@ pub(crate) fn drift_correction(queued_frames: f64, target_frames: f64, rate: f64
 }
 
 /// Um ponto de escuta: recebe uma cópia do som (48 kHz, estéreo) de um player ou de uma
-/// entrada, para o [`AudioMixer`](crate::AudioMixer). Guarda no máximo 1 s.
-#[derive(Clone, Default)]
+/// entrada, para o [`AudioMixer`](crate::AudioMixer). Guarda no máximo 1 s, ou o limite de
+/// [`Tap::with_limit`] (sem limite: quem grava ou manda pela rede tira no próprio ritmo).
+#[derive(Clone)]
 pub struct Tap {
-    inner: Arc<Mutex<VecDeque<f32>>>,
+    inner: Arc<TapBuffer>,
+}
+
+pub(crate) struct TapBuffer {
+    queue: Mutex<VecDeque<f32>>,
+    /// Quantas amostras guarda no máximo (`None`: todas).
+    limit: Option<usize>,
+}
+
+impl Default for Tap {
+    fn default() -> Self {
+        Self::with_limit(Some(1.0))
+    }
 }
 
 /// O formato dos pontos de escuta e do mixer.
@@ -251,14 +281,21 @@ impl Tap {
         Self::default()
     }
 
-    /// Acrescenta amostras (48 kHz, estéreo); passando de 1 s, joga fora as mais velhas.
+    /// Um ponto que guarda no máximo `seconds` (`None`: tudo, até alguém tirar).
+    pub fn with_limit(seconds: Option<f64>) -> Self {
+        let limit = seconds.map(|s| (s.max(0.0) * MIX_RATE as f64) as usize * MIX_CHANNELS as usize);
+        Self { inner: Arc::new(TapBuffer { queue: Mutex::new(VecDeque::new()), limit }) }
+    }
+
+    /// Acrescenta amostras (48 kHz, estéreo); passando do limite, joga fora as mais velhas.
     pub fn push(&self, samples: impl IntoIterator<Item = f32>) {
-        if let Ok(mut q) = self.inner.lock() {
+        if let Ok(mut q) = self.inner.queue.lock() {
             q.extend(samples);
-            let max = (MIX_RATE * MIX_CHANNELS as u32) as usize;
-            if q.len() > max {
-                let extra = q.len() - max;
-                q.drain(..extra);
+            if let Some(max) = self.inner.limit {
+                if q.len() > max {
+                    let extra = q.len() - max;
+                    q.drain(..extra);
+                }
             }
         }
     }
@@ -267,16 +304,25 @@ impl Tap {
     pub fn take(&self, frames: usize, out: &mut Vec<f32>) {
         out.clear();
         let n = frames * MIX_CHANNELS as usize;
-        if let Ok(mut q) = self.inner.lock() {
+        if let Ok(mut q) = self.inner.queue.lock() {
             let available = q.len().min(n);
             out.extend(q.drain(..available));
         }
         out.resize(n, 0.0);
     }
 
+    /// Tira tudo o que chegou, em quadros inteiros (sem completar com silêncio).
+    pub fn drain(&self, out: &mut Vec<f32>) {
+        out.clear();
+        if let Ok(mut q) = self.inner.queue.lock() {
+            let n = q.len() / MIX_CHANNELS as usize * MIX_CHANNELS as usize;
+            out.extend(q.drain(..n));
+        }
+    }
+
     /// Quadros esperando.
     pub fn available(&self) -> usize {
-        self.inner.lock().map_or(0, |q| q.len()) / MIX_CHANNELS as usize
+        self.inner.queue.lock().map_or(0, |q| q.len()) / MIX_CHANNELS as usize
     }
 
     /// Ninguém mais escuta (só o dono ficou com ele).
@@ -293,7 +339,7 @@ impl Tap {
 
 /// Um [`Tap`] guardado sem segurá-lo ([`Tap::downgrade`]): some quando quem escuta solta.
 #[derive(Clone)]
-pub(crate) struct WeakTap(std::sync::Weak<Mutex<VecDeque<f32>>>);
+pub(crate) struct WeakTap(std::sync::Weak<TapBuffer>);
 
 impl WeakTap {
     pub(crate) fn upgrade(&self) -> Option<Tap> {
@@ -387,6 +433,20 @@ mod tests {
         let empty = Tap::new();
         empty.take(3, &mut out);
         assert_eq!(out, vec![0.0; 6]);
+    }
+
+    #[test]
+    fn a_tap_without_limit_keeps_everything_until_drained() {
+        let tap = Tap::with_limit(None);
+        tap.push(std::iter::repeat_n(0.25, 5 * MIX_RATE as usize * 2));
+        assert_eq!(tap.available(), 5 * MIX_RATE as usize, "passa de 1 s");
+        let mut out = Vec::new();
+        tap.drain(&mut out);
+        assert_eq!(out.len(), 5 * MIX_RATE as usize * 2);
+        assert_eq!(tap.available(), 0);
+        let short = Tap::with_limit(Some(0.5));
+        short.push(std::iter::repeat_n(0.0, MIX_RATE as usize * 2));
+        assert_eq!(short.available(), MIX_RATE as usize / 2);
     }
 
     #[test]

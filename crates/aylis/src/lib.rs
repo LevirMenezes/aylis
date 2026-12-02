@@ -92,6 +92,12 @@ pub use aylis_data as data;
 pub use aylis_dbcontrols as dbcontrols;
 #[cfg(feature = "providers")]
 pub use aylis_providers as providers;
+/// A atualização do app publicado no Windows: [`update::check`] lê o manifesto que a publicação
+/// grava, [`update::download`] baixa e confere (o SHA-256 e a assinatura do mesmo publicador) e
+/// [`update::apply`] troca o `.exe` e reabre; o componente [`update::Updater`] faz o mesmo pelo
+/// nome, em qualquer linguagem.
+#[cfg(feature = "update")]
+pub use aylis_providers::update;
 pub use aylis_json as json;
 #[cfg(feature = "media")]
 pub use aylis_media as media;
@@ -118,16 +124,16 @@ pub mod prelude {
     // (`aylis::controls::TreeNode`). O teste `prelude_names` do `aylis-tools` confere.
     pub use aylis_controls::{
         action_sheet, ActionSheet, ActivityIndicator, ActivityRings, Aggregate, AjaxBar, Analytics, AngleDial,
-        AnimatedText, AppBar, AppBarSize, ApplicationEvents, AppLink, apply_mask, AutoComplete, Avatar,
+        AnimatedText, AppBar, AppBarSize, ApplicationEvents, AppLink, apply_mask, AutoComplete, Avatar, AvatarInitials,
         AvatarGroup, BackgroundService, Badge, BadgeAnchor, Banner, Battery, bi, Biometrics, Bitmap,
-        block_end, Bluetooth, BLUETOOTH_DEVICE, BLUETOOTH_VALUE, BluetoothValue, Bookmark, BorderStyle,
+        BLOCK_PART, block_end, BlockEditor, Bluetooth, BLUETOOTH_DEVICE, BLUETOOTH_VALUE, BluetoothValue, Bookmark, BorderStyle,
         BottomNavigation, BottomSheet, Breadcrumb, BusyAction, BusyWatcher, Button, ButtonGroup, Calendar,
         CalendarEventClick, CalendarView, CALL_RECORD, Card, CaretStyle, Carousel, Chart, CHART_SERIES,
         ChartKind, ChartSync, ChatBubble, ChatMessage, ChatView, check_rules, CheckBox, Chip, ChipGroup,
         Clipboard, CloseAction, CodeEditor, ColorEdit, ColorPicker, ComboArrow, ComboBox, CommandPalette,
-        Compass, confirm, Conveyor, CropBox, CropSelection, CursorConfine, DataModule, DateEdit, DateTimeEdit,
+        Compass, confirm, confirm_with, Conveyor, CropBox, CropSelection, CursorConfine, DataModule, DateEdit, DateTimeEdit,
         Day, days_in_month, Diagnostic, DialogKind, DirectionPad, Divider, DlgKind, docking, DragImage,
-        DrawMode, EasingEditor, Edit, ElectricalSymbol, EmergencyStop, emoji_groups, emoji_list, EmojiInfo,
+        DrawMode, EasingEditor, Edit, ElectricalSymbol, EmergencyStop, emoji_groups, emoji_list, EmojiGroups, EmojiInfo,
         EmojiPicker, EmptyState, EventCalendar, EventInterceptor, EventRecorder, ExceptionEvent, Expander,
         Fan, field, FileDropZone, FileInput, find_matches, FlowLayout, FlowMeter, fold, Form, format_time,
         FormPosition, FpsMeter, Frame, FrameTimer, FrameView, FullScreenMode, Gamepad, GATT_CHARACTERISTIC,
@@ -135,11 +141,11 @@ pub mod prelude {
         HotkeyEdit, IconPosition, IconView, image_list, IMAGE_LIST_ITEM, IMAGE_SIZE, ImageList, ImageView,
         industrial, InnerLoading, InterceptScope, Joystick, KeepAwake, KeyboardCapture, Kinder, Knob, Label, Layout,
         LegendPosition, LevelMeter, LightSensor, LineDirection, list_header, LIST_VIEW_ITEM, ListBox,
-        ListHeader, ListItem, ListOrientation, ListView, LoadingIndicator, Location, LockScreen, looks,
-        LowerPanel, MainMenu, Manometer, MAP_MARKER, MAP_POINT, MapPoint, MapView, markup_plain, markup_runs,
+        ListHeader, ListItem, ListAnchor, HighlightMode, ListOrientation, LoadMoreAt, ListView, LoadingIndicator, Location, LockScreen, looks,
+        LowerPanel, MainMenu, Manometer, MAP_MARKER, MAP_POINT, MapView, markup_plain, markup_runs,
         markup_spans, MarkupSpan, MarkupTable, MediaCard, Memo, MenuItem, message_dlg, MessageDialog,
         MessageStatus, MotionSensor, Motor, name_color, NavigationDrawer, NavigationRail, Network, Nfc,
-        NFC_RECORD, NodeGraph, Notification, NOTIFICATION_BUTTON, notify, NotifyAction, NumberBox, OpenDialog,
+        NFC_RECORD, NodeGraph, Notification, NOTIFICATION_BUTTON, NotificationEvent, NotificationInputValue, notify, NotifyAction, NumberBox, OpenDialog,
         OptionGroup, OptionKind, OtpInput, PageControl, Pagination, paint_glass, paint_spinner, PaintCanvas,
         PaintTool, PAIRED_DEVICE, PALETTE_SELECTION, PaletteSelection, Panel, Parallax, parse_events,
         parse_filter, parse_hex, parse_shortcut, parse_time, PERMISSION_ANSWER, PERMISSION_REASON,
@@ -149,16 +155,16 @@ pub mod prelude {
         RadioButton, RadioGroup, RangeSlider, Rating, RecordButton, recorder, Recording, RECORDING_EXTENSION,
         Rectangle, recycler, register, RenderSettings, RICH_EDITOR_TOOLBAR, RichBlock, RichBlockKind,
         RichEditor, RichFormat, Ringtone, RowSource, SaveDialog, Screen, ScreenItem, ScreenLayout, scroll_bar,
-        ScrollBarMode, ScrollBox, search, SeekBar, SegmentedControl, SelectionMode, SelectorSwitch, Series,
+        ScrollAlign, ScrollBarMode, ScrollBox, search, SeekBar, SegmentedControl, SelectionMode, SelectorSwitch, Series,
         SeriesFill, SeriesKind, set_dialog_icon, set_prompt_required, SevenSegment, ShadowEditor, shapes,
         SHARED_CONTENT, SharedContent, show_message, SideSheet, SignalLight, SignalState, Silo, Sizer,
         SkeletonLoader, SlideItem, SmoothScroll, SnackAction, Snackbar, snackbar, SpeedDial, SpinnerKind,
-        SplitButton, Splitter, StatusBar, Stepper, Suggestion, SwipeAction, Switch, Symbol, SyncEvent,
+        SplitButton, Splitter, StatusBar, Stepper, SUGGESTION, SUGGESTION_PICK, SuggestionPick, SwipeAction, Switch, Symbol, SyncEvent,
         SyncKind, syntax, SystemBars, Tab, TabControl, TabDrop, TabItem, TableSeparator, TabMove, TabPosition,
-        TabStrip, TankLevel, Taskbar, TEXT_EFFECT, textmate, textmate_theme, Thermometer, TimeEdit, Timeline,
+        TabStrip, TankLevel, Taskbar, TEXT_EFFECT, TEXT_RANGE, textmate, textmate_theme, Thermometer, TimeEdit, Timeline,
         TimePicker, Timer, TimingEditor, TitleAlign, TitleBar, toast, ToastKind, ToastStack, ToolBar, TOPMOST_LOST, TopmostLost,
         TrackBar, trader, TrayIcon, TREE_NODE, TreeLeafLayout, TreeNodeRects, TreeView, unproject, UpDown,
-        Uploader, UrlScheme, validate_form, ValueFormat, Valve, ValveState, Vibration, VirtualList,
+        Uploader, UrlScheme, SchemeRegister, validate_form, ValueFormat, Valve, ValveState, Vibration, VirtualList,
         WakeAppAction, Waveform, WheelPicker, window_state_commands, WindowCorners, WindowSettings,
         WindowSettingsScope, WindowShape, WindowState, Wire,
     };
@@ -177,7 +183,7 @@ pub mod prelude {
     #[cfg(feature = "dbcontrols")]
     pub use aylis_dbcontrols::{BandKind, Column, ColumnKind, ColumnLayout, DBChart, DBImage, DataGrid, DataNavigator, DataRepeater, GridColumn, HorizontalWheel, NavButton};
     #[cfg(feature = "media")]
-    pub use aylis_media::{AudioSpectrum, CameraQuality, MediaInfo, MediaPlayer, MediaTagsInfo, MediaSession, Playlist, RepeatMode, ScopeKind, SpectrumStyle, VideoDecode, VideoPlayer, VideoScope};
+    pub use aylis_media::{AudioSpectrum, RecordFormat, CameraQuality, MediaInfo, MediaPlayer, MediaTagsInfo, MediaSession, Playlist, RepeatMode, ScopeKind, SpectrumStyle, VideoDecode, VideoPlayer, VideoScope};
     #[cfg(feature = "vector")]
     pub use aylis_vector::{Lottie, Svg};
     #[cfg(feature = "markdown")]
@@ -196,6 +202,12 @@ pub mod prelude {
     pub use aylis_providers::net::{HttpClient, HttpResult};
     #[cfg(feature = "websocket")]
     pub use aylis_providers::net::{WebSocketClient, WebSocketClose};
+    #[cfg(feature = "update")]
+    pub use aylis_providers::update::{UpdateInfo, Updater};
+    #[cfg(feature = "docview")]
+    pub use aylis_docview::DocErrorKind;
+    #[cfg(feature = "providers")]
+    pub use aylis_providers::OfficeConverter;
 
     pub use crate::Application;
 }
@@ -263,6 +275,7 @@ pub mod classes {
         PopupMenu: aylis_controls::PopupMenu => "Menus",
         MenuItem: aylis_controls::MenuItem => "Menus",
         Memo: aylis_controls::Memo => "Standard",
+        BlockEditor: aylis_controls::BlockEditor => "Standard",
         CodeEditor: aylis_controls::CodeEditor => "Standard",
         TabStrip: aylis_controls::TabStrip => "Layouts",
         NumberBox: aylis_controls::NumberBox => "Standard",
@@ -432,6 +445,8 @@ pub mod classes {
         #[cfg(feature = "providers")] TileServerProvider: aylis_providers::TileServerProvider => "Providers",
         #[cfg(feature = "providers")] OleObject: aylis_providers::OleObject => "System",
         #[cfg(feature = "providers")] WmiQuery: aylis_providers::WmiQuery => "System",
+        #[cfg(feature = "providers")] OfficeConverter: aylis_providers::OfficeConverter => "Providers",
+        #[cfg(feature = "update")] Updater: aylis_providers::Updater => "System",
         #[cfg(feature = "media")] MediaPlayer: aylis_media::MediaPlayer => "Media",
         #[cfg(feature = "media")] VideoPlayer: aylis_media::VideoPlayer => "Media",
         #[cfg(feature = "media")] Microphone: aylis_media::Microphone => "Media",
@@ -534,8 +549,6 @@ pub use web_remote::run_remote_web;
 
 pub type Error = Box<dyn std::error::Error>;
 
-static APP_VERSION: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
-
 /// Solta a trava do `single_instance` do projeto antes de o app relançar a si mesmo (a
 /// atualização que troca o exe e abre o novo): a nova abertura passa a ser a primeira. O
 /// mesmo que `ui.release_single_instance()`, sem o `Ui` à mão.
@@ -561,13 +574,13 @@ pub fn starts_with_login() -> bool {
 /// `.exe`, do Android e dos pacotes do Linux. Vale em qualquer handler, sem o [`Application`]
 /// (que também tem, em `project.version()`). Vazia antes de o app abrir o projeto.
 pub fn app_version() -> String {
-    APP_VERSION.read().map(|v| v.clone()).unwrap_or_default()
+    aylis_core::providers::app_version()
 }
 
+/// Guarda a versão no núcleo ([`aylis_core::providers::set_app_version`]): o `Updater` e os
+/// provedores leem de lá.
 fn set_app_version(version: &str) {
-    if let Ok(mut v) = APP_VERSION.write() {
-        *v = version.to_string();
-    }
+    aylis_core::providers::set_app_version(version);
     // A versão que o `McpServer` mostra ao agente quando o `server_version` está vazio.
     #[cfg(feature = "mcp")]
     aylis_remote::mcp::stdio::set_app_version(version);
@@ -815,10 +828,37 @@ impl Application {
         ) {
             return Ok(());
         }
+        // Windows: aberto pelo ativador das notificações (o toque num toast com o app fechado,
+        // ou num botão que não abre o app): espera o toque antes da janela, entrega ao
+        // componente e ao `on_notification` do `ApplicationEvents`, que decide se a janela abre.
+        #[cfg(windows)]
+        if std::env::args().any(|a| a == aylis_core::platform::TOAST_ACTIVATED_ARG) {
+            let ids = toast_app_ids(&self.ui);
+            if let Some(tap) = aylis_platform_winit::wait_toast_activation(&ids, std::time::Duration::from_secs(10)) {
+                if !self.ui.fire_notification(&tap, true) {
+                    return Ok(());
+                }
+            }
+        }
         self.development();
         let options = self.options();
         aylis_platform_winit::run_with(self.ui, self.main_form, options)
     }
+}
+
+/// Os ids de app das notificações (o AppUserModelID do projeto e o de cada `Notification`): o
+/// app aberto pelo ativador registra o de cada um, sem saber qual notificação o abriu.
+#[cfg(windows)]
+fn toast_app_ids(ui: &Ui) -> Vec<String> {
+    let mut ids: Vec<String> = aylis_core::providers::app_user_model_id().into_iter().collect();
+    for id in ui.components().filter(|&c| ui.class_name(c) == Some("Notification")) {
+        if let Some(app) = aylis_controls::Notification::effective_app_id(ui, id) {
+            if !ids.contains(&app) {
+                ids.push(app);
+            }
+        }
+    }
+    ids
 }
 
 /// O atalho do app no menu deste usuário (`~/.local/share/applications/<pacote>.desktop`) e o

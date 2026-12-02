@@ -152,9 +152,10 @@ próxima pintura.
 - **Importar SVG…:** traz um `.svg` para `assets/icons/app.txt` como `app:<nome>`. O
   desenho é ajustado para a grade 24×24 de acordo com o `viewBox`. Entram as formas
   preenchidas: `<path>`, `<rect>`, `<circle>`, `<ellipse>`, `<polygon>` e `<polyline>`, com
-  `<g transform>` e `<use>`. Ícones só de traço (estilo Feather/Lucide) precisam ter os
-  traços convertidos em formas no editor ("Stroke to path"): os ícones do Aylis são
-  preenchidos.
+  `<g transform>` e `<use>`. Um ícone só de traço (estilo Feather/Lucide/Tabler: `fill="none"`
+  com `stroke` e `stroke-width`) entra como traço: a linha ganha a coluna da espessura (veja
+  o formato abaixo), já na grade de 24. Com formas preenchidas e traços soltos no mesmo SVG,
+  entram só as preenchidas (uma linha é toda preenchida ou toda traço).
 
 O nome do ícone é `pacote:nome`:
 
@@ -189,10 +190,73 @@ home-fill<TAB>M160-120v-480l320-240 320 240v480H560v-280H400...
 ```
 
 - Cada linha de ícone tem o nome, uma tabulação e o `d` do SVG.
-- O desenho é preenchido.
+- O desenho é preenchido, com a regra `nonzero`.
 - `view` é o `viewBox` do pacote.
+
+Dois cabeçalhos opcionais mudam o desenho do pacote inteiro:
+
+- `# stroke: <espessura>`: os caminhos são **traço** (contorno com pontas e cantos
+  redondos), não preenchimento, com essa espessura nas unidades do `view` (os pacotes no
+  estilo do Lucide e do Tabler: `# stroke: 2` na grade de 24);
+- `# fill-rule: evenodd`: os preenchidos seguem a regra par-ímpar do SVG (o furo de um anel
+  desenhado no mesmo sentido do contorno); `nonzero` é o padrão.
+
+Uma **terceira coluna** na linha do ícone dá a espessura do traço só daquele ícone, num pacote
+de traço ou não; `0` deixa o ícone preenchido mesmo num pacote de traço:
+
+```text
+# aylis-icons 1
+# title: Ícones do app
+# license: do próprio app
+# view: 0 0 24 24
+logo<TAB>M4 4h16v16H4Z
+seta<TAB>M5 12h14M13 6l6 6-6 6<TAB>1.5
+```
+
+O desenho é o mesmo nos três renderizadores (Direct2D, Skia e Canvas 2D): o traço e a regra
+par-ímpar são do `Canvas` de todos eles.
+
+O subconjunto que vai com o app (o `IconPack::subset` da IDE e o `aylis-build`, que junta os
+ícones citados só no código) mantém os cabeçalhos e a coluna da espessura.
 
 Na API:
 
 - `Ui::register_icon_pack(prefixo, texto)` registra um pacote.
 - `IconPack::subset(&["home"])` gera um pacote menor com os ícones escolhidos.
+- `Icon::draw_with_width(canvas, rect, cor, espessura)` desenha com outra espessura de
+  traço (0: a do ícone).
+
+### A espessura no controle `Icon`
+
+A propriedade `stroke_width` (número; categoria Aparência) troca a espessura do traço dos
+ícones de contorno, na grade do ícone (como o `stroke-width` do SVG: 2 é a dos ícones do
+Aylis, na grade de 24). `0`, o padrão, usa a do ícone: a da coluna ou do `# stroke:` do
+pacote, ou `size / 12` (a de sempre). Os ícones preenchidos não mudam.
+
+```json
+{ "class": "Icon", "name": "icoSeta", "icon": "app:seta", "stroke_width": 1.5 }
+```
+
+### O ícone em pixels (`icon_rgba`)
+
+`Ui::icon_rgba(nome, cor, lado)` desenha um ícone (os do app e os do Aylis) fora da tela, com
+o renderizador da plataforma, e devolve os pixels RGBA de `lado` × `lado` (4 bytes por pixel,
+linha a linha, sem pré-multiplicar, fundo transparente): o ícone da bandeja, de uma
+notificação ou de um programa de fora. `None` para um nome que não existe (ou sem o desenho
+fora da tela, como num teste sem renderizador).
+
+```rust
+use aylis::prelude::*;
+
+if let Some(rgba) = ui.icon_rgba("material:notifications", Color::rgb(0x1e, 0x88, 0xe5), 32) {
+    assert_eq!(rgba.len(), 32 * 32 * 4);
+}
+```
+
+Pelo protocolo (e nas outras linguagens), é o método `icon_rgba(name, color, side)` de
+qualquer controle `Icon` (o ícone pedido não precisa ser o dele), que devolve os pixels em
+base64:
+
+```json
+{ "cmd": "invoke", "target": "icoSeta", "method": "icon_rgba", "args": ["app:seta", "#1E88E5", 32] }
+```

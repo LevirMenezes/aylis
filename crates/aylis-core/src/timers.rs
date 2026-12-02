@@ -18,6 +18,36 @@ use crate::ui::Ui;
 /// Tempo segurando o dedo (ou o botão) para virar toque longo, em segundos.
 pub const LONG_PRESS_TIME: f64 = 0.5;
 
+/// Quanto o mouse pode ficar fora da âncora e do cartão de hover antes de ele fechar, em
+/// segundos: o tempo de atravessar um vão em diagonal sem o cartão sumir.
+pub(crate) const HOVER_CARD_GRACE: f64 = 0.3;
+
+/// O cartão de hover em andamento (um por vez, no `Ui`) e a última procura da âncora: o form,
+/// o controle sob o mouse, o ponto e a âncora achada (só procura de novo quando um deles muda).
+#[derive(Default)]
+struct HoverCards {
+    current: Option<HoverCard>,
+    last: Option<(ComponentId, Option<ComponentId>, crate::PointF, Option<(ComponentId, ComponentId)>)>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct HoverCard {
+    root: ComponentId,
+    anchor: ComponentId,
+    card: ComponentId,
+    /// Desde quando o mouse está parado na âncora (esperando) ou quando abriu.
+    since: f64,
+    /// Onde o mouse estava ao começar a contar.
+    at: crate::PointF,
+    shown: bool,
+    /// O cartão já apareceu (a abertura pelo `invoke` do `Popover` vem no `post` seguinte).
+    seen: bool,
+    /// Fechado por fora com o mouse ainda na âncora: só reabre depois de sair dela.
+    dismissed: bool,
+    /// Desde quando o mouse está fora da âncora, do cartão e do vão.
+    outside: Option<f64>,
+}
+
 /// Uma função para rodar uma vez, depois de um tempo ([`Ui::set_timeout`]).
 pub(crate) struct Timeout {
     pub(crate) id: u64,
@@ -198,7 +228,157 @@ impl Ui {
         }
         let pressed = self.check_long_press();
         let hint = self.check_hints();
-        ran_timeout || !due.is_empty() || pressed || hint
+        let card = self.check_hover_cards();
+        ran_timeout || !due.is_empty() || pressed || hint || card
+    }
+
+    /// O cartão de hover ([`ControlBase::hover_card`](crate::ControlBase::hover_card)): abre
+    /// depois do atraso com o mouse parado na âncora e fecha quando o mouse fica fora da âncora,
+    /// do cartão e do vão entre eles por mais que [`HOVER_CARD_GRACE`]. Roda a cada volta do
+    /// laço (depois dos eventos do mouse); a âncora só é procurada de novo quando o mouse anda.
+    fn check_hover_cards(&mut self) -> bool {
+        let now = self.time;
+        let state = self.extension_ref::<HoverCards>().and_then(|h| h.current);
+        // A âncora sob o mouse, em qualquer form.
+        let roots: Vec<ComponentId> = self.input.keys().copied().collect();
+        let mut found = None;
+        for &root in &roots {
+            let Some(pointer) = self.pointer_position(root) else { continue };
+            let hovered = self.hovered(root);
+            let cached = self.extension_ref::<HoverCards>().and_then(|h| h.last).filter(|l| l.0 == root && l.1 == hovered && l.2 == pointer).map(|l| l.3);
+            let hit = match cached {
+                Some(hit) => hit,
+                None => {
+                    let hit = self.hover_card_at(root, hovered, pointer);
+                    self.extension::<HoverCards>().last = Some((root, hovered, pointer, hit));
+                    hit
+                }
+            };
+            if let Some((anchor, card)) = hit {
+                found = Some((root, anchor, card, pointer));
+                break;
+            }
+        }
+        let open = |ui: &Ui, card: ComponentId| ui.cb(card).is_some_and(|cb| cb.visible());
+        let next = match state {
+            None => found.map(|(root, anchor, card, at)| HoverCard { root, anchor, card, since: now, at, shown: false, seen: false, dismissed: false, outside: None }),
+            Some(s) if !s.shown => match found {
+                // Esperando: o mouse andando reinicia a conta (o cartão é para o mouse parado,
+                // como a dica); passou do atraso, abre.
+                Some((root, anchor, card, at)) if anchor == s.anchor && card == s.card => {
+                    let d = at - s.at;
+                    let moved = d.x.abs() > 4.0 || d.y.abs() > 4.0;
+                    let s = if moved { HoverCard { since: now, at, ..s } } else { s };
+                    if !s.dismissed && now >= s.since + self.hover_card_delay(anchor) {
+                        let _ = self.invoke(s.card, "popup_hover", &[crate::PropValue::Component(Some(s.anchor))]);
+                        Some(HoverCard { root, shown: true, seen: false, since: now, ..s })
+                    } else {
+                        Some(s)
+                    }
+                }
+                Some((root, anchor, card, at)) => Some(HoverCard { root, anchor, card, since: now, at, shown: false, seen: false, dismissed: false, outside: None }),
+                None => None,
+            },
+            Some(s) => {
+                // Aberto. Fechado por fora (Escape, clique fora, `close()`): não reabre enquanto
+                // o mouse não sair da âncora.
+                let visible = open(self, s.card);
+                let s = HoverCard { seen: s.seen || visible, ..s };
+                if s.seen && !visible {
+                    match found {
+                        Some((_, anchor, _, _)) if anchor == s.anchor => Some(HoverCard { shown: false, dismissed: true, ..s }),
+                        _ => None,
+                    }
+                } else {
+                    let pointer = self.pointer_position(s.root);
+                    let inside = pointer.is_some_and(|p| self.hover_card_region(s.anchor, s.card).iter().any(|r| r.contains(p)))
+                        || found.is_some_and(|(_, anchor, _, _)| anchor == s.anchor);
+                    match (inside, s.outside) {
+                        (true, _) => Some(HoverCard { outside: None, ..s }),
+                        (false, None) => Some(HoverCard { outside: Some(now), ..s }),
+                        (false, Some(since)) if now < since + HOVER_CARD_GRACE => Some(s),
+                        (false, Some(_)) => {
+                            let _ = self.invoke(s.card, "close", &[]);
+                            // Outra âncora sob o mouse: começa a conta dela.
+                            found
+                                .filter(|&(_, anchor, _, _)| anchor != s.anchor)
+                                .map(|(root, anchor, card, at)| HoverCard { root, anchor, card, since: now, at, shown: false, seen: false, dismissed: false, outside: None })
+                        }
+                    }
+                }
+            }
+        };
+        if next.is_none() && state.is_none() {
+            return false;
+        }
+        let changed = next.map(|n| n.shown) != state.map(|s| s.shown);
+        self.extension::<HoverCards>().current = next;
+        changed
+    }
+
+    /// A âncora com cartão sob o mouse: o controle mais fundo com `hover_card` entre os de
+    /// dentro do controle sob o mouse que contêm o ponto (os que não recebem o mouse, como o
+    /// `Label` e o `Avatar`) ou, sem nenhum, ele mesmo ou o pai mais próximo com cartão.
+    /// Desce como um teste de clique, só pelos filhos que contêm o ponto.
+    fn hover_card_at(&self, root: ComponentId, hovered: Option<ComponentId>, p: crate::PointF) -> Option<(ComponentId, ComponentId)> {
+        let card_of = |c: ComponentId| self.cb(c).and_then(|cb| cb.hover_card()).filter(|&card| card != c && self.contains(card));
+        let start = hovered?;
+        let mut below = None;
+        let mut cur = start;
+        while let Some(next) = self
+            .children(cur)
+            .iter()
+            .rev()
+            .copied()
+            .find(|&c| self.cb(c).is_some_and(|cb| cb.visible()) && self.absolute_rect(c).is_some_and(|r| r.contains(p)))
+        {
+            if let Some(card) = card_of(next) {
+                below = Some((next, card));
+            }
+            cur = next;
+        }
+        if below.is_some() {
+            return below;
+        }
+        let mut cur = Some(start);
+        while let Some(c) = cur {
+            if let Some(card) = card_of(c) {
+                return Some((c, card));
+            }
+            if c == root {
+                break;
+            }
+            cur = self.parent(c);
+        }
+        None
+    }
+
+    /// O atraso do cartão da âncora, em segundos: o `hover_delay` dela ou o da dica.
+    fn hover_card_delay(&self, anchor: ComponentId) -> f64 {
+        match self.cb(anchor).map_or(0.0, |cb| cb.hover_delay()) {
+            ms if ms > 0.0 => ms as f64 / 1000.0,
+            _ => self.hint_delay(),
+        }
+    }
+
+    /// Onde o mouse mantém o cartão aberto: a âncora, o cartão e o vão entre eles (a faixa
+    /// que o mouse atravessa de um para o outro).
+    fn hover_card_region(&self, anchor: ComponentId, card: ComponentId) -> Vec<crate::RectF> {
+        let (Some(a), Some(c)) = (self.absolute_rect(anchor), self.absolute_rect(card)) else { return Vec::new() };
+        let span = |a0: f32, a1: f32, c0: f32, c1: f32| if a1 <= c0 { Some((a1, c0)) } else if c1 <= a0 { Some((c1, a0)) } else { None };
+        let mut out = vec![a, c];
+        // Na vertical (embaixo ou em cima): a faixa entre as duas, na largura em comum (ou na
+        // da âncora, sem largura em comum); na horizontal, o mesmo de lado.
+        if let Some((top, bottom)) = span(a.y, a.bottom(), c.y, c.bottom()) {
+            let (x0, x1) = (a.x.max(c.x), a.right().min(c.right()));
+            let (x0, x1) = if x1 > x0 { (x0, x1) } else { (a.x.min(c.x), a.right().max(c.right())) };
+            out.push(crate::RectF::new(x0, top, x1 - x0, bottom - top));
+        } else if let Some((left, right)) = span(a.x, a.right(), c.x, c.right()) {
+            let (y0, y1) = (a.y.max(c.y), a.bottom().min(c.bottom()));
+            let (y0, y1) = if y1 > y0 { (y0, y1) } else { (a.y.min(c.y), a.bottom().max(c.bottom())) };
+            out.push(crate::RectF::new(left, y0, right - left, y1 - y0));
+        }
+        out
     }
 
     /// Dicas que venceram o tempo de espera: abre (repinta).
@@ -222,11 +402,18 @@ impl Ui {
     pub(crate) fn timers_wake(&self) -> Option<f64> {
         let timer = self.timers.iter().map(|t| t.next).filter(|n| n.is_finite()).chain(self.timeouts.iter().map(|t| t.due)).reduce(f64::min);
         let delay = self.hint_delay();
+        // O cartão de hover: a hora de abrir (esperando) ou de fechar (o mouse fora).
+        let card = self.extension_ref::<HoverCards>().and_then(|h| h.current).and_then(|s| match (s.shown, s.outside) {
+            (false, _) if !s.dismissed => Some(s.since + self.hover_card_delay(s.anchor)),
+            (true, Some(since)) => Some(since + HOVER_CARD_GRACE),
+            _ => None,
+        });
         let press = self
             .input
             .values()
             .flat_map(|s| [s.long_press_due(), s.hint_due(delay)])
             .flatten()
+            .chain(card)
             .reduce(f64::min);
         match (timer, press) {
             (Some(a), Some(b)) => Some(a.min(b)),

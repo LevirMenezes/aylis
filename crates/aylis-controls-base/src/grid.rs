@@ -16,7 +16,8 @@ use crate::leaf_control;
 /// Grade: os filhos em colunas de mesma largura, linha a linha. Com `columns` = 0 a
 /// quantidade de colunas acompanha a largura (cada uma com pelo menos
 /// `min_column_width`): a grade responsiva dos cartões. A altura da linha é a do filho
-/// mais alto dela (ou `row_height`, se > 0).
+/// mais alto dela (ou `row_height`, se > 0), nunca menos que `min_row_height`; com
+/// `fill_rows`, as linhas dividem a altura da grade.
 pub struct GridLayout {
     pub base: ControlBase,
     /// Quantas colunas; 0: as que couberem na largura (cada uma com `min_column_width`).
@@ -27,11 +28,17 @@ pub struct GridLayout {
     pub gap: f32,
     /// Altura fixa de cada linha; 0: a do filho mais alto dela.
     pub row_height: f32,
+    /// As linhas dividem por igual a altura da grade (menos os `gap`), como as colunas dividem
+    /// a largura; desligado (o padrão), cada linha tem a altura do conteúdo.
+    pub fill_rows: bool,
+    /// A menor altura de uma linha (0: sem mínimo). Com `fill_rows`, a grade baixa demais
+    /// passa da altura em vez de espremer as linhas.
+    pub min_row_height: f32,
 }
 
 impl Default for GridLayout {
     fn default() -> Self {
-        Self { base: ControlBase::new(480.0, 320.0), columns: 0, min_column_width: 200.0, gap: 12.0, row_height: 0.0 }
+        Self { base: ControlBase::new(480.0, 320.0), columns: 0, min_column_width: 200.0, gap: 12.0, row_height: 0.0, fill_rows: false, min_row_height: 0.0 }
     }
 }
 
@@ -67,6 +74,8 @@ impl Component for GridLayout {
         min_column_width: f32 => "Layout",
         gap: f32 => "Layout",
         row_height: f32 => "Layout",
+        fill_rows: bool => "Layout",
+        min_row_height: f32 => "Layout",
     }
 
 }
@@ -137,6 +146,13 @@ impl aylis_core::LayoutHooks for GridLayout {
             } else {
                 heights[r]
             };
+        }
+        let min_row = self.min_row_height.max(0.0);
+        if self.fill_rows && rows > 0 {
+            let share = ((area.height - gap * (rows as f32 - 1.0)) / rows as f32).max(0.0);
+            heights.iter_mut().for_each(|h| *h = share.max(min_row));
+        } else if min_row > 0.0 {
+            heights.iter_mut().for_each(|h| *h = h.max(min_row));
         }
         let mut tops = Vec::with_capacity(rows);
         let mut y = area.y;

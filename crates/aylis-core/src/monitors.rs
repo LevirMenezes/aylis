@@ -184,11 +184,87 @@ impl Ui {
 
     /// A plataforma informa que a janela do form minimizou ou voltou.
     pub fn set_form_minimized(&mut self, form: ComponentId, minimized: bool) {
+        let before = self.form_visibility(form);
+        self.note_minimized(form, minimized);
+        self.visibility_changed(form, before);
+    }
+
+    fn note_minimized(&mut self, form: ComponentId, minimized: bool) {
         if minimized {
             self.minimized_forms.insert(form);
-        } else {
-            self.minimized_forms.remove(&form);
+        } else if self.minimized_forms.remove(&form) {
+            // Volta a pintar (e a animar) o que parou enquanto ela estava fora da tela.
+            self.request_repaint();
         }
+    }
+
+    /// A janela do form está escondida, com o form aberto (a plataforma informa).
+    pub fn is_hidden(&self, form: ComponentId) -> bool {
+        self.hidden_forms.contains(&self.root_of(form))
+    }
+
+    /// A plataforma informa que a janela do form (aberto) foi escondida ou voltou (o
+    /// [`WindowCommand::Hide`](crate::WindowCommand::Hide), a API do sistema).
+    pub fn set_form_hidden(&mut self, form: ComponentId, hidden: bool) {
+        let before = self.form_visibility(form);
+        self.note_hidden(form, hidden);
+        self.visibility_changed(form, before);
+    }
+
+    /// A plataforma informa que a janela do form está encoberta por outras (o `Occluded` do
+    /// winit, onde o sistema avisa: macOS, iOS, Android, a web). Encoberta, não anima nem pede
+    /// quadro, como a minimizada.
+    pub fn set_form_occluded(&mut self, form: ComponentId, occluded: bool) {
+        let before = self.form_visibility(form);
+        let set = &mut self.extension::<OccludedForms>().0;
+        let changed = if occluded { set.insert(form) } else { set.remove(&form) };
+        if changed && !occluded {
+            self.request_repaint();
+        }
+        self.visibility_changed(form, before);
+    }
+
+    /// Como a janela do form está: à vista, encoberta, minimizada ou escondida (pelo que a
+    /// plataforma informa; onde o sistema não avisa o encoberto, só os outros).
+    pub fn form_visibility(&self, form: ComponentId) -> FormVisibility {
+        let root = self.root_of(form);
+        if self.hidden_forms.contains(&root) {
+            FormVisibility::Hidden
+        } else if self.minimized_forms.contains(&root) {
+            FormVisibility::Minimized
+        } else if self.extension_ref::<OccludedForms>().is_some_and(|o| o.0.contains(&root)) {
+            FormVisibility::Occluded
+        } else {
+            FormVisibility::Visible
+        }
+    }
+
+    /// Mudou como a janela está: o `on_visibility_change` do form, com o estado novo.
+    fn visibility_changed(&mut self, form: ComponentId, before: FormVisibility) {
+        let now = self.form_visibility(form);
+        if now != before && self.contains(form) {
+            self.fire(form, "on_visibility_change", &crate::EventArgs::Value(crate::PropValue::Enum(crate::prop::PropEnum::name(now).into())));
+        }
+    }
+
+    fn note_hidden(&mut self, form: ComponentId, hidden: bool) {
+        if hidden {
+            self.hidden_forms.insert(form);
+        } else if self.hidden_forms.remove(&form) {
+            self.request_repaint();
+        }
+    }
+
+    /// A janela do form está na tela: nem escondida nem minimizada (pela plataforma). A
+    /// animação e o quadro pedido de um form fora da tela não pedem quadro (parado não gasta) e
+    /// voltam quando ele reaparece.
+    pub fn form_shown(&self, form: ComponentId) -> bool {
+        let occluded = self.extension_ref::<OccludedForms>().filter(|o| !o.0.is_empty());
+        if self.minimized_forms.is_empty() && self.hidden_forms.is_empty() && occluded.is_none() {
+            return true;
+        }
+        let root = self.root_of(form);
+        !self.minimized_forms.contains(&root) && !self.hidden_forms.contains(&root) && !occluded.is_some_and(|o| o.0.contains(&root))
     }
 
     /// A plataforma informa em que monitor está a janela do form (ao criar a janela, ao mover
@@ -417,5 +493,31 @@ impl Ui {
             Some(d) => d.capture_monitor(area, max_width, reply),
             None => reply(Err(crate::messages::t("A captura da tela não existe neste sistema."))),
         }
+    }
+}
+
+/// Os forms com a janela encoberta por outras (o `Occluded` do sistema).
+#[derive(Default)]
+struct OccludedForms(std::collections::HashSet<ComponentId>);
+
+/// Como a janela de um form está (o `on_visibility_change` do form).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum FormVisibility {
+    #[default]
+    Visible,
+    /// Coberta por outras janelas (só onde o sistema avisa: macOS, iOS, Android, a web).
+    Occluded,
+    Minimized,
+    /// Escondida, com o form aberto.
+    Hidden,
+}
+
+impl crate::prop::PropEnum for FormVisibility {
+    const NAMES: &'static [&'static str] = &["visible", "occluded", "minimized", "hidden"];
+    fn from_index(index: usize) -> Option<Self> {
+        [Self::Visible, Self::Occluded, Self::Minimized, Self::Hidden].get(index).copied()
+    }
+    fn index(self) -> usize {
+        self as usize
     }
 }

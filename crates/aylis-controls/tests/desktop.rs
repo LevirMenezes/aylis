@@ -50,16 +50,23 @@ fn a_second_instance_brings_the_window_forward_and_gives_the_arguments() {
     ui.set_main_form(form);
     let got: Rc<RefCell<Vec<String>>> = Rc::default();
     let sink = got.clone();
-    ui.on(events, "on_second_instance", move |_, _, args| {
-        if let EventArgs::Text(t) = args {
-            sink.borrow_mut().push(t.clone());
+    // A lista inteira (o `;` dentro de um argumento fica); `--quieto` recusa a janela.
+    ui.on(events, "on_second_instance", move |ui, _, args| {
+        let list = args.list().unwrap_or_default().to_vec();
+        if list.iter().any(|a| a == "--quieto") {
+            ui.refuse("");
         }
+        sink.borrow_mut().push(list.join("|"));
     });
     ui.take_window_commands();
     ui.fire_second_instance(vec!["--abrir".into(), "a;b.txt".into()]);
-    assert_eq!(*got.borrow(), vec!["--abrir;a;b.txt".to_string()]);
+    assert_eq!(*got.borrow(), vec!["--abrir|a;b.txt".to_string()]);
     assert_eq!(ui.second_instance_args(), ["--abrir".to_string(), "a;b.txt".to_string()]);
     assert_eq!(ui.take_window_commands(), vec![(form, WindowCommand::Show)]);
+    // O handler vem antes do Show e pode recusá-lo.
+    ui.fire_second_instance(vec!["--quieto".into()]);
+    assert_eq!(got.borrow().last().map(String::as_str), Some("--quieto"));
+    assert!(ui.take_window_commands().is_empty(), "recusado: a janela não vem para a frente");
 }
 
 #[test]

@@ -15,6 +15,8 @@
     procedure SetCheckable(Value: Boolean);
     function GetChecked: Boolean;
     procedure SetChecked(Value: Boolean);
+    function GetAutoCheck: Boolean;
+    procedure SetAutoCheck(Value: Boolean);
     function GetModalResult: TModalResult;
     procedure SetModalResult(Value: TModalResult);
     function GetRepeatEnter: Boolean;
@@ -69,6 +71,10 @@
     procedure SetDraggable(Value: Boolean);
     function GetAcceptsDrops: Boolean;
     procedure SetAcceptsDrops(Value: Boolean);
+    function GetAcceptsFiles: Boolean;
+    procedure SetAcceptsFiles(Value: Boolean);
+    function GetCapturesZoomWheel: Boolean;
+    procedure SetCapturesZoomWheel(Value: Boolean);
     function GetDragData: string;
     procedure SetDragData(Value: string);
     function GetDragLabel: string;
@@ -109,6 +115,8 @@
     procedure SetSelfAlign(Value: TSelfAlign);
     function GetAutoSize: Boolean;
     procedure SetAutoSize(Value: Boolean);
+    function GetAutoWidth: Boolean;
+    procedure SetAutoWidth(Value: Boolean);
     function GetColumnSpan: Int64;
     procedure SetColumnSpan(Value: Int64);
     function GetGridRow: Int64;
@@ -161,6 +169,10 @@
     procedure SetAccessibleName(Value: string);
     function GetPopupMenu: TAylisComponent;
     procedure SetPopupMenu(Value: TAylisComponent);
+    function GetHoverCard: TAylisComponent;
+    procedure SetHoverCard(Value: TAylisComponent);
+    function GetHoverDelay: Double;
+    procedure SetHoverDelay(Value: Double);
     function GetOnClick: string;
     procedure SetOnClick(Value: string);
     function GetOnDblClick: string;
@@ -199,8 +211,18 @@
     procedure SetOnDragDrop(Value: string);
     function GetOnDragEnd: string;
     procedure SetOnDragEnd(Value: string);
+    function GetOnFilesEnter: string;
+    procedure SetOnFilesEnter(Value: string);
+    function GetOnFilesOver: string;
+    procedure SetOnFilesOver(Value: string);
+    function GetOnFilesLeave: string;
+    procedure SetOnFilesLeave(Value: string);
+    function GetOnFilesDrop: string;
+    procedure SetOnFilesDrop(Value: string);
   public
     procedure SetFocus;
+    function ContentHeight(AWidth: Double): Double;
+    procedure BeginDragFiles(APaths: TStringArray);
     property Text: string read GetText write SetText;
     property Icon: string read GetIcon write SetIcon;
     property CheckedIcon: string read GetCheckedIcon write SetCheckedIcon;
@@ -208,6 +230,7 @@
     property IconSize: Double read GetIconSize write SetIconSize;
     property Checkable: Boolean read GetCheckable write SetCheckable;
     property Checked: Boolean read GetChecked write SetChecked;
+    property AutoCheck: Boolean read GetAutoCheck write SetAutoCheck;
     property ModalResult: TModalResult read GetModalResult write SetModalResult;
     property RepeatEnter: Boolean read GetRepeatEnter write SetRepeatEnter;
     property DefaultButton: Boolean read GetDefaultButton write SetDefaultButton;
@@ -235,6 +258,8 @@
     property CanFocus: Boolean read GetCanFocus write SetCanFocus;
     property Draggable: Boolean read GetDraggable write SetDraggable;
     property AcceptsDrops: Boolean read GetAcceptsDrops write SetAcceptsDrops;
+    property AcceptsFiles: Boolean read GetAcceptsFiles write SetAcceptsFiles;
+    property CapturesZoomWheel: Boolean read GetCapturesZoomWheel write SetCapturesZoomWheel;
     property DragData: string read GetDragData write SetDragData;
     property DragLabel: string read GetDragLabel write SetDragLabel;
     property DragImage: TAylisComponent read GetDragImage write SetDragImage;
@@ -255,6 +280,7 @@
     property MaxHeight: Double read GetMaxHeight write SetMaxHeight;
     property SelfAlign: TSelfAlign read GetSelfAlign write SetSelfAlign;
     property AutoSize: Boolean read GetAutoSize write SetAutoSize;
+    property AutoWidth: Boolean read GetAutoWidth write SetAutoWidth;
     property ColumnSpan: Int64 read GetColumnSpan write SetColumnSpan;
     property GridRow: Int64 read GetGridRow write SetGridRow;
     property GridColumn: Int64 read GetGridColumn write SetGridColumn;
@@ -281,6 +307,8 @@
     property TagString: string read GetTagString write SetTagString;
     property AccessibleName: string read GetAccessibleName write SetAccessibleName;
     property PopupMenu: TAylisComponent read GetPopupMenu write SetPopupMenu;
+    property HoverCard: TAylisComponent read GetHoverCard write SetHoverCard;
+    property HoverDelay: Double read GetHoverDelay write SetHoverDelay;
     property OnClick: string read GetOnClick write SetOnClick;
     property OnDblClick: string read GetOnDblClick write SetOnDblClick;
     property OnLongPress: string read GetOnLongPress write SetOnLongPress;
@@ -300,6 +328,10 @@
     property OnDragLeave: string read GetOnDragLeave write SetOnDragLeave;
     property OnDragDrop: string read GetOnDragDrop write SetOnDragDrop;
     property OnDragEnd: string read GetOnDragEnd write SetOnDragEnd;
+    property OnFilesEnter: string read GetOnFilesEnter write SetOnFilesEnter;
+    property OnFilesOver: string read GetOnFilesOver write SetOnFilesOver;
+    property OnFilesLeave: string read GetOnFilesLeave write SetOnFilesLeave;
+    property OnFilesDrop: string read GetOnFilesDrop write SetOnFilesDrop;
   end;
 
 
@@ -371,6 +403,16 @@ end;
 procedure TButton.SetChecked(Value: Boolean);
 begin
   SetProp('checked', TJSONBoolean.Create(Value));
+end;
+
+function TButton.GetAutoCheck: Boolean;
+begin
+  Result := GetProp('auto_check').AsBoolean;
+end;
+
+procedure TButton.SetAutoCheck(Value: Boolean);
+begin
+  SetProp('auto_check', TJSONBoolean.Create(Value));
 end;
 
 function TButton.GetModalResult: TModalResult;
@@ -643,6 +685,26 @@ begin
   SetProp('accepts_drops', TJSONBoolean.Create(Value));
 end;
 
+function TButton.GetAcceptsFiles: Boolean;
+begin
+  Result := GetProp('accepts_files').AsBoolean;
+end;
+
+procedure TButton.SetAcceptsFiles(Value: Boolean);
+begin
+  SetProp('accepts_files', TJSONBoolean.Create(Value));
+end;
+
+function TButton.GetCapturesZoomWheel: Boolean;
+begin
+  Result := GetProp('captures_zoom_wheel').AsBoolean;
+end;
+
+procedure TButton.SetCapturesZoomWheel(Value: Boolean);
+begin
+  SetProp('captures_zoom_wheel', TJSONBoolean.Create(Value));
+end;
+
 function TButton.GetDragData: string;
 begin
   Result := AsText(GetProp('drag_data'));
@@ -841,6 +903,16 @@ end;
 procedure TButton.SetAutoSize(Value: Boolean);
 begin
   SetProp('auto_size', TJSONBoolean.Create(Value));
+end;
+
+function TButton.GetAutoWidth: Boolean;
+begin
+  Result := GetProp('auto_width').AsBoolean;
+end;
+
+procedure TButton.SetAutoWidth(Value: Boolean);
+begin
+  SetProp('auto_width', TJSONBoolean.Create(Value));
 end;
 
 function TButton.GetColumnSpan: Int64;
@@ -1103,6 +1175,26 @@ begin
   SetRef('popup_menu', Value);
 end;
 
+function TButton.GetHoverCard: TAylisComponent;
+begin
+  Result := GetRef('hover_card');
+end;
+
+procedure TButton.SetHoverCard(Value: TAylisComponent);
+begin
+  SetRef('hover_card', Value);
+end;
+
+function TButton.GetHoverDelay: Double;
+begin
+  Result := GetProp('hover_delay').AsFloat;
+end;
+
+procedure TButton.SetHoverDelay(Value: Double);
+begin
+  SetProp('hover_delay', TJSONFloatNumber.Create(Value));
+end;
+
 function TButton.GetOnClick: string;
 begin
   Result := AsText(GetProp('on_click'));
@@ -1293,8 +1385,58 @@ begin
   SetProp('on_drag_end', TJSONString.Create(Value));
 end;
 
+function TButton.GetOnFilesEnter: string;
+begin
+  Result := AsText(GetProp('on_files_enter'));
+end;
+
+procedure TButton.SetOnFilesEnter(Value: string);
+begin
+  SetProp('on_files_enter', TJSONString.Create(Value));
+end;
+
+function TButton.GetOnFilesOver: string;
+begin
+  Result := AsText(GetProp('on_files_over'));
+end;
+
+procedure TButton.SetOnFilesOver(Value: string);
+begin
+  SetProp('on_files_over', TJSONString.Create(Value));
+end;
+
+function TButton.GetOnFilesLeave: string;
+begin
+  Result := AsText(GetProp('on_files_leave'));
+end;
+
+procedure TButton.SetOnFilesLeave(Value: string);
+begin
+  SetProp('on_files_leave', TJSONString.Create(Value));
+end;
+
+function TButton.GetOnFilesDrop: string;
+begin
+  Result := AsText(GetProp('on_files_drop'));
+end;
+
+procedure TButton.SetOnFilesDrop(Value: string);
+begin
+  SetProp('on_files_drop', TJSONString.Create(Value));
+end;
+
 procedure TButton.SetFocus;
 begin
   Aylis.Send('focus', TJSONObject.Create(['target', Id]));
+end;
+
+function TButton.ContentHeight(AWidth: Double): Double;
+begin
+  Result := Aylis.Call('invoke', TJSONObject.Create(['target', Id, 'method', 'content_height', 'args', TJSONArray.Create([AWidth])])).AsFloat;
+end;
+
+procedure TButton.BeginDragFiles(APaths: TStringArray);
+begin
+  Aylis.Send('invoke', TJSONObject.Create(['target', Id, 'method', 'begin_drag_files', 'args', TJSONArray.Create([ListText(APaths)])]));
 end;
 

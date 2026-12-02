@@ -13,6 +13,11 @@
 //! O nome do app vem do projeto ([`set_app_identity`]); sem projeto, o nome do exe. Ligado quer
 //! dizer que o registro aponta para este exe: o de uma cópia em outra pasta conta como
 //! desligado, e ligar de novo passa a apontar para esta.
+//!
+//! Os argumentos ([`set_start_with_login_args`]) vão cada um inteiro, escapados para onde são
+//! gravados, sem shell: as aspas e as barras do Windows (as regras do `CommandLineToArgvW`), as
+//! aspas, as barras e o `%` do `Exec` do `.desktop`, e um `<string>` por argumento no
+//! `ProgramArguments` do macOS.
 
 use std::sync::Mutex;
 
@@ -59,18 +64,89 @@ pub fn start_with_login() -> bool {
 /// Liga (`true`) ou desliga a abertura do app com o login. Desligar o que não estava ligado
 /// não é erro.
 pub fn set_start_with_login(on: bool) -> Result<(), String> {
+    set_start_with_login_args(on, &[])
+}
+
+/// Como o [`set_start_with_login`], com os argumentos com que o sistema abre o app.
+pub fn set_start_with_login_args(on: bool, args: &[String]) -> Result<(), String> {
     #[cfg(not(any(web, mobile)))]
     {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let (id, name) = identity();
-        let result = if on { platform::register(&id, &name, &exe.to_string_lossy()) } else { platform::unregister(&id) };
+        let result = if on { platform::register(&id, &name, &exe.to_string_lossy(), args) } else { platform::unregister(&id) };
         return result.map_err(|e| aylis_core::messages::tf("Não foi possível gravar o início com o sistema: {0}", &[&e]));
     }
     #[allow(unreachable_code)]
     {
-        let _ = on;
+        let _ = (on, args);
         Err(aylis_core::messages::t("Iniciar com o sistema não existe nesta plataforma."))
     }
+}
+
+/// A linha de comando do Windows: o exe e cada argumento, com as aspas e as barras das regras do
+/// `CommandLineToArgvW` (o que o programa recebe é o argumento como foi dado).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_command(exe: &str, args: &[String]) -> String {
+    let mut out = format!("\"{exe}\"");
+    for arg in args {
+        out.push(' ');
+        if !arg.is_empty() && !arg.chars().any(|c| matches!(c, ' ' | '\t' | '\n' | '\u{b}' | '"')) {
+            out.push_str(arg);
+            continue;
+        }
+        out.push('"');
+        let mut slashes = 0;
+        for c in arg.chars() {
+            match c {
+                '\\' => slashes += 1,
+                '"' => {
+                    out.push_str(&"\\".repeat(slashes * 2 + 1));
+                    out.push('"');
+                    slashes = 0;
+                }
+                c => {
+                    out.push_str(&"\\".repeat(slashes));
+                    slashes = 0;
+                    out.push(c);
+                }
+            }
+        }
+        out.push_str(&"\\".repeat(slashes * 2));
+        out.push('"');
+    }
+    out
+}
+
+/// O `Exec` do `.desktop`: cada parte entre aspas, com `"`, `` ` ``, `$` e `\` escapados (a
+/// regra das aspas) e depois as barras de novo (a regra dos textos do arquivo, que vem antes);
+/// o `%` vira `%%` (senão seria um código de campo). Sem quebra de linha.
+#[cfg_attr(not(all(unix, not(target_os = "macos"), not(any(web, mobile)))), allow(dead_code))]
+fn desktop_exec(exe: &str, args: &[String]) -> String {
+    let quote = |part: &str| {
+        let inner: String = part
+            .chars()
+            .filter(|c| !matches!(c, '\n' | '\r'))
+            .flat_map(|c| match c {
+                '"' | '`' | '$' => vec!['\\', c],
+                '\\' => vec!['\\', '\\', '\\', '\\'],
+                '%' => vec!['%', '%'],
+                c => vec![c],
+            })
+            .collect();
+        format!("\"{inner}\"")
+    };
+    std::iter::once(exe).chain(args.iter().map(String::as_str)).map(quote).collect::<Vec<_>>().join(" ")
+}
+
+/// O agente de login do macOS: o exe e cada argumento num `<string>` do `ProgramArguments`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn launch_agent(id: &str, exe: &str, args: &[String]) -> String {
+    let xml = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+    let strings: String = std::iter::once(exe).chain(args.iter().map(String::as_str)).map(|a| format!("\t\t<string>{}</string>\n", xml(a))).collect();
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Label</key>\n\t<string>{}</string>\n\t<key>ProgramArguments</key>\n\t<array>\n{strings}\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n</dict>\n</plist>\n",
+        xml(id)
+    )
 }
 
 #[cfg(windows)]
@@ -84,14 +160,10 @@ mod platform {
     const RUN: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 
     /// O comando gravado: o caminho do exe entre aspas (com espaço no caminho, sem aspas o
-    /// Windows tentaria abrir só o começo).
-    fn command(exe: &str) -> String {
-        format!("\"{exe}\"")
-    }
-
-    pub(super) fn register(id: &str, _name: &str, exe: &str) -> Result<(), String> {
+    /// Windows tentaria abrir só o começo) e os argumentos.
+    pub(super) fn register(id: &str, _name: &str, exe: &str, args: &[String]) -> Result<(), String> {
         let mut key = HKEY::default();
-        let wide: Vec<u16> = command(exe).encode_utf16().chain(std::iter::once(0)).collect();
+        let wide: Vec<u16> = super::windows_command(exe, args).encode_utf16().chain(std::iter::once(0)).collect();
         // SAFETY: chamadas do registro com ponteiros válidos durante a chamada; a chave é fechada
         // no fim. Os bytes são os do `wide`, que vive até o fim do bloco.
         unsafe {
@@ -132,8 +204,16 @@ mod platform {
         }
     }
 
+    /// O exe da linha gravada (entre aspas, ou até o primeiro espaço): os argumentos não contam.
     pub(super) fn registered(id: &str, exe: &str) -> bool {
-        value(id).is_some_and(|v| v.trim().trim_matches('"').eq_ignore_ascii_case(exe))
+        value(id).is_some_and(|v| {
+            let v = v.trim();
+            let program = match v.strip_prefix('"') {
+                Some(rest) => rest.split('"').next().unwrap_or_default(),
+                None => v.split(' ').next().unwrap_or_default(),
+            };
+            program.eq_ignore_ascii_case(exe)
+        })
     }
 }
 
@@ -154,35 +234,28 @@ mod platform {
         }
     }
 
-    /// O texto do arquivo, apontando para `exe`.
-    pub(super) fn contents(id: &str, name: &str, exe: &str) -> String {
+    /// O texto do arquivo, apontando para `exe` com os argumentos.
+    pub(super) fn contents(id: &str, name: &str, exe: &str, args: &[String]) -> String {
         #[cfg(target_os = "macos")]
         {
             let _ = name;
-            let xml = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
-            format!(
-                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Label</key>\n\t<string>{}</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>{}</string>\n\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n</dict>\n</plist>\n",
-                xml(id),
-                xml(exe)
-            )
+            super::launch_agent(id, exe, args)
         }
         #[cfg(not(target_os = "macos"))]
         {
-            // O `Exec` entre aspas, com `"`, `` ` ``, `$` e `\` escapados (a especificação do
-            // `.desktop`); o nome numa linha só.
-            let quoted: String = exe.chars().flat_map(|c| if matches!(c, '"' | '`' | '$' | '\\') { vec!['\\', c] } else { vec![c] }).collect();
+            // O nome numa linha só.
             let name = if name.is_empty() { id } else { name };
             let name: String = name.chars().filter(|c| !c.is_control()).collect();
-            format!("[Desktop Entry]\nType=Application\nName={name}\nExec=\"{quoted}\"\nX-GNOME-Autostart-enabled=true\n")
+            format!("[Desktop Entry]\nType=Application\nName={name}\nExec={}\nX-GNOME-Autostart-enabled=true\n", super::desktop_exec(exe, args))
         }
     }
 
-    pub(super) fn register(id: &str, name: &str, exe: &str) -> Result<(), String> {
+    pub(super) fn register(id: &str, name: &str, exe: &str, args: &[String]) -> Result<(), String> {
         let path = file(id).ok_or("sem HOME")?;
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
-        std::fs::write(&path, contents(id, name, exe)).map_err(|e| e.to_string())
+        std::fs::write(&path, contents(id, name, exe, args)).map_err(|e| e.to_string())
     }
 
     pub(super) fn unregister(id: &str) -> Result<(), String> {
@@ -193,10 +266,11 @@ mod platform {
         }
     }
 
-    /// A linha que diz o exe no arquivo: o `Exec=` (Linux) ou o `<string>` do programa
-    /// (macOS). O nome do app pode ter mudado desde a gravação; o exe é o que conta.
+    /// A linha que diz o exe no arquivo: o começo do `Exec=` (Linux) ou o primeiro `<string>`
+    /// do programa (macOS). O nome do app e os argumentos podem ter mudado desde a gravação; o
+    /// exe é o que conta.
     fn exe_line(id: &str, exe: &str) -> String {
-        let text = contents(id, "", exe);
+        let text = contents(id, "", exe, &[]);
         let wanted = |l: &&str| if cfg!(target_os = "macos") { l.trim().starts_with("<string>") && !l.contains(id) } else { l.starts_with("Exec=") };
         text.lines().find(wanted).unwrap_or_default().trim().to_string()
     }
@@ -204,7 +278,13 @@ mod platform {
     pub(super) fn registered(id: &str, exe: &str) -> bool {
         let Some(text) = file(id).and_then(|p| std::fs::read_to_string(p).ok()) else { return false };
         let line = exe_line(id, exe);
-        !line.is_empty() && text.lines().any(|t| t.trim() == line)
+        if line.is_empty() {
+            return false;
+        }
+        if cfg!(target_os = "macos") {
+            return text.lines().any(|t| t.trim() == line);
+        }
+        text.lines().any(|t| t.trim() == line || t.trim().strip_prefix(line.as_str()).is_some_and(|rest| rest.starts_with(' ')))
     }
 }
 
@@ -212,10 +292,14 @@ mod platform {
 mod tests {
     use super::*;
 
+    /// A identidade do app é do processo: os testes que gravam rodam um por vez.
+    static SERIAL: Mutex<()> = Mutex::new(());
+
     /// Liga, confere, desliga: o registro do usuário (ou o arquivo) com um nome único, apagado no
     /// fim. Desligar o que não está ligado não é erro.
     #[test]
     fn the_start_with_login_is_saved_read_back_and_removed() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let id = format!("dev.aylis.login-test-{}", std::process::id());
         set_app_identity(&id, "Teste do login");
         assert!(!start_with_login(), "nasce desligado");
@@ -225,6 +309,47 @@ mod tests {
         set_start_with_login(false).unwrap();
         assert!(!start_with_login(), "desligado");
         set_start_with_login(false).unwrap();
+    }
+
+    /// Os argumentos vão inteiros: no Windows, o `CommandLineToArgvW` devolve cada um como foi
+    /// dado (com espaço, aspas, barras no fim); no `.desktop`, aspas, barras e `%` escapados; no
+    /// macOS, um `<string>` por argumento.
+    #[test]
+    fn the_login_arguments_are_escaped_where_they_are_saved() {
+        let args: Vec<String> = ["--minimizado", "C:\\pasta com espaço\\", "diz \"oi\"", "", "50%", "a\\\\\"b"].map(String::from).to_vec();
+        let line = windows_command(r"C:\Program Files\App\app.exe", &args);
+        #[cfg(windows)]
+        {
+            use windows::Win32::UI::Shell::CommandLineToArgvW;
+            let wide = windows::core::HSTRING::from(line.as_str());
+            let mut count = 0;
+            // SAFETY: o texto termina em zero; a lista devolvida é lida e liberada com o `LocalFree`.
+            let back: Vec<String> = unsafe {
+                let list = CommandLineToArgvW(windows::core::PCWSTR(wide.as_ptr()), &mut count);
+                let items = (0..count as usize).map(|i| (*list.add(i)).to_string().unwrap_or_default()).collect();
+                let _ = windows::Win32::Foundation::LocalFree(Some(windows::Win32::Foundation::HLOCAL(list.cast())));
+                items
+            };
+            assert_eq!(back[0], r"C:\Program Files\App\app.exe");
+            assert_eq!(back[1..], args[..], "{line}");
+        }
+        assert!(line.starts_with("\"C:\\Program Files\\App\\app.exe\" --minimizado \"C:\\pasta com espaço\\\\\""), "{line}");
+        let exec = desktop_exec("/opt/meu app/app", &["--x".into(), "50%".into(), "$HOME \"a\"".into(), "c:\\d".into()]);
+        assert_eq!(exec, r#""/opt/meu app/app" "--x" "50%%" "\$HOME \"a\"" "c:\\\\d""#);
+        let plist = launch_agent("dev.app", "/Applications/App.app/Contents/MacOS/app", &["--a".into(), "<b>".into()]);
+        assert!(plist.contains("<string>/Applications/App.app/Contents/MacOS/app</string>\n\t\t<string>--a</string>\n\t\t<string>&lt;b&gt;</string>"), "{plist}");
+    }
+
+    /// Ligado com argumentos ainda conta como ligado (o exe é o que conta).
+    #[test]
+    fn the_start_with_login_with_arguments_still_points_to_this_exe() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let id = format!("dev.aylis.login-args-{}", std::process::id());
+        set_app_identity(&id, "Teste do login com argumentos");
+        set_start_with_login_args(true, &["--minimizado".into(), "com espaço".into()]).unwrap();
+        assert!(start_with_login());
+        set_start_with_login(false).unwrap();
+        assert!(!start_with_login());
     }
 
     #[test]

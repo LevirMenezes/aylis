@@ -84,7 +84,7 @@ Campo de hora: `time` é `14:30` (ou `14:30:15` com `seconds`). ↑/↓ e a roda
 |---|---|---|---|
 | `on_change` | o valor mudou (pelo usuário ou pelo código) | — |  |
 | `on_caret_move` | — | — |  |
-| `on_paste` | — | — |  |
+| `on_paste` | — | — | sim (recusar com a exceção) |
 
 ## Em código
 

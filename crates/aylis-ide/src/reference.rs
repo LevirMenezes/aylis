@@ -345,7 +345,12 @@ pub fn write(out: &Path, docs: &Path) -> std::io::Result<usize> {
     if let Some(list) = last {
         sections.push(json!({ "secao": "Componentes: formulários e subcomponentes", "paginas": list }));
     }
-    // As telas dos tutoriais (o projeto do tutorial está no repositório).
+    // As telas dos tutoriais (o projeto do tutorial está no repositório), gravadas em
+    // `docs/img` e copiadas de lá: uma geração por vez no processo. Duas juntas (os testes rodam
+    // em paralelo) gravavam a mesma imagem enquanto a outra a copiava, e o Windows recusa
+    // gravar num arquivo que a cópia tem aberto ("arquivo em uso").
+    static DOCS_IMG: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = DOCS_IMG.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(root) = docs.parent() {
         tutorial_images(&docs.join("img"), root)?;
     }
@@ -580,6 +585,8 @@ const PROP_FIELDS: &[(&str, &str, &str, &str)] = &[
     ("ControlBase", "drop_types", "DragDecl", "drop_types"),
     ("ControlBase", "tag_string", "RareTexts", "tag_string"),
     ("ControlBase", "accessible_name", "RareTexts", "accessible_name"),
+    ("ControlBase", "hover_card", "RareTexts", "hover_card"),
+    ("ControlBase", "hover_delay", "RareTexts", "hover_delay"),
     ("ControlBase", "translate_x", "ControlBase", "translate"),
     ("ControlBase", "translate_y", "ControlBase", "translate"),
     ("ControlBase", "translate", "ControlBase", "translatable"),

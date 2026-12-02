@@ -142,6 +142,9 @@ pub struct Edit {
     /// O menu de texto está aberto (ele tem o foco): a seleção continua à vista, e o foco que
     /// volta ao campo não seleciona tudo.
     menu_open: bool,
+    /// A seleção (âncora, cursor) ao perder o foco: volta com ele quando o foco só retorna (o
+    /// menu ou o modal que fecha).
+    left_selection: Option<(usize, usize)>,
     /// A seleção veio do toque longo: as alças aparecem nas pontas.
     touch_select: bool,
     /// Arrastando uma alça: se é a do começo e o `pan_on_touch` de antes.
@@ -225,6 +228,7 @@ impl Default for Edit {
             completion: String::new(),
             spell_menu: None,
             menu_open: false,
+            left_selection: None,
             touch_select: false,
             handle_drag: None,
             handles: Cell::new(None),
@@ -700,7 +704,54 @@ impl Edit {
         let text = self.selected_text().to_string();
         aylis_core::clipboard::set_text(ctx.ui, &text);
     }
+
+    /// O texto da área de transferência entra no cursor (pelos mesmos caracteres do digitado).
+    fn paste_text(&mut self, ctx: &mut EventCtx<'_>) -> bool {
+        let Some(text) = aylis_core::clipboard::text(ctx.ui) else { return false };
+        let text = ctx.ui.filter_text(ctx.id, Some(&self.char_filter()), &text);
+        self.insert(&text)
+    }
+
+    /// Recorta a seleção para a área de transferência (como o Ctrl+X; não na senha).
+    pub fn cut(&mut self, ctx: &mut EventCtx<'_>) {
+        if self.password || self.read_only || !self.has_selection() {
+            return;
+        }
+        self.start_history();
+        self.copy(ctx);
+        if self.delete_selection() {
+            self.changed(ctx);
+        }
+        self.activity(ctx);
+    }
+
+    /// Copia a seleção para a área de transferência (como o Ctrl+C; não na senha).
+    pub fn copy_selection(&mut self, ctx: &mut EventCtx<'_>) {
+        self.copy(ctx);
+    }
+
+    /// Cola o texto da área de transferência no cursor, sem perguntar ao `on_paste` (quem chama
+    /// é o próprio app). Devolve `true` se o texto mudou.
+    pub fn paste(&mut self, ctx: &mut EventCtx<'_>) -> bool {
+        if self.read_only {
+            return false;
+        }
+        self.start_history();
+        let changed = self.paste_text(ctx);
+        if changed {
+            self.changed(ctx);
+        }
+        self.activity(ctx);
+        changed
+    }
 }
+
+/// Os métodos do `Edit` pelo nome (e dos controles que o usam por dentro).
+const EDIT_METHODS: &[aylis_core::MethodInfo] = &[
+    aylis_core::MethodInfo::new("cut", &[], None),
+    aylis_core::MethodInfo::new("copy", &[], None),
+    aylis_core::MethodInfo::new("paste", &[], None),
+];
 
 /// As correções de uma palavra errada no menu do campo (Edit e Memo): as sugestões do motor
 /// de texto, um divisor e "Adicionar ao dicionário" (o menu de texto vem depois delas).
@@ -837,8 +888,39 @@ fn byte_index(text: &str, chars: usize) -> usize {
     text.char_indices().nth(chars).map_or(text.len(), |(b, _)| b)
 }
 
+/// A composição do IME (o texto ainda sendo montado), sublinhada por cima do texto no cursor
+/// `caret` (no controle), no fundo e na cor do campo. Sem composição, nada.
+pub(crate) fn paint_preedit(canvas: &mut dyn Canvas, ctx: &PaintCtx<'_>, caret: Option<RectF>) {
+    let (Some(text), Some(caret)) = (ctx.ui.ime_preedit_of(ctx.id), caret) else { return };
+    let mut style = ctx.text_style();
+    style.v_align = TextAlign::Center;
+    let w = canvas.measure_text(text, &style).width + 2.0;
+    let r = RectF::new(ctx.rect.x + caret.x, ctx.rect.y + caret.y, w, caret.height.max(style.font.size * 1.2));
+    let fill = if ctx.style.fill.a > 0 { ctx.style.fill } else { ctx.theme.color("background") };
+    canvas.fill_rect(r, 0.0, &aylis_core::Brush::Solid(fill));
+    canvas.draw_text(text, r, &style);
+    let y = r.bottom() - 1.0;
+    canvas.draw_line(aylis_core::PointF::new(r.x, y), aylis_core::PointF::new(r.right(), y), &aylis_core::Stroke::new(style.color, 1.0));
+}
+
+/// O cursor de texto (o menu de contexto pela tecla Menu abre embaixo dele).
+impl aylis_core::TextCaret for Edit {
+    fn caret_rect(&self, ui: &aylis_core::Ui) -> Option<RectF> {
+        let style = self.text_style.borrow().clone();
+        let display = self.display();
+        let x = self.text_left.get() - self.scroll.get() + ui.measure_text(&display[..byte_index(&display, self.caret)], &style).width;
+        let height = (style.font.size * 1.4).max(1.0);
+        let bottom = if self.line_bottom.get() > 0.0 { self.line_bottom.get() } else { self.base.bounds().height };
+        Some(RectF::new(x, (bottom - height).max(0.0), 1.0, height.min(bottom.max(1.0))))
+    }
+}
+
 impl Component for Edit {
     fn layout_hooks(&self) -> Option<&dyn aylis_core::LayoutHooks> {
+        Some(self)
+    }
+
+    fn text_caret(&self) -> Option<&dyn aylis_core::TextCaret> {
         Some(self)
     }
 
@@ -912,7 +994,27 @@ impl Component for Edit {
         on_set: after_set
     }
 
+    fn methods(&self) -> &'static [aylis_core::MethodInfo] {
+        EDIT_METHODS
+    }
+
+    fn invoke(&mut self, ctx: &mut EventCtx<'_>, method: &str, _args: &[aylis_core::PropValue]) -> Result<aylis_core::PropValue, String> {
+        match method {
+            "cut" => self.cut(ctx),
+            "copy" => self.copy_selection(ctx),
+            "paste" => {
+                self.paste(ctx);
+            }
+            _ => return Err(format!("Edit não tem o método '{method}'")),
+        }
+        Ok(aylis_core::PropValue::Null)
+    }
+
     fn key_down(&mut self, ctx: &mut EventCtx<'_>, event: &KeyEvent) {
+        // Shift+Insert, Ctrl+Insert e Shift+Delete: os atalhos antigos de colar, copiar e recortar.
+        if let Some(alias) = crate::text_menu::clipboard_alias(event, self.has_selection()) {
+            return self.key_down(ctx, &alias);
+        }
         self.start_history();
         // Do teclado (o físico ou o do menu): as alças do toque saem, menos no Ctrl+A e no
         // Ctrl+C (a seleção continua a mesma).
@@ -986,19 +1088,9 @@ impl Component for Edit {
                     changed = self.delete_selection();
                 }
             }
-            Key::Char('v') if ctrl => {
-                let pasted = aylis_core::clipboard::text(ctx.ui);
-                if let Some(text) = pasted {
-                    // O colado passa pelos mesmos caracteres do digitado.
-                    let text = ctx.ui.filter_text(ctx.id, Some(&self.char_filter()), &text);
-                    changed = self.insert(&text);
-                    // O que entrou pelo colar (o app reconhece a colagem sem contar linhas;
-                    // C22 do Tabernáculo).
-                    if changed {
-                        ctx.fire("on_paste", EventArgs::Text(text));
-                    }
-                }
-            }
+            // Antes de colar, o `on_paste` pergunta (recusado, o app trata ele mesmo).
+            Key::Char('v') if ctrl && !self.read_only && crate::text_menu::may_paste(ctx) => changed = self.paste_text(ctx),
+            Key::Char('v') if ctrl => {}
             Key::Backspace | Key::Delete => {}
             _ => return,
         }
@@ -1083,8 +1175,15 @@ impl Component for Edit {
 
     fn focus_enter(&mut self, ctx: &mut EventCtx<'_>) {
         // Sem `auto_select`, o cursor fica onde estava (o relatório do Tabernáculo, C36). Voltando
-        // do menu de texto, a seleção é a de antes dele.
-        if self.auto_select && !self.menu_open {
+        // do menu de texto, de outro menu ou de um modal, a seleção é a de antes: o
+        // `auto_select` vale só ao entrar no campo.
+        let left = self.left_selection.take();
+        if ctx.ui.focus_reason() == aylis_core::FocusReason::Return {
+            let len = self.len();
+            if let Some((anchor, caret)) = left.filter(|&(a, c)| a <= len && c <= len) {
+                (self.anchor, self.caret) = (anchor, caret);
+            }
+        } else if self.auto_select && !self.menu_open {
             self.select_all();
         }
         self.activity(ctx);
@@ -1103,6 +1202,10 @@ impl Component for Edit {
             self.changed(ctx);
         }
         // Texto vindo do form, do banco ou do código: o histórico do usuário recomeça.
+        // Outro texto: a seleção de antes não vale mais.
+        if name == "text" {
+            self.left_selection = None;
+        }
         if name == "text" && self.committed.as_ref().is_some_and(|c| c.0 != self.text) {
             self.undo.clear();
             self.redo.clear();
@@ -1129,6 +1232,7 @@ impl Component for Edit {
         if !self.rules.is_empty() {
             self.error = self.validate().unwrap_or_default();
         }
+        self.left_selection = Some((self.anchor, self.caret));
         self.anchor = self.caret;
         self.touch_select = false;
     }
@@ -1357,6 +1461,10 @@ impl Component for Edit {
                 crate::text_menu::draw_handle(c, x1, bottom, color);
                 crate::text_menu::draw_handle(c, x2, bottom, color);
             });
+        }
+        // A composição do IME no cursor.
+        if focused {
+            paint_preedit(canvas, ctx, aylis_core::TextCaret::caret_rect(self, ctx.ui));
         }
     }
 }

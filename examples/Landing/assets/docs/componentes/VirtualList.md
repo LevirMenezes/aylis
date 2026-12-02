@@ -29,6 +29,9 @@ Lista virtual com modelo de item e reciclagem.
 | `selection` | Seleção | um de: `none`, `single`, `multiple` | Quantas linhas dá para escolher (`none`: nenhuma, como antes). |
 | `kinds` | Modelos dos itens | lista de textos (separados por `;`) | O modelo de cada item, pelo nome do filho (`pnlMusica;pnlMusica;pnlSecao`; o que falta e o nome desconhecido: o primeiro). Como o `sizes`, uma lista por item. |
 | `kind_field` | Campo do modelo | texto | O campo da fonte (o `DataRepeater`) com o nome do modelo de cada item, no lugar de `kinds`. |
+| `anchor` | Âncora | um de: `start`, `end` | Quando a lista começa a mostrar os itens: `start` (o normal) ou `end` (o chat: abre no fim e fica no fim quando chegam itens, se já estava lá). |
+| `load_more_at` | Carregar mais em | um de: `end`, `start`, `both` | De que lado pede mais itens: `end` (o `on_load_more`, o normal), `start` (o `on_load_previous`, as mensagens antigas de um chat) ou `both`. |
+| `measure_items` | Medir os itens | lógico | Mede cada linha que aparece pelo `auto_size` (a altura que o conteúdo pede na largura do item), depois do `on_bind`; os itens ainda não medidos ficam com o `item_height`. Com `set_sizer`, vale o sizer. Só na lista vertical de uma coluna. |
 
 ### Dados
 
@@ -50,6 +53,8 @@ Lista virtual com modelo de item e reciclagem.
 |---|---|---|---|
 | `on_bind` | — | — |  |
 | `on_load_more` | — | — |  |
+| `on_load_previous` | — | — |  |
+| `on_scroll` | — | — |  |
 | `on_swipe_action` | o toque numa ação da linha deslizada (`swipe_actions`): o item (`index`) e a ação (`action`) | — |  |
 | `on_change` | o valor mudou (pelo usuário ou pelo código) | — |  |
 | `on_item_click` | — | — |  |

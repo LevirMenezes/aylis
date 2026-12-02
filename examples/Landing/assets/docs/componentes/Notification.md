@@ -31,6 +31,8 @@ Notificação do sistema (Windows, Android), com ações e imagem.
 | `ongoing` | Em andamento | lógico | Fixa (o usuário não descarta), como um download em andamento. |
 | `progress` | Progresso | número | Barra de progresso de 0 a 1; negativo: sem barra. |
 | `full_screen` | Tela cheia | lógico | Android: abre o app por cima de tudo, até da tela de bloqueio (ligações, alarmes). |
+| `tag` | Marca (número) | texto | Um texto do app que volta no `on_click` e no `on_action` (qual pedido, qual conversa). |
+| `inputs` | Campos | lista de `NotificationInput` | Os campos de texto, em JSON (o registro `NOTIFICATION_INPUT`): `[{"id": "resposta", "hint": "Escreva a resposta"}]`. No Windows, o `<input>` do toast; o valor volta no `inputs` do evento. Nas outras plataformas, sem campos. |
 
 ## Eventos
 

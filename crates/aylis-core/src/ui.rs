@@ -181,6 +181,8 @@ pub struct Ui {
     zoom_changed: bool,
     /// Ctrl + `+`/`-`/`0` e Ctrl + roda mudam o zoom do app.
     zoom_keys: bool,
+    /// Os limites do zoom do app (`set_zoom_limits`).
+    zoom_limits: (f32, f32),
     /// O painel de memória ([`crate::memory_panel`]): `None` indisponível, `Some(visível)`.
     pub(crate) memory_panel: Option<bool>,
     /// As fontes do projeto por nome (`titulo` → `Montserrat`): valem no `font_family` dos
@@ -233,6 +235,8 @@ pub struct Ui {
     pub(crate) overlays: std::cell::RefCell<Vec<(crate::geometry::PointF, crate::pages::Page)>>,
     /// Foco pedido de dentro de um método de evento ([`EventCtx::request_focus`]).
     pub(crate) pending_focus: Option<ComponentId>,
+    /// Por que o foco chega agora ([`Ui::focus_reason`]): a entrada ou a volta.
+    pub(crate) focus_reason: crate::FocusReason,
     close_requested: bool,
     /// O tratamento de erros (veja `exception.rs`).
     pub(crate) exceptions: crate::exception::Exceptions,
@@ -253,6 +257,10 @@ pub struct Ui {
     /// A janela com que o usuário falou por último (ativada, clicada ou com uma tecla): a dona
     /// do próximo form aberto ([`Ui::show`]).
     pub(crate) active_form: Option<ComponentId>,
+    /// A janela com o foco do sistema agora, pelo `on_activate`/`on_deactivate` que a
+    /// plataforma manda; `None` com o foco em outro programa. O `bool`: a plataforma já mandou
+    /// algum (sem plataforma, como nos testes, não se sabe o foco).
+    pub(crate) focused_window: (Option<ComponentId>, bool),
     /// Onde está (ou deve abrir) a janela de cada form (ver `forms.rs`).
     pub(crate) placements: std::collections::HashMap<ComponentId, crate::forms::WindowPlacement>,
     /// Os monitores, quantas vezes a lista mudou e o monitor de cada form ([`crate::monitors`]).
@@ -266,6 +274,12 @@ pub struct Ui {
     pub(crate) window_drag: Option<(ComponentId, Option<ComponentId>, crate::geometry::PointF)>,
     /// Os forms com a janela minimizada (`monitors.rs`).
     pub(crate) minimized_forms: std::collections::HashSet<ComponentId>,
+    /// Os forms com a janela escondida pela plataforma, com o form ainda aberto (`monitors.rs`).
+    pub(crate) hidden_forms: std::collections::HashSet<ComponentId>,
+    /// O escopo de origem de quem flutua fora do lugar declarado (o Popover aberto, o
+    /// `content` emprestado a um item de menu): componente → o pai de onde veio. Os nomes e
+    /// os handlers continuam os de lá; o desenho é o da árvore ([`Ui::set_origin_scope`]).
+    pub(crate) origins: std::collections::HashMap<ComponentId, ComponentId>,
     /// A placa de vídeo de cada janela (veja `gpu.rs`).
     pub(crate) form_gpus: std::collections::HashMap<ComponentId, String>,
     /// Os pedaços dos forms em vários monitores, um por janela (`span.rs`).
@@ -436,6 +450,7 @@ impl Ui {
             zoom: 1.0,
             zoom_changed: false,
             zoom_keys: false,
+            zoom_limits: (0.25, 5.0),
             memory_panel: None,
             font_names: Vec::new(),
             color_names: HashMap::new(),
@@ -457,6 +472,7 @@ impl Ui {
             frame_hooks: Vec::new(),
             overlays: Default::default(),
             pending_focus: None,
+            focus_reason: crate::FocusReason::Enter,
             close_requested: false,
             exceptions: Default::default(),
             limits: (MAX_TREE_DEPTH, MAX_EVENT_NESTING),
@@ -467,11 +483,14 @@ impl Ui {
             instances: Default::default(),
             open_forms: Vec::new(),
             active_form: None,
+            focused_window: (None, false),
             placements: std::collections::HashMap::new(),
             monitors: Vec::new(),
             monitors_version: 0,
             form_monitors: std::collections::HashMap::new(),
             minimized_forms: std::collections::HashSet::new(),
+            hidden_forms: std::collections::HashSet::new(),
+            origins: std::collections::HashMap::new(),
             drop_point: None,
             window_drag: None,
             form_gpus: std::collections::HashMap::new(),
@@ -846,6 +865,12 @@ impl Ui {
             self.names_removed(scope, &items);
         }
         self.forget_scopes(&doomed);
+        // Quem saiu deixa de ter origem, e quem flutuava a partir dele volta a ser da árvore.
+        let before = self.origins.len();
+        self.origins.retain(|c, o| !gone(c) && !gone(o));
+        if self.origins.len() != before {
+            self.forget_names();
+        }
         for (c, prop) in orphaned {
             if matches!(self.get_prop(c, prop), Ok(PropValue::Component(Some(t))) if gone(&t) || !self.contains(t)) {
                 let _ = self.set_prop(c, prop, PropValue::Component(None));
@@ -964,8 +989,9 @@ impl Ui {
             }
             // Os nomes que mudam de escopo precisam continuar únicos no novo. Um form
             // (escopo) leva os nomes dele junto; só o nome dele mesmo muda de escopo.
+            // Quem tem escopo de origem leva os nomes para lá, não para o novo pai.
             let new_scope = self.form_of(p);
-            if self.name_scope_of(id) != Some(new_scope) {
+            if !self.origins.contains_key(&id) && self.name_scope_of(id) != Some(new_scope) {
                 let mut moving = Vec::new();
                 self.collect_scope(id, &mut moving);
                 for &n in &moving {
@@ -1111,7 +1137,7 @@ impl Ui {
     }
 
     pub(crate) fn find_in_children(&self, id: ComponentId, name: &str) -> Option<ComponentId> {
-        self.children(id).iter().find_map(|&c| {
+        self.scope_children(id).find_map(|c| {
             let e = self.entry(c)?;
             if !name.is_empty() && e.name.eq_ignore_ascii_case(name) {
                 Some(c)
@@ -1189,7 +1215,7 @@ impl Ui {
         let mut current = id;
         loop {
             match self.entry(current) {
-                Some(e) if !e.scope => match e.parent {
+                Some(e) if !e.scope => match self.scope_parent(current) {
                     Some(p) => current = p,
                     None => return current,
                 },
@@ -1200,7 +1226,58 @@ impl Ui {
 
     /// Escopo onde vive o nome de `id`: o form dono do pai (`None` para um form raiz).
     pub fn name_scope_of(&self, id: ComponentId) -> Option<ComponentId> {
-        self.parent(id).map(|p| self.form_of(p))
+        self.scope_parent(id).map(|p| self.form_of(p))
+    }
+
+    /// O form em volta do form `form` (o de fora de um frame embutido), pelo escopo de
+    /// origem quando ele flutua fora do lugar.
+    pub(crate) fn outer_form(&self, form: ComponentId) -> Option<ComponentId> {
+        self.scope_parent(form).map(|p| self.form_of(p))
+    }
+
+    /// O pai para os nomes e os handlers: o escopo de origem, se houver; senão, o da árvore.
+    fn scope_parent(&self, id: ComponentId) -> Option<ComponentId> {
+        if !self.origins.is_empty() {
+            if let Some(&origin) = self.origins.get(&id) {
+                return Some(origin);
+            }
+        }
+        self.parent(id)
+    }
+
+    /// Os filhos de `id` para os nomes e o escopo: os da árvore menos os que têm escopo de
+    /// origem, mais os que flutuam fora tendo vindo dele (o Popover aberto na raiz do form).
+    /// Quem percorre "os componentes do form" usa este, e não os filhos da árvore.
+    pub fn scope_children(&self, id: ComponentId) -> impl Iterator<Item = ComponentId> + '_ {
+        let plain = self.origins.is_empty();
+        let tree = self.children(id).iter().copied().filter(move |c| plain || !self.origins.contains_key(c));
+        let adopted = self.origins.iter().filter(move |&(_, &o)| !plain && o == id).map(|(&c, _)| c);
+        tree.chain(adopted)
+    }
+
+    /// Guarda (ou tira, com `None`) o escopo de origem de `id`: o pai de onde ele veio ao
+    /// ser movido para flutuar (o Popover aberto na raiz do form, o `content` emprestado a um
+    /// item de menu). Enquanto houver, o nome dele continua no form de lá, o `set_parent` não
+    /// confere nomes repetidos no form de fora, e os handlers, o acesso tipado, o interceptador
+    /// e o `busy` sobem por ele antes do pai. O desenho continua o da árvore. Quem move anota
+    /// antes de mover e tira depois de devolver.
+    pub fn set_origin_scope(&mut self, id: ComponentId, origin: Option<ComponentId>) {
+        if !self.contains(id) {
+            return;
+        }
+        let changed = match origin.filter(|&o| self.contains(o) && o != id) {
+            Some(o) => self.origins.insert(id, o) != Some(o),
+            None => self.origins.remove(&id).is_some(),
+        };
+        if changed {
+            self.forget_names();
+            self.forget_references();
+        }
+    }
+
+    /// O escopo de origem de `id` ([`Ui::set_origin_scope`]).
+    pub fn origin_scope(&self, id: ComponentId) -> Option<ComponentId> {
+        self.origins.get(&id).copied()
     }
 
     /// Faz de `id` um escopo de nomes (o carregador de layouts faz isso com o form
@@ -1224,7 +1301,8 @@ impl Ui {
         if self.entry(id).is_some_and(|e| e.scope) {
             return;
         }
-        for &c in self.children(id) {
+        let children: Vec<ComponentId> = self.scope_children(id).collect();
+        for c in children {
             self.collect_scope(c, out);
         }
     }
@@ -1411,6 +1489,11 @@ impl Ui {
         self.request_repaint();
         self.recolored.borrow_mut().clear();
         std::sync::Arc::make_mut(&mut self.theme)
+    }
+
+    /// O tema de agora, compartilhado (sem copiar).
+    pub fn shared_theme(&self) -> std::sync::Arc<Theme> {
+        self.theme.clone()
     }
 
     /// Troca o tema (todos os controles são repintados).
@@ -1743,10 +1826,12 @@ impl Ui {
     /// ele chega, a plataforma repinta; um timer vencido só roda (e pede repintura se mudar
     /// algo).
     pub fn next_paint_wake(&self) -> Option<f64> {
-        let forms = self.frame_requests.borrow().iter().filter(|(id, _)| self.contains(**id)).filter_map(|(_, f)| f.1).reduce(f64::min);
+        // Um form fora da tela (escondido, minimizado) não pede quadro: volta a pedir na
+        // pintura de quando ele reaparece.
+        let forms = self.frame_requests.borrow().iter().filter(|(id, _)| self.contains(**id) && self.form_shown(**id)).filter_map(|(_, f)| f.1).reduce(f64::min);
         // Os pedidos por controle continuam valendo mesmo que a pintura do form inteiro (que
         // regrava `frame_requests`) não tenha passado por ele (uma pintura só de outra área).
-        let controls = self.timed_frames.borrow().iter().filter(|(id, _)| self.contains(**id)).map(|(_, t)| *t).reduce(f64::min);
+        let controls = self.timed_frames.borrow().iter().filter(|(id, _)| self.contains(**id) && self.form_shown(**id)).map(|(_, t)| *t).reduce(f64::min);
         [forms, controls].into_iter().flatten().reduce(f64::min)
     }
 
@@ -1764,11 +1849,17 @@ impl Ui {
         self.zoom
     }
 
-    /// Muda o zoom do app (de 0.25 a 5).
+    /// Muda o zoom do app (dentro dos limites: de 0.25 a 5, ou os de
+    /// [`set_zoom_limits`](Self::set_zoom_limits)). Mudou: o `on_zoom_change` do
+    /// `ApplicationEvents` avisa com o zoom novo, venha das teclas, da roda ou do código.
     pub fn set_zoom(&mut self, zoom: f32) {
-        let zoom = if zoom.is_finite() { zoom.clamp(0.25, 5.0) } else { 1.0 };
+        let (min, max) = self.zoom_limits;
+        let zoom = if zoom.is_finite() { zoom.clamp(min, max) } else { 1.0f32.clamp(min, max) };
         if (zoom - self.zoom).abs() > f32::EPSILON {
             self.zoom = zoom;
+            for app in self.application_events() {
+                self.fire(app, "on_zoom_change", &crate::EventArgs::Value(crate::PropValue::Float(f64::from(zoom))));
+            }
             self.mark_zoom_changed();
         }
     }
@@ -1816,6 +1907,29 @@ impl Ui {
     /// Se algum zoom mudou desde a última vez (a plataforma pergunta a cada volta).
     pub fn take_zoom_changed(&mut self) -> bool {
         std::mem::take(&mut self.zoom_changed)
+    }
+
+    /// Os limites do zoom do app (as teclas, a roda e o `set_zoom` ficam dentro deles), entre
+    /// 0.25 e 5. O zoom de agora entra nos limites novos.
+    pub fn set_zoom_limits(&mut self, min: f32, max: f32) {
+        let clean = |v: f32, d: f32| if v.is_finite() { v.clamp(0.25, 5.0) } else { d };
+        let (min, max) = (clean(min, 0.25), clean(max, 5.0));
+        self.zoom_limits = (min.min(max), max.max(min));
+        let zoom = self.zoom;
+        self.set_zoom(zoom);
+    }
+
+    pub fn zoom_limits(&self) -> (f32, f32) {
+        self.zoom_limits
+    }
+
+    /// Um passo do zoom do app pelas teclas ou pela roda (de 10 em 10%; 0: volta a 1).
+    pub fn zoom_step(&mut self, direction: i32) {
+        let zoom = match direction.signum() {
+            0 => 1.0,
+            d => ((self.zoom * 10.0).round() + d as f32) / 10.0,
+        };
+        self.set_zoom(zoom);
     }
 
     /// Ctrl + `+`/`-`/`0` e Ctrl + roda mudam o zoom do app (desligado por padrão).
@@ -1915,12 +2029,13 @@ impl Ui {
         // O tamanho de um controle alinhado é o que o layout deu, com o app
         // rodando; no designer, o declarado (é o que se grava no form). O relatório do
         // Tabernáculo, L13: a largura de um controle encaixado vinha 100, a declarada.
-        // Só o lado que o alinhamento estica (a largura do `Top`, a altura do `Left`) e só
-        // visível: o escondido não passou pelo layout e guarda um tamanho velho.
+        // Só o lado que o alinhamento estica (a largura do `Top`, a altura do `Left`; com o
+        // `self_align` que não estica, o declarado) e só à mostra, com os pais: o escondido (ou
+        // dentro de um escondido) não passou pelo layout e guarda um tamanho velho.
         if laid_out && matches!(name, "width" | "height") && !self.design_mode
             && let Some(cb) = self.cb(id)
-            && cb.visible()
-            && stretches(cb.align(), name == "width")
+            && stretches(cb, name == "width")
+            && self.shown_with_parents(id)
         {
             let b = cb.bounds();
             let real = if name == "width" { b.width } else { b.height };
@@ -1948,6 +2063,20 @@ impl Ui {
         }
         let component = entry.component.as_deref().ok_or_else(|| Error::Busy(self.path_of(id)))?;
         crate::component::read_prop(component, name).ok_or_else(|| Error::UnknownProperty(name.to_string()))
+    }
+
+    /// O controle e os pais dele (fora o form raiz, cuja janela é da plataforma) estão à
+    /// mostra: só assim o layout passou por ele.
+    fn shown_with_parents(&self, id: ComponentId) -> bool {
+        let mut current = Some(id);
+        while let Some(c) = current {
+            let parent = self.parent(c);
+            if (c == id || parent.is_some()) && !self.cb(c).is_some_and(|cb| cb.visible()) {
+                return false;
+            }
+            current = parent;
+        }
+        true
     }
 
     /// Grava uma propriedade pelo nome (como `SetPropValue`).
@@ -1998,6 +2127,13 @@ impl Ui {
                     .resolve_color(&spec)
                     .ok_or_else(|| Error::invalid(format!("cor desconhecida '{spec}' (use #hex ou um nome: {})", self.color_names().join(", "))).with_property(name))?;
                 color_name = Some((spec, color));
+                PropValue::Color(color)
+            }
+            // O hex com opacidade (`#2563EB/15`), como no form e no tema: vira a cor, sem nome
+            // guardado (não depende do tema).
+            (PropKind::Color, PropValue::String(spec)) if is_hex_with_opacity(&spec) => {
+                let color = crate::palette::resolve_in(&HashMap::new(), &spec)
+                    .ok_or_else(|| Error::invalid(format!("cor inválida '{spec}' (use #hex, #hex/NN ou um nome)")).with_property(name))?;
                 PropValue::Color(color)
             }
             (_, v) => v,
@@ -2324,6 +2460,13 @@ impl Ui {
         // A plataforma avisa a janela que ganhou o foco pelo `on_activate` do form.
         if event == "on_activate" && self.parent(id).is_none() {
             self.active_form = Some(id);
+            self.focused_window = (Some(id), true);
+        }
+        if event == "on_deactivate" && self.parent(id).is_none() {
+            if self.focused_window.0 == Some(id) {
+                self.focused_window.0 = None;
+            }
+            self.focused_window.1 = true;
         }
         // Os `EventInterceptor` (item 18): antes do handler, num lugar só.
         if let Some(result) = self.intercept(id, event, args) {
@@ -2437,7 +2580,7 @@ impl Ui {
             if self.handlers.get(name).is_some_and(|m| m.contains_key(handler_name)) {
                 break;
             }
-            match self.parent(form).map(|p| self.form_of(p)) {
+            match self.outer_form(form) {
                 Some(up) if up != form => form = up,
                 _ => {
                     form = self.form_of(id);
@@ -2631,6 +2774,22 @@ impl Ui {
         if method == "render_rgba" {
             return self.invoke_render_rgba(id, args);
         }
+        // Arrastar arquivos para fora: de todo controle, pelo núcleo.
+        if method == "begin_drag_files" && self.cb(id).is_some() {
+            let paths = match args.first() {
+                Some(PropValue::String(text)) if text.trim_start().starts_with('[') => crate::system_state::json_strings(text),
+                Some(PropValue::String(text)) => text.split(';').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect(),
+                _ => Vec::new(),
+            };
+            self.begin_drag_files(id, paths);
+            return Ok(PropValue::Null);
+        }
+        // A altura do conteúdo numa largura: de todo controle, pelo núcleo.
+        if method == "content_height" && self.cb(id).is_some() {
+            let width = args.first().and_then(|a| a.to_f64().ok()).map(|w| w as f32);
+            let width = width.or_else(|| self.cb(id).map(|cb| cb.width())).unwrap_or(0.0);
+            return Ok(self.content_height(id, width).map_or(PropValue::Null, |h| PropValue::Float(f64::from(h))));
+        }
         let args = self.component_args(id, method, args);
         self.with_component(id, |c, ctx| c.invoke(ctx, method, &args)).unwrap_or_else(|| Err(Error::InvalidId.to_string()))
     }
@@ -2768,12 +2927,23 @@ impl Ui {
     /// de nomes próprio (os filhos repetem os nomes do original sem conflito) e não leva o
     /// nome da raiz. É o que a `VirtualList` usa para multiplicar o modelo de um item.
     pub fn clone_component(&mut self, source: ComponentId, parent: Option<ComponentId>) -> Result<ComponentId> {
-        self.clone_node(source, parent, false)
+        self.clone_node(source, parent, false, &mut Vec::new())
     }
 
-    fn clone_node(&mut self, source: ComponentId, parent: Option<ComponentId>, named: bool) -> Result<ComponentId> {
+    /// Como [`clone_component`](Self::clone_component), devolvendo também de qual peça da fonte
+    /// veio cada peça da cópia (fonte → cópia, a raiz inclusive): quem faz linhas de um modelo
+    /// (a `VirtualList`) acha a cópia de uma peça pela identidade, não pela posição entre os
+    /// filhos (que muda quando um controle cria filhos próprios).
+    pub fn clone_component_mapped(&mut self, source: ComponentId, parent: Option<ComponentId>) -> Result<(ComponentId, Vec<(ComponentId, ComponentId)>)> {
+        let mut map = Vec::new();
+        let id = self.clone_node(source, parent, false, &mut map)?;
+        Ok((id, map))
+    }
+
+    fn clone_node(&mut self, source: ComponentId, parent: Option<ComponentId>, named: bool, map: &mut Vec<(ComponentId, ComponentId)>) -> Result<ComponentId> {
         let class = self.class_name(source).ok_or(Error::InvalidId)?.to_string();
         let id = self.create(&class, parent)?;
+        map.push((source, id));
         if named {
             if let Some(name) = self.name(source).filter(|n| !n.is_empty()).map(str::to_string) {
                 let _ = self.set_name(id, &name);
@@ -2791,12 +2961,13 @@ impl Ui {
             if info.read_only || info.runtime || info.name == "name" {
                 continue;
             }
-            if let Ok(value) = self.get_prop(source, info.name) {
+            // O declarado: o tamanho que o layout deu à fonte é refeito na cópia, no lugar dela.
+            if let Ok(value) = self.get_declared_prop(source, info.name) {
                 let _ = self.set_prop_quiet(id, info.name, value);
             }
         }
         for child in self.children(source).to_vec() {
-            self.clone_node(child, Some(id), true)?;
+            self.clone_node(child, Some(id), true, map)?;
         }
         Ok(id)
     }
@@ -3026,15 +3197,25 @@ impl Ui {
     }
 }
 
-/// O alinhamento `align` decide a largura (`width`) ou a altura do controle.
-fn stretches(align: crate::align::Align, width: bool) -> bool {
-    use crate::align::Align;
-    match align {
+/// Um hex com opacidade (`#2563EB/15`): o [`crate::palette::resolve_in`] entende sem as cores
+/// do tema, e o `Color::from_str` (só hex puro) não.
+pub(crate) fn is_hex_with_opacity(spec: &str) -> bool {
+    let s = spec.trim();
+    s.starts_with('#') && s.contains('/')
+}
+
+/// O alinhamento decide a largura (`width`) ou a altura do controle: o `align` e, numa faixa
+/// (em cima, embaixo, à esquerda, à direita), o `self_align` (fora do `stretch`, o controle fica
+/// com o próprio tamanho, a não ser que tenha o máximo; veja [`ControlBase::band_width`]).
+fn stretches(cb: &ControlBase, width: bool) -> bool {
+    use crate::align::{Align, SelfAlign};
+    let band = cb.self_align() == SelfAlign::Stretch;
+    match cb.align() {
         Align::None | Align::Center => false,
         Align::VertCenter | Align::Horizontal => width,
         Align::HorzCenter | Align::Vertical => !width,
-        Align::Top | Align::Bottom | Align::MostTop | Align::MostBottom => width,
-        Align::Left | Align::Right | Align::MostLeft | Align::MostRight => !width,
+        Align::Top | Align::Bottom | Align::MostTop | Align::MostBottom => width && (band || cb.max_width() > 0.0),
+        Align::Left | Align::Right | Align::MostLeft | Align::MostRight => !width && (band || cb.max_height() > 0.0),
         _ => true,
     }
 }

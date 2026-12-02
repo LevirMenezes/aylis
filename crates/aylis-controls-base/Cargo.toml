@@ -18,6 +18,10 @@ regex = { version = "1", default-features = false, features = ["std", "unicode"]
 # A cor dominante de uma foto (`Image.dominant_color`): decodifica a imagem reduzida. Os apps já
 # levam este crate com estes formatos (o `PaintBox` do `aylis-controls-editors`).
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "gif"] }
+# O GIF e o WebP animados do `ImageView` (`animate`): os quadros e as esperas, lidos aqui e
+# iguais nos três renderizadores (Rust puro; os dois já vêm com o `image`).
+gif = "0.14"
+image-webp = "0.2"
 
 # As gramáticas TextMate do VS Code: o Oniguruma, o motor do próprio VS Code (as expressões
 # enormes do C++ ficam milhares de vezes mais rápidas que no fancy-regex)...

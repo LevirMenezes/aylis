@@ -16,7 +16,7 @@ aylis-controls = { version = "0.15.0", path = "../aylis-controls" }
 aylis-dbcontrols = { version = "0.15.0", path = "../aylis-dbcontrols" }
 # Com as tags pelo lofty e os clientes de rede: a tela das outras linguagens (o `aylis-host`)
 # tem todas as classes.
-aylis-providers = { version = "0.15.0", path = "../aylis-providers", features = ["tags", "http", "websocket"] }
+aylis-providers = { version = "0.15.0", path = "../aylis-providers", features = ["tags", "http", "websocket", "update"] }
 aylis-media = { version = "0.15.0", path = "../aylis-media" }
 aylis-vector = { version = "0.15.0", path = "../aylis-vector" }
 aylis-markdown = { version = "0.15.0", path = "../aylis-markdown" }

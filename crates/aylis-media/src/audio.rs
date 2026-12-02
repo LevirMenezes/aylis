@@ -17,6 +17,7 @@ use symphonia::core::probe::Hint;
 use symphonia::core::units::Time;
 
 use crate::output::{MIX_CHANNELS, MIX_RATE, OutputSpec, Sink, SinkQueue, Tap, Taps, drift_correction};
+use crate::stretch::TimeStretch;
 
 /// Uma fonte de amostras de áudio (um arquivo decodificado, a trilha de um vídeo, um
 /// sintetizador...). Amostras `f32` intercaladas, de -1 a 1. Vive na thread do áudio: as
@@ -63,7 +64,8 @@ pub fn open_audio_location(location: &str) -> Result<Box<dyn AudioSource>, Strin
     Err(errors.join("; "))
 }
 
-/// Arquivo de áudio decodificado com o `symphonia`: MP3, AAC/M4A, WAV, FLAC, OGG Vorbis.
+/// Arquivo de áudio decodificado com o `symphonia`: MP3, AAC/M4A, WAV, FLAC, OGG Vorbis e,
+/// com a feature `opus`, Opus (`.opus`, Ogg e o som do WebM/MKV).
 pub struct SymphoniaSource {
     format: Box<dyn FormatReader>,
     decoder: Box<dyn Decoder>,
@@ -112,7 +114,12 @@ impl SymphoniaSource {
             .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
             .ok_or_else(|| aylis_core::messages::t("o arquivo não tem trilha de áudio"))?;
         let params = track.codec_params.clone();
-        let decoder = symphonia::default::get_codecs()
+        // Com a feature `opus`, os codecs do Symphonia mais o Opus (o `.opus`, o Ogg e o WebM).
+        #[cfg(feature = "opus")]
+        let codecs = crate::opus::codecs();
+        #[cfg(not(feature = "opus"))]
+        let codecs = symphonia::default::get_codecs();
+        let decoder = codecs
             .make(&params, &DecoderOptions::default())
             .map_err(|e| format!("codec de áudio não suportado: {e}"))?;
         let sample_rate = params.sample_rate.unwrap_or(44_100);
@@ -267,6 +274,12 @@ struct Control {
     next: Option<(AudioOpener, Box<dyn Fn() + Send>)>,
     /// A duração da fonte de agora, quando ela veio de um `queue_next`.
     duration: Option<Option<f64>>,
+    /// A velocidade pedida (1: a normal), com o tom preservado ([`TimeStretch`]).
+    rate: f64,
+    /// A velocidade mudou: a thread recomeça do ponto em que estava, na nova.
+    rate_changed: bool,
+    /// A velocidade do que está na fila desde a última busca (a posição anda nela).
+    effective_rate: f64,
 }
 
 struct Shared {
@@ -302,7 +315,7 @@ impl AudioPlayer {
     /// Uma saída que não abre é avisada no console; nenhuma abrindo, é erro.
     pub fn open_on(opener: AudioOpener, on_end: Option<Box<dyn Fn() + Send>>, outputs: Vec<OutputSpec>) -> Result<Self, String> {
         let shared = Arc::new(Shared {
-            control: Mutex::new(Control { volume: 1.0, ..Default::default() }),
+            control: Mutex::new(Control { volume: 1.0, rate: 1.0, effective_rate: 1.0, ..Default::default() }),
             master: Mutex::new(None),
             master_delay: AtomicU64::new(0),
             taps: Taps::default(),
@@ -363,6 +376,22 @@ impl AudioPlayer {
         self.control(|c| c.looping = looping);
     }
 
+    /// A velocidade, de 0,25 a 3 (1: a normal), com o tom preservado. Continua do ponto em que
+    /// estava; a [`position`](Self::position) segue no tempo do arquivo.
+    pub fn set_rate(&self, rate: f64) {
+        let rate = if rate.is_finite() && rate > 0.0 { rate.clamp(TimeStretch::MIN_RATE, TimeStretch::MAX_RATE) } else { 1.0 };
+        self.control(|c| {
+            if (c.rate - rate).abs() > 1e-9 {
+                c.rate = rate;
+                c.rate_changed = true;
+            }
+        });
+    }
+
+    pub fn rate(&self) -> f64 {
+        self.shared.control.lock().map_or(1.0, |c| c.rate)
+    }
+
     /// Troca as saídas (continua do ponto em que estava).
     pub fn set_outputs(&self, outputs: Vec<OutputSpec>) {
         self.control(|c| c.outputs = Some(outputs));
@@ -384,12 +413,16 @@ impl AudioPlayer {
         self.shared.control.lock().is_ok_and(|c| c.playing && !c.finished)
     }
 
-    /// Posição em segundos (o que já saiu no alto-falante).
+    /// Posição em segundos, no tempo do arquivo (o que já saiu no alto-falante, vezes a
+    /// velocidade).
     pub fn position(&self) -> f64 {
-        let base = self.shared.control.lock().map_or(0.0, |c| c.seek.unwrap_or(c.base));
+        let (base, rate, pending) = self.shared.control.lock().map_or((0.0, 1.0, false), |c| (c.seek.unwrap_or(c.base), c.effective_rate, c.seek.is_some()));
+        if pending {
+            return base.max(0.0);
+        }
         // Logo depois da troca de faixa (`queue_next`), o fim da anterior ainda sai: a nova
         // fica em 0 até começar.
-        (base + played_seconds(&self.shared)).max(0.0)
+        (base + played_seconds(&self.shared) * rate).max(0.0)
     }
 
     pub fn duration(&self) -> Option<f64> {
@@ -496,25 +529,43 @@ fn audio_thread(
     let _ = ready.send(Ok(source.duration()));
 
     let mut buffer = Vec::new();
+    // Fora de 1x, o som passa pelo esticador de tempo (o tom fica o mesmo).
+    let mut speed = shared.control.lock().map_or(1.0, |c| c.rate);
+    let mut stretch: Option<TimeStretch> = None;
+    let mut stretched = Vec::new();
+    let mut stretch_rate = 0u32;
     let mut ended = false;
+    // O esticador já soltou o fim da fonte.
+    let mut flushed = false;
     loop {
-        let (quit, mut seek, playing, volume, looping, new_outputs) = {
+        let (quit, mut seek, playing, volume, looping, new_outputs, new_rate) = {
             let Ok(mut c) = shared.control.lock() else { break };
-            (c.quit, c.seek.take(), c.playing, c.volume, c.looping, c.outputs.take())
+            let new_rate = std::mem::take(&mut c.rate_changed).then_some(c.rate);
+            (c.quit, c.seek.take(), c.playing, c.volume, c.looping, c.outputs.take(), new_rate)
         };
         if quit {
             break;
         }
+        // Onde o alto-falante está, no tempo do arquivo.
+        let heard = || shared.control.lock().map_or(0.0, |c| c.base + played_seconds(&shared) * c.effective_rate);
         if let Some(specs) = new_outputs {
             match open_outputs(&specs, source.sample_rate(), source.channels()) {
                 Ok(o) => {
                     // Volta a fonte ao que estava saindo no alto-falante e recomeça nas novas.
-                    let at = shared.control.lock().map_or(0.0, |c| c.base) + played_seconds(&shared);
+                    let at = heard();
                     outs = o;
                     seek = Some(seek.unwrap_or(at));
                 }
                 Err(e) => aylis_core::stderr_line!("aylis-media: {e}"),
             }
+        }
+        if let Some(rate) = new_rate {
+            // A fila já tem o som na velocidade velha: recomeça do que se ouve agora.
+            if !ended || seek.is_some() {
+                let at = heard();
+                seek = Some(seek.unwrap_or(at));
+            }
+            speed = rate;
         }
         for o in &outs {
             o.sink.queue.playing.store(playing, Ordering::Relaxed);
@@ -522,11 +573,16 @@ fn audio_thread(
         if let Some(t) = seek {
             source.seek(t);
             restart(&mut outs);
+            if let Some(s) = stretch.as_mut() {
+                s.reset();
+            }
             if let Ok(mut c) = shared.control.lock() {
                 c.base = t;
                 c.finished = false;
+                c.effective_rate = speed;
             }
             ended = false;
+            flushed = false;
         }
         let master = outs[0].sink.queue.clone();
         let queued = master.queued_frames();
@@ -534,8 +590,30 @@ fn audio_thread(
         let target = master.rate as usize / 4 + outs[0].delay_frames();
         if playing && !ended && queued < target {
             buffer.clear();
-            if source.read(&mut buffer) {
-                let (rate, channels) = (source.sample_rate(), source.channels());
+            let more = source.read(&mut buffer);
+            let (rate, channels) = (source.sample_rate(), source.channels());
+            // A velocidade: o esticador no formato da fonte (refeito se ela mudar).
+            let block: &[f32] = if (speed - 1.0).abs() > 1e-9 && (more || !flushed) {
+                let s = match stretch.as_mut() {
+                    Some(s) if s.channels() == channels.max(1) && stretch_rate == rate => s,
+                    _ => {
+                        stretch_rate = rate;
+                        stretch.insert(TimeStretch::new(rate, channels))
+                    }
+                };
+                s.set_rate(speed);
+                stretched.clear();
+                if more {
+                    s.process(&buffer, &mut stretched);
+                } else {
+                    s.flush(&mut stretched);
+                    flushed = true;
+                }
+                &stretched
+            } else {
+                &buffer
+            };
+            if !block.is_empty() {
                 // As outras saídas seguem a primeira: a fila de cada uma deve ter o mesmo tempo
                 // (mais a diferença de atraso); a taxa corrige devagar o relógio de cada placa.
                 let master_time = queued as f64 / master.rate.max(1) as f64 - outs[0].spec.delay_ms as f64 / 1000.0;
@@ -549,12 +627,14 @@ fn audio_thread(
                         o.converter.ratio = drift_correction(o.sink.queue.queued_frames() as f64, expected, out_rate);
                     }
                     if let Ok(mut q) = o.sink.queue.queue.lock() {
-                        o.converter.process(&buffer, &mut q, volume * o.spec.volume);
+                        o.converter.process(block, &mut q, volume * o.spec.volume);
                     }
                 }
                 if !shared.taps.is_empty() {
-                    shared.taps.feed_with_volume(&buffer, rate, channels, volume);
+                    shared.taps.feed_with_volume(block, rate, channels, volume);
                 }
+            }
+            if more {
                 continue;
             } else if looping {
                 if let Ok(mut c) = shared.control.lock() {
@@ -566,13 +646,14 @@ fn audio_thread(
                 // posição recomeça quando o que já está na fila acabar de sair.
                 match opener() {
                     Ok(next) => {
-                        let pending = queued as f64 / master.rate.max(1) as f64;
+                        let pending = master.queued_frames() as f64 / master.rate.max(1) as f64;
                         let played = played_seconds(&shared);
                         if let Ok(mut c) = shared.control.lock() {
-                            c.base = -(played + pending);
+                            c.base = -(played + pending) * c.effective_rate;
                             c.duration = Some(next.duration());
                         }
                         source = next;
+                        flushed = false;
                         on_switch();
                         continue;
                     }

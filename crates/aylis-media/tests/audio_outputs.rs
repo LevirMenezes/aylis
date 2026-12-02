@@ -79,7 +79,7 @@ fn the_input_list_has_the_loopback_of_each_output() {
     }
     let inputs = input_devices();
     println!("entradas: {inputs:?}");
-    let loopbacks: Vec<_> = inputs.iter().filter(|i| i.starts_with(LOOPBACK_PREFIX)).collect();
+    let loopbacks: Vec<_> = inputs.iter().filter(|i| i.is_loopback && i.name.starts_with(LOOPBACK_PREFIX) && i.name != aylis_media::capture::EXCLUDE_SELF).collect();
     assert_eq!(loopbacks.len(), output_devices().len());
     let default = output_devices().into_iter().find(|o| o.is_default).expect("saída padrão");
     let input = AudioInput::open(&format!("{LOOPBACK_PREFIX}{}", default.name)).expect("loopback da saída padrão");

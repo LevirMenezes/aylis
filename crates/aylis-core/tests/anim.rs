@@ -143,3 +143,34 @@ fn theme_transitions_interpolate_between_states() {
     assert_eq!(canvas.ops[0], common::Op::Fill { rect: RectF::new(0.0, 0.0, 100.0, 100.0), color: Color::WHITE });
     assert!(!ui.is_animating(), "transição terminou");
 }
+
+/// Parado não gasta: a animação de um form com a janela escondida ou minimizada não pede
+/// quadro, e volta a pedir quando ele reaparece.
+#[test]
+fn a_hidden_or_minimized_form_does_not_ask_for_frames() {
+    let mut ui = Ui::new();
+    let form = ui.add_root(boxy(100.0, 100.0));
+    let spinner = ui.add(boxy(10.0, 10.0), form);
+    ui.set_time(0.0);
+    let looping = AnimationOptions { duration_ms: 1000.0, easing: Easing::Linear, looping: true, ..Default::default() };
+    ui.animate(spinner, "opacity", 0.0, looping).unwrap();
+    let mut c = RecordingCanvas::default();
+    ui.paint(form, &mut c);
+    assert!(ui.is_animating() && ui.needs_repaint());
+
+    ui.set_form_hidden(form, true);
+    assert!(!ui.is_animating(), "escondido: não anima");
+    assert!(!ui.needs_repaint());
+    ui.set_form_hidden(form, false);
+    assert!(ui.is_animating() && ui.needs_repaint(), "voltou: anima de novo");
+    ui.paint(form, &mut c);
+
+    ui.set_form_minimized(form, true);
+    assert!(!ui.is_animating() && !ui.needs_repaint(), "minimizado: não anima");
+    ui.set_form_minimized(form, false);
+    assert!(ui.is_animating() && ui.needs_repaint());
+    // O valor segue o tempo: a animação continua de onde o relógio está.
+    ui.set_time(0.25);
+    ui.tick();
+    assert!((float(&ui, spinner, "opacity") - 0.75).abs() < 1e-3);
+}

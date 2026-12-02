@@ -1249,6 +1249,12 @@ impl TextService for WebTextService {
             }
         }
     }
+
+    /// O canvas do navegador não diz se a fonte tem o caractere (o quadradinho também tem
+    /// largura, e cada navegador desenha o seu): sem como saber com segurança, mostra.
+    fn has_glyphs(&self, _text: &str, _style: &TextStyle) -> Option<bool> {
+        None
+    }
 }
 
 // ---------------------------------------------------------------------------

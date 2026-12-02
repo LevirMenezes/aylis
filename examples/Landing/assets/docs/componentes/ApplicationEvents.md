@@ -1,10 +1,23 @@
 # ApplicationEvents
 
-Os eventos da aplicação inteira, num componente não visual de qualquer form: `on_key_down` e `on_key_press` recebem as teclas antes de todos (antes do form com `key_preview` e do controle com foco; engolir ou trocar a tecla vale como lá), e `on_exception` recebe todo erro de handler e de componente (o `ExceptionEvent`): com ele ligado, a caixa de erro padrão não aparece. Com o `single_instance` do projeto, `on_second_instance` recebe os argumentos de outra abertura do app (que sai logo depois; a janela já veio para a frente). O form em que a tecla chegou está no `form` do `KeyEvent`.
+Os eventos da aplicação inteira, num componente não visual de qualquer form: `on_key_down` e `on_key_press` recebem as teclas antes de todos (antes do form com `key_preview` e do controle com foco; engolir ou trocar a tecla vale como lá), e `on_exception` recebe todo erro de handler e de componente (o `ExceptionEvent`): com ele ligado, a caixa de erro padrão não aparece. Com o `single_instance` do projeto, `on_second_instance` recebe a lista de argumentos de outra abertura do app (que sai logo depois) antes de a janela vir para a frente, e pode recusar (o erro do handler): o app trata a abertura sem mostrar nada. O form em que a tecla chegou está no `form` do `KeyEvent`. `on_notification` recebe o toque numa notificação quando o componente que a mostrou não está vivo, ou quando o app abriu pelo toque (sem janela ainda): recusar (ou responder `open_window = false`) faz o app não abrir a janela.
 
 **Paleta:** System · **componente não visual**
 
 ## Propriedades
+
+### Aparência
+
+| Propriedade | No Object Inspector | Tipo | O que faz |
+|---|---|---|---|
+| `theme_mode` | Modo do tema | um de: `project`, `light`, `dark`, `system` | O tema: o do projeto (o padrão), claro, escuro ou o do sistema. |
+| `reduced_motion` | Menos animação | um de: `system`, `reduced`, `full` | O movimento das animações do Aylis: o do sistema (o padrão), reduzido ou completo. |
+
+### Comportamento
+
+| Propriedade | No Object Inspector | Tipo | O que faz |
+|---|---|---|---|
+| `idle_threshold` | Limite de inatividade (s) | número | Depois de quantos segundos sem uso do computador o `on_idle` avisa (0: desligado). |
 
 ### Outros
 
@@ -21,6 +34,14 @@ Os eventos da aplicação inteira, num componente não visual de qualquer form: 
 | `on_exception` | — | — |  |
 | `on_terminate` | — | — |  |
 | `on_second_instance` | — | — |  |
+| `on_notification` | — | — |  |
+| `on_suspend` | — | — |  |
+| `on_resume` | — | — |  |
+| `on_idle` | — | — |  |
+| `on_appearance_change` | — | — |  |
+| `on_do_not_disturb_change` | — | — |  |
+| `on_network_change` | — | — |  |
+| `on_zoom_change` | — | — |  |
 
 **Veja também:** [Interceptar eventos num lugar só](../guias/interceptador.md)
 

@@ -336,8 +336,12 @@ fn build(ui: &Ui, id: ComponentId, scale: f64, out: &mut Vec<(NodeId, Node)>) {
         node.set_label(name.to_string());
     }
     // Marcado/desmarcado só onde isso é o controle (um botão comum também tem `checked`,
-    // para grupos de botões, mas só vira "alternar" quando está marcado).
-    if let Ok(PropValue::Bool(checked)) = ui.get_prop(id, "checked") {
+    // para grupos de botões, mas só vira "alternar" quando está marcado). O botão de alternar
+    // (`checkable`) diz a marca pelo `checked_state`, também desmarcado.
+    let toggle = if role == Role::Button { ui.component(id).and_then(|c| c.checked_state()) } else { None };
+    if let Some(checked) = toggle {
+        node.set_toggled(if checked { Toggled::True } else { Toggled::False });
+    } else if let Ok(PropValue::Bool(checked)) = ui.get_prop(id, "checked") {
         if role != Role::Button || checked {
             node.set_toggled(if checked { Toggled::True } else { Toggled::False });
         }
@@ -472,6 +476,27 @@ mod tests {
 
         perform(&mut ui, ActionRequest { action: Action::Click, target_tree: TreeId::ROOT, target_node: tab_nodes[1], data: None });
         assert_eq!(ui.get::<TabControl>(tabs).unwrap().tab_index, 1);
+    }
+
+    /// O botão de alternar (`checkable`) diz a marca ao leitor de tela também desmarcado; o
+    /// botão comum desmarcado não vira "alternar".
+    #[test]
+    fn the_unchecked_toggle_button_tells_its_state() {
+        let mut ui = Ui::new();
+        aylis_controls::register(&mut ui);
+        let form = ui.add_root(Form::new("Pedidos", 600.0, 400.0));
+        let toggle = ui.add(Button::new("Negrito"), form);
+        ui.set_prop(toggle, "checkable", true).unwrap();
+        let plain = ui.add(Button::new("Salvar"), form);
+        ui.layout();
+        let toggled = |ui: &Ui, id: ComponentId| {
+            let update = tree(ui, form, 1.0);
+            update.nodes.iter().find(|(n, _)| *n == node_id(id)).map(|(_, node)| node.toggled()).unwrap()
+        };
+        assert_eq!(toggled(&ui, toggle), Some(Toggled::False), "desmarcado");
+        assert_eq!(toggled(&ui, plain), None, "o botão comum");
+        ui.set_prop(toggle, "checked", true).unwrap();
+        assert_eq!(toggled(&ui, toggle), Some(Toggled::True), "marcado");
     }
 
     /// Uma tela com `labels` rótulos (em painéis de 100) e um grid de `rows` registros.

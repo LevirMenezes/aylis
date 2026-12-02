@@ -8,6 +8,10 @@
 //! - **Linux e macOS:** o `arboard` grava o texto, o HTML com o texto ou a imagem (um só por
 //!   vez: com texto, o texto e o HTML; sem, a imagem). Os formatos do app ficam na cópia do
 //!   processo (`aylis_core::clipboard`).
+//! - **Os arquivos** (`clipboard::FILES`, o `text/uri-list`): no Windows, o `CF_HDROP` (copiar e
+//!   colar com o Explorer). No Linux e no macOS o `arboard` não lê nem grava a lista de
+//!   arquivos: ficam na cópia do processo (colar dentro do app funciona; de e para o
+//!   gerenciador de arquivos, não).
 
 use aylis_core::Image;
 use aylis_core::clipboard::ClipboardContent;
@@ -103,10 +107,26 @@ mod win {
             let _ = raw::set_without_clear(formats::CF_DIB, &super::to_dib(w, h, &px));
         }
         for (name, bytes) in &content.data {
+            // Os arquivos: o `CF_HDROP` que o Explorer cola (e o texto da lista, para quem lê).
+            if name == aylis_core::clipboard::FILES {
+                let paths = aylis_core::clipboard::paths_from_uri_list(&String::from_utf8_lossy(bytes));
+                let _ = raw::set_file_list_with(&paths, NoClear);
+            }
             if let Some(format) = format(name) {
                 let _ = raw::set_without_clear(format, bytes);
             }
         }
+    }
+
+    /// Os arquivos copiados (o `CF_HDROP`, do Explorer ou de outro app).
+    pub fn files() -> Option<Vec<String>> {
+        if !raw::is_format_avail(formats::CF_HDROP) {
+            return None;
+        }
+        let _open = open()?;
+        let mut out = Vec::new();
+        raw::get_file_list(&mut out).ok()?;
+        (!out.is_empty()).then_some(out)
     }
 
     pub fn sequence() -> Option<u64> {
@@ -163,6 +183,12 @@ impl aylis_core::platform::ClipboardService for SystemClipboard {
 
     fn get_data(&mut self, format: &str) -> Option<Vec<u8>> {
         #[cfg(windows)]
+        if format == aylis_core::clipboard::FILES {
+            if let Some(paths) = win::files() {
+                return Some(aylis_core::clipboard::uri_list(&paths).into_bytes());
+            }
+        }
+        #[cfg(windows)]
         return win::get(win::format(format)?);
         #[cfg(not(windows))]
         {
@@ -176,6 +202,7 @@ impl aylis_core::platform::ClipboardService for SystemClipboard {
         return match format {
             aylis_core::clipboard::HTML => win::html_format().is_some_and(win::has),
             aylis_core::clipboard::IMAGE => win::has(win::DIB),
+            aylis_core::clipboard::FILES => win::has(clipboard_win::formats::CF_HDROP) || win::format(format).is_some_and(win::has),
             _ => win::format(format).is_some_and(win::has),
         };
         #[cfg(not(windows))]

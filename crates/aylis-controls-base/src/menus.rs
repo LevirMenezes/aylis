@@ -183,6 +183,8 @@ fn close_menu(ui: &mut Ui, menu: ComponentId) {
     let open: Vec<ComponentId> = ui.children(root).iter().copied().filter(|&c| ui.get::<MenuOverlay>(c).is_some_and(|o| o.owner == menu)).collect();
     for overlay in open {
         release(ui, overlay);
+        let before = ui.get::<MenuOverlay>(overlay).and_then(|o| o.focus_before);
+        give_focus_back(ui, overlay, before);
         ui.free(overlay);
         ui.send_message(menu, &MenuClosed(None));
     }
@@ -423,6 +425,22 @@ struct MenuOverlay {
     /// O `content` dos itens à vista, emprestado à camada (filho dela) enquanto o menu está
     /// aberto, com o que é preciso para devolvê-lo como estava.
     borrowed: Vec<Borrowed>,
+    /// Quem tinha o foco quando o menu abriu: o recebe de volta quando ele fecha.
+    focus_before: Option<ComponentId>,
+    /// O tamanho do form quando o menu abriu: a janela mudou de tamanho, o menu fecha.
+    size: aylis_core::SizeF,
+}
+
+/// O menu `overlay` fechou: o foco volta a `before` (quem o tinha quando ele abriu), como nos
+/// modais, se ele ainda existe e pode ter foco, e se o foco não foi para outro lugar.
+fn give_focus_back(ui: &mut Ui, overlay: ComponentId, before: Option<ComponentId>) {
+    let root = ui.root_of(overlay);
+    if ui.focused(root).is_some_and(|f| f != overlay) {
+        return;
+    }
+    if let Some(before) = before.filter(|&b| b != overlay && ui.contains(b)) {
+        ui.return_focus(before);
+    }
 }
 
 struct Borrowed {
@@ -432,6 +450,8 @@ struct Borrowed {
     rect: RectF,
     align: aylis_core::Align,
     visible: bool,
+    /// Anotou o escopo de origem ao emprestar (tira ao devolver).
+    origin_set: bool,
 }
 
 /// Devolve o conteúdo emprestado ao pai, à posição, ao alinhamento e à visibilidade de antes.
@@ -443,6 +463,10 @@ fn give_back(ui: &mut Ui, b: Borrowed) {
     let _ = ui.set_parent(b.id, parent);
     if parent.is_some() {
         let _ = ui.set_child_index(b.id, b.index);
+    }
+    // De volta ao lugar: o escopo de origem sai.
+    if b.origin_set {
+        ui.set_origin_scope(b.id, None);
     }
     if let Some(cb) = ui.control_mut(b.id) {
         cb.set_rect(b.rect.x, b.rect.y, b.rect.width, b.rect.height);
@@ -495,8 +519,17 @@ fn sync_contents(ui: &mut Ui, me: ComponentId, levels: &[Level], borrowed: &mut 
             let parent = ui.parent(c);
             let index = parent.and_then(|p| ui.children(p).iter().position(|&x| x == c)).unwrap_or(0);
             let Some(cb) = ui.control(c) else { continue };
-            let saved = Borrowed { id: c, parent, index, rect: RectF::new(cb.left(), cb.top(), cb.width(), cb.height()), align: cb.align(), visible: cb.visible() };
+            // O nome e os handlers continuam os do lugar de onde veio (um frame, a linha de uma
+            // lista): o escopo de origem antes de mover.
+            let origin_set = ui.origin_scope(c).is_none() && parent.is_some();
+            let saved = Borrowed { id: c, parent, index, rect: RectF::new(cb.left(), cb.top(), cb.width(), cb.height()), align: cb.align(), visible: cb.visible(), origin_set };
+            if origin_set {
+                ui.set_origin_scope(c, parent);
+            }
             if ui.set_parent(c, Some(me)).is_err() {
+                if origin_set {
+                    ui.set_origin_scope(c, None);
+                }
                 continue;
             }
             borrowed.push(saved);
@@ -511,14 +544,28 @@ fn sync_contents(ui: &mut Ui, me: ComponentId, levels: &[Level], borrowed: &mut 
 
 fn open_overlay(ui: &mut Ui, owner: ComponentId, anchor: Anchor) {
     let root = ui.root_of(owner);
-    // Só um menu aberto por vez.
+    // Só um menu aberto por vez. Quem tinha o foco antes do menu que fecha agora o recebe
+    // quando o novo fechar.
     let existing: Vec<ComponentId> = ui.children(root).iter().copied().filter(|&c| ui.class_name(c) == Some("MenuOverlay")).collect();
+    let mut focus_before = ui.focused(root).filter(|f| !existing.contains(f));
     for e in existing {
         release(ui, e);
+        if let Some(before) = ui.get::<MenuOverlay>(e).and_then(|o| o.focus_before) {
+            focus_before = focus_before.or(Some(before));
+        }
         ui.free(e);
     }
     let size = ui.bounds(root).map(|b| b.size()).unwrap_or_default();
-    let mut overlay = MenuOverlay { base: ControlBase::new(size.width, size.height), owner, bar: Vec::new(), bar_index: 0, levels: Vec::new(), borrowed: Vec::new() };
+    let mut overlay = MenuOverlay {
+        base: ControlBase::new(size.width, size.height),
+        owner,
+        bar: Vec::new(),
+        bar_index: 0,
+        levels: Vec::new(),
+        borrowed: Vec::new(),
+        focus_before,
+        size,
+    };
     overlay.base.set_can_focus(true).set_tab_stop(false);
     let (parent, at) = match anchor {
         Anchor::Point(p) => (owner, p),
@@ -533,6 +580,8 @@ fn open_overlay(ui: &mut Ui, owner: ComponentId, anchor: Anchor) {
     let id = ui.add(overlay, root);
     if let Some(cb) = ui.control_mut(id) {
         cb.set_rect(0.0, 0.0, size.width, size.height);
+        // Acompanha o form: a janela que muda de tamanho chega ao `resized` (e fecha o menu).
+        cb.set_align(aylis_core::Align::Contents);
     }
     // O conteúdo dos itens do primeiro painel.
     if let Some(o) = ui.get_mut::<MenuOverlay>(id) {
@@ -670,6 +719,7 @@ impl MenuOverlay {
         for b in std::mem::take(&mut self.borrowed) {
             give_back(ctx.ui, b);
         }
+        give_focus_back(ctx.ui, ctx.id, self.focus_before);
         ctx.ui.free(ctx.id);
         ctx.ui.send_message(owner, &MenuClosed(None));
     }
@@ -742,6 +792,19 @@ impl Component for MenuOverlay {
     }
 
     leaf_control!("MenuOverlay");
+
+    // A janela mudou de tamanho: os painéis ficariam fora do lugar (e da tela), e o menu fecha.
+    fn resized(&mut self, ctx: &mut EventCtx<'_>) {
+        let size = self.base.bounds().size();
+        // Aberto antes do primeiro layout do form: o tamanho de agora é o de partida.
+        if self.size.width <= 0.0 || self.size.height <= 0.0 {
+            self.size = size;
+            return;
+        }
+        if size != self.size {
+            self.close(ctx);
+        }
+    }
 
     // Some junto com quem a abriu (a tela refeita não deixa a lista órfã).
 

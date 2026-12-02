@@ -593,3 +593,32 @@ camadas por cima do normal, e o hover do `Button` cobria a cor da variante.
 | Pedido | Decisão |
 |---|---|
 | Cada variante dizer a cor no hover, ou uma regra no `resolve`: "Regra no resolve" (30/11) | No `Theme::resolve`, no hover e no apertado, o estado de uma camada não cobre o que uma camada depois dela mudou no estado normal. Vale para as variantes dos temas do usuário, sem cada uma repetir a cor no estado. Foco, desabilitado e marcado continuam vindo de baixo: uma variante que troca a borda no normal (o `secondary`) não perde o anel de foco. |
+
+## 30. Chat, foco, arquivos e Windows (01/12)
+
+Uma lista de faltas de um app de chat de Windows, conferida no fonte da 0.15.0. Os defeitos sem
+efeito colateral foram corrigidos direto (os pendentes, 01/12). Abaixo, o que mudava comportamento
+ou era recurso, decidido item a item.
+
+| Pedido | Decisão |
+|---|---|
+| As raízes de certificado do HTTP | Continuam as embutidas por padrão; as do sistema são uma opção do app. |
+| O foco da caixa de confirmação perigosa | Com `danger`, começa no Cancelar, como no Windows e no macOS. |
+| Apertar um controle com `can_focus: false` | Não mexe no foco (nem o passa ao pai); a área vazia do form ou do painel continua como antes. |
+| A tecla Menu e o Shift+F10 | `Key::ContextMenu`; os dois abrem o menu de contexto do controle com o foco, salvo se o app recusar no `on_key_down`. |
+| Vários caminhos num evento | Uma lista de verdade no evento e no protocolo; o texto com `;` some (perdia caminhos com `;`). |
+| O PDF do `DocViewer` | Carrega em outra thread por padrão, com uma propriedade para o síncrono; o `page_count` espera a contagem real; um evento avisa o fim. |
+| O arrasto de arquivos do sistema | Um `IDropTarget` próprio no Windows (a posição certa) e um `on_files_drop` por soltura. Arrastar para fora do app (o adiado do 3.7) entra agora: `begin_drag_files`. |
+| Arquivos sobre um controle | `accepts_files` em qualquer controle, com os eventos nele (reabre o "só no Form" de antes). |
+| O Popover e o `content` do menu num frame | Um escopo de origem guardado pelo núcleo: o despacho dos handlers, o acesso tipado e os nomes sobem por ele. O desenho continua na raiz; levantar o componente sem mudar o pai foi descartado (mexe na pintura por partes para dois casos só). |
+| O `auto_select` | Só ao entrar no campo (Tab ou clique), não quando o foco volta de um menu ou de um modal. |
+| O Colar do menu de texto | Vai pelo `Ui::key_down`, como o teclado: o `on_key_down` vê o Ctrl+V do menu (e a gravação de uso também). |
+| Mandar mensagem a um componente ocupado | Continua recusado (o adiar da mensagem foi descartado antes). |
+| A altura das linhas da `VirtualList` | Duas formas: o `sizer` do app (exato; o app pode medir pelo `content_height`), ou `measure_items`, que mede só a linha que já aparece e estima as outras, corrigindo sem mover o que se lê. Medir tudo antes foi recusado: desfaz a virtualização. |
+| Diagramas (Mermaid) no `Markdown` | Um gancho para o app desenhar o bloco de uma linguagem; o Aylis não terá desenhista de diagramas. |
+| O Office no `DocViewer` | Só por provedor (a conversão pelo Office ou pelo LibreOffice instalados); sem ele, o texto. |
+| Objetos no meio do texto de um campo | Um componente novo, por composição (trechos de `Memo` e cartões); o `Memo` padrão não muda. |
+| Enter que envia no `Memo` | Só a leitura `suggestions_open` (para o `on_key_down` não roubar o Enter da lista); o envio fica com o app. |
+| Centrar uma janela sobre a principal sem ser dona | `"position": "main_form_center"`, como o `poMainFormCenter` do Delphi; o lugar por instância o app põe no `show`. |
+| A janela encoberta | Só onde o sistema avisa (o `Occluded` do winit); no Windows, sem detecção própria. |
+| O alinhamento por parágrafo no `markup` do `Label` | Não; é coisa de editor rico. |

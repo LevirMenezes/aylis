@@ -237,6 +237,24 @@ const EN: &[(&str, &str)] = &[
     // Iniciar com o sistema (`Ui::set_start_with_login`, a plataforma).
     ("Iniciar com o sistema não existe nesta plataforma.", "Starting with the system is not available on this platform."),
     ("Não foi possível gravar o início com o sistema: {0}", "Could not save the start with the system: {0}"),
+    // O `DocViewer` (o `on_error`, sem o caminho do arquivo).
+    ("O arquivo não foi encontrado.", "The file was not found."),
+    ("Sem permissão para abrir o arquivo.", "No permission to open the file."),
+    ("Formato de documento não suportado.", "Unsupported document format."),
+    ("O arquivo está corrompido ou não pôde ser lido.", "The file is corrupted or could not be read."),
+    ("O documento está protegido por senha.", "The document is password protected."),
+    // A versão do `Cargo.toml` (`publish.version_from_cargo`).
+    ("O projeto usa a versão do Cargo.toml, mas não tem Cargo.toml. Desmarque \"Versão do Cargo.toml\" em Publicar.", "The project uses the version from Cargo.toml, but it has no Cargo.toml. Uncheck \"Version from Cargo.toml\" in Publish."),
+    ("Não deu para ler a versão do Cargo.toml: {0}", "Could not read the version from Cargo.toml: {0}"),
+    // A atualização do app (`aylis::update`, o `Updater`).
+    ("A atualização automática não existe nesta plataforma.", "Automatic update is not available on this platform."),
+    ("A atualização só baixa por HTTPS.", "The update only downloads over HTTPS."),
+    ("O manifesto da atualização é inválido: {0}", "The update manifest is invalid: {0}"),
+    ("O arquivo baixado não confere com o SHA-256 do manifesto.", "The downloaded file does not match the manifest SHA-256."),
+    ("O arquivo baixado não tem assinatura válida.", "The downloaded file has no valid signature."),
+    ("O arquivo baixado é de outro publicador ({0}).", "The downloaded file is from another publisher ({0})."),
+    ("Nenhuma atualização foi baixada.", "No update was downloaded."),
+    ("Não foi possível trocar o executável: {0}", "Could not replace the executable: {0}"),
 ];
 
 const ES: &[(&str, &str)] = &[
@@ -408,6 +426,21 @@ const ES: &[(&str, &str)] = &[
     // Iniciar com o sistema (`Ui::set_start_with_login`, a plataforma).
     ("Iniciar com o sistema não existe nesta plataforma.", "Iniciar con el sistema no existe en esta plataforma."),
     ("Não foi possível gravar o início com o sistema: {0}", "No se pudo guardar el inicio con el sistema: {0}"),
+    ("O arquivo não foi encontrado.", "No se encontró el archivo."),
+    ("Sem permissão para abrir o arquivo.", "Sin permiso para abrir el archivo."),
+    ("Formato de documento não suportado.", "Formato de documento no compatible."),
+    ("O arquivo está corrompido ou não pôde ser lido.", "El archivo está dañado o no se pudo leer."),
+    ("O documento está protegido por senha.", "El documento está protegido con contraseña."),
+    ("O projeto usa a versão do Cargo.toml, mas não tem Cargo.toml. Desmarque \"Versão do Cargo.toml\" em Publicar.", "El proyecto usa la versión de Cargo.toml, pero no tiene Cargo.toml. Desmarque \"Versión de Cargo.toml\" en Publicar."),
+    ("Não deu para ler a versão do Cargo.toml: {0}", "No se pudo leer la versión de Cargo.toml: {0}"),
+    ("A atualização automática não existe nesta plataforma.", "La actualización automática no existe en esta plataforma."),
+    ("A atualização só baixa por HTTPS.", "La actualización solo descarga por HTTPS."),
+    ("O manifesto da atualização é inválido: {0}", "El manifiesto de la actualización no es válido: {0}"),
+    ("O arquivo baixado não confere com o SHA-256 do manifesto.", "El archivo descargado no coincide con el SHA-256 del manifiesto."),
+    ("O arquivo baixado não tem assinatura válida.", "El archivo descargado no tiene una firma válida."),
+    ("O arquivo baixado é de outro publicador ({0}).", "El archivo descargado es de otro editor ({0})."),
+    ("Nenhuma atualização foi baixada.", "No se descargó ninguna actualización."),
+    ("Não foi possível trocar o executável: {0}", "No se pudo reemplazar el ejecutable: {0}"),
 ];
 
 #[cfg(test)]

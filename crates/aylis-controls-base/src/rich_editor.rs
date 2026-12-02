@@ -813,6 +813,8 @@ pub struct RichEditor {
     /// A altura do texto e a da área visível na última pintura (para a roda).
     extent: Cell<(f32, f32)>,
     hover: Cell<Option<usize>>,
+    /// O cursor do form: o da barra de ferramentas nela, o declarado no texto.
+    cursor: crate::basic::DeclaredCursor,
     dragging: bool,
     link_editor: Cell<Option<ComponentId>>,
     /// O menu do botão `size` (criado na primeira vez).
@@ -847,6 +849,7 @@ impl Default for RichEditor {
             followed: Cell::new((usize::MAX, u64::MAX)),
             extent: Cell::new((0.0, 0.0)),
             hover: Cell::new(None),
+            cursor: crate::basic::DeclaredCursor::new(CursorShape::Text),
             dragging: false,
             link_editor: Cell::new(None),
             size_menu: None,
@@ -1739,7 +1742,8 @@ impl Component for RichEditor {
             ctx.repaint();
         }
         let (_, bar) = self.toolbar_layout(self.local_rect().width);
-        self.base.set_cursor(if event.position.y < bar { if hover.is_some() { CursorShape::Pointer } else { CursorShape::Default } } else { CursorShape::Text });
+        let tool = (event.position.y < bar).then_some(if hover.is_some() { CursorShape::Pointer } else { CursorShape::Default });
+        self.cursor.show(&mut self.base, tool);
     }
 
     fn pointer_up(&mut self, _ctx: &mut EventCtx<'_>, _event: &PointerEvent) {

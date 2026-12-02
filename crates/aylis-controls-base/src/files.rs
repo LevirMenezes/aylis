@@ -82,7 +82,7 @@ fn accepted(filter: &str, paths: &[String]) -> (Vec<String>, Vec<String>) {
 fn drop_into(ctx: &mut EventCtx<'_>, files: &mut String, filter: &str, multiple: bool, paths: &[String]) -> bool {
     let (ok, rejected) = accepted(filter, paths);
     if !rejected.is_empty() {
-        ctx.fire("on_reject", EventArgs::Text(rejected.join(";")));
+        ctx.fire("on_reject", EventArgs::List(rejected));
     }
     if ok.is_empty() {
         return false;
@@ -254,7 +254,7 @@ impl Component for FileDropZone {
         filter: String => "Behavior",
         multiple: bool => "Behavior",
         title: String => "Appearance";
-        events: on_change: String, on_reject: Vec<String>, on_file_enter: String, on_file_leave: ()
+        events: on_change: String, on_reject: Vec<String>, on_file_enter: Vec<String>, on_file_leave: ()
     }
 
     fn pointer_up(&mut self, ctx: &mut EventCtx<'_>, event: &PointerEvent) {
@@ -356,7 +356,7 @@ impl aylis_core::PlatformHooks for FileDropZone {
                 }
                 if !self.hovering {
                     self.hovering = true;
-                    ctx.fire("on_file_enter", EventArgs::Text(ok.join(";")));
+                    ctx.fire("on_file_enter", EventArgs::List(ok));
                     ctx.repaint();
                 }
                 true

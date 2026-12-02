@@ -104,7 +104,16 @@ impl Ui {
         if all.is_empty() || all.contains(&id) {
             return Vec::new();
         }
-        let form = self.form_of(id);
+        // Os escopos de `id`, do mais perto ao form raiz: a linha de uma lista e o frame
+        // embutido são escopos de nomes dentro do form, e o interceptador do form vale para eles
+        // (como o despacho dos handlers, que sobe de escopo em escopo).
+        let mut scopes = vec![self.form_of(id)];
+        while let Some(up) = self.outer_form(scopes[scopes.len() - 1]) {
+            if scopes.contains(&up) {
+                break;
+            }
+            scopes.push(up);
+        }
         let class = self.class_name(id).unwrap_or_default();
         let applies = |c: &ComponentId| {
             if !matches!(self.get_prop(*c, "enabled"), Ok(PropValue::Bool(true)) | Err(_)) {
@@ -122,7 +131,7 @@ impl Ui {
         };
         let scope_of = |c: &ComponentId| self.text_prop(*c, "scope");
         let mut out: Vec<ComponentId> = all.iter().copied().filter(|c| scope_of(c) == "application").filter(applies).collect();
-        out.extend(all.iter().copied().filter(|c| scope_of(c) != "application" && self.form_of(*c) == form).filter(applies));
+        out.extend(all.iter().copied().filter(|c| scope_of(c) != "application" && scopes.contains(&self.form_of(*c))).filter(applies));
         out
     }
 

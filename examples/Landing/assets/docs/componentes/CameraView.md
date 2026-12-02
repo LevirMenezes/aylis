@@ -25,6 +25,8 @@ A câmera ao vivo. `active` liga; `camera` escolhe (vazio: a primeira; `front` o
 | `quality` | Qualidade | um de: `low`, `medium`, `high`, `max` | O tamanho pedido: `low` (até 640x480), `medium` (até 1280x960), `high` (até 1920x1440) ou `max` (o maior do aparelho). |
 | `resolution` | Resolução do 3D | texto | Um tamanho exato (`1920x1080`), se a câmera tiver; vazio: vale a `quality`. |
 | `torch` | Lanterna (flash aceso) | lógico | Acende o flash como lanterna (onde houver: veja `has_flash`). |
+| `record_audio` | Gravar o som | lógico | Grava o som do microfone junto com o vídeo. |
+| `microphone` | Microfone | texto | O microfone da gravação (o nome ou o `id` da lista do `Microphone`; vazio: o padrão). |
 
 ## Eventos
 
@@ -32,6 +34,8 @@ A câmera ao vivo. `active` liga; `camera` escolhe (vazio: a primeira; `front` o
 |---|---|---|---|
 | `on_error` | — | — |  |
 | `on_ready` | — | — |  |
+| `on_recorded` | — | — |  |
+| `on_photo` | — | — |  |
 
 ## Em código
 

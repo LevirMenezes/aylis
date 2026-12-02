@@ -155,6 +155,55 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
+/// Uma lista que no arquivo pode vir como um texto só (`"a"` vale `["a"]`; `""`, nenhuma).
+fn one_or_many<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(String),
+        Many(Vec<String>),
+    }
+    Ok(match OneOrMany::deserialize(d)? {
+        OneOrMany::One(s) if s.trim().is_empty() => Vec::new(),
+        OneOrMany::One(s) => vec![s],
+        OneOrMany::Many(v) => v.into_iter().filter(|s| !s.trim().is_empty()).collect(),
+    })
+}
+
+/// Um AppUserModelID aceito (`publish.windows.app_user_model_id`): até 128 caracteres, só
+/// letras e números ASCII, `.`, `-` e `_`, sem começar nem terminar em ponto. É o que vai no
+/// registro e nos scripts dos instaladores, então nada de espaço, aspa ou barra.
+pub fn valid_app_user_model_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && !id.starts_with('.')
+        && !id.ends_with('.')
+        && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+}
+
+/// A chave de `publish.windows.uninstall_registry` sem o `HKCU\` (`Software\Empresa\App`),
+/// ou o motivo da recusa: só `HKCU\Software\...` (`HKEY_CURRENT_USER\` também vale), com ao
+/// menos uma pasta depois do `Software`, sem `..`, sem partes vazias e sem caracteres que
+/// quebrariam o script do instalador.
+pub fn uninstall_registry_key(key: &str) -> Result<String, String> {
+    let key = key.trim().replace('/', "\\");
+    let rest = ["HKCU\\", "HKEY_CURRENT_USER\\"]
+        .iter()
+        .find_map(|root| key.get(..root.len()).filter(|p| p.eq_ignore_ascii_case(root)).map(|_| &key[root.len()..]))
+        .ok_or_else(|| format!("{key}: só chaves de HKCU\\Software"))?;
+    let parts: Vec<&str> = rest.trim_end_matches('\\').split('\\').collect();
+    if !parts[0].eq_ignore_ascii_case("Software") {
+        return Err(format!("{key}: só chaves de HKCU\\Software"));
+    }
+    if parts.len() < 2 {
+        return Err(format!("{key}: a raiz do Software não pode ser apagada"));
+    }
+    if parts.iter().any(|p| p.trim().is_empty() || *p == "." || *p == ".." || p.chars().any(|c| c.is_control() || matches!(c, '"' | '\'' | '`' | '$' | '%' | '{' | '}' | '[' | ']' | '<' | '>' | '|' | '*' | '?'))) {
+        return Err(format!("{key}: parte vazia, '..' ou caractere não aceito"));
+    }
+    Ok(parts.join("\\"))
+}
+
 /// O `.aylisproj`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Project {
@@ -312,6 +361,12 @@ pub struct Project {
     /// mostram): desligado por padrão, por privacidade.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_screen_capture: bool,
+    /// Confere o TLS do HTTP do app (o `HttpClient` e o serviço HTTP da plataforma) pelas raízes
+    /// do sistema, as que a empresa instalou, em vez das do Mozilla embutidas (o padrão). Vale no
+    /// Windows, no macOS e no Linux; no Android e no iOS não liga nada
+    /// ([`aylis_core::providers::set_system_roots`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub system_roots: bool,
     /// Onde o `.aylisproj` está (não vai para o arquivo).
     #[serde(skip)]
     pub path: PathBuf,
@@ -633,6 +688,12 @@ pub struct PublishOptions {
     /// `.rpm`, e o app lê em execução a que foi gravada. Sem git ou sem tag, a publicação para.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub version_from_git_tag: bool,
+    /// A versão publicada é a do pacote do app no `Cargo.toml` (lida pelo `cargo metadata`; com
+    /// `version.workspace = true` ou num workspace sem pacote, a do `[workspace.package]`), e não
+    /// a `version`: um número só para o crate e o app. Desligado por padrão. Com
+    /// `version_from_git_tag` também ligado, vale a tag.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub version_from_cargo: bool,
     /// Com `version_from_git_tag`: o começo das tags da série do app (`Client-v`, num
     /// repositório que também tem `Server-v*`), tirado da versão (`Client-v1.0.0.28` →
     /// `1.0.0.28`). Vazio: a última tag de qualquer série, sem o `v` do começo.
@@ -697,6 +758,10 @@ pub struct PublishOptions {
     /// `--mcp-stdio` e o servidor não deixa o endereço para a ponte.
     #[serde(default, skip_serializing_if = "is_false")]
     pub mcp_stdio: bool,
+    /// O `User-Agent` dos pedidos HTTP do app (o serviço HTTP da plataforma e o `HttpClient`).
+    /// Vazio: o nome e a versão do app (`MeuApp/1.2.0`), como diz [`Project::user_agent`].
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub user_agent: String,
 }
 
 impl PublishOptions {
@@ -752,10 +817,27 @@ pub struct WindowsOptions {
     /// NSIS e Inno: abre o app no fim da instalação.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub run_after_install: bool,
-    /// NSIS e Inno: ao desinstalar, pergunta se apaga também esta pasta de dados do app
-    /// (`{localappdata}\App`, com os marcadores do `install_dir`). Vazio: não pergunta.
+    /// NSIS e Inno: ao desinstalar, pergunta (uma vez) se apaga também estas pastas de dados
+    /// do app (`{localappdata}\App`, com os marcadores do `install_dir`). Vazia: não pergunta.
+    /// No arquivo, uma pasta só pode ir como texto.
+    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "one_or_many")]
+    pub data_dir: Vec<String>,
+    /// O AppUserModelID do app (`Empresa.App`): gravado no atalho do menu Iniciar pelos três
+    /// instaladores e posto no processo na partida
+    /// ([`aylis_core::providers::set_app_user_model_id`]); as notificações e a barra de tarefas
+    /// agrupam por ele. Vazio: o Windows deriva do executável. Só letras, números, `.`, `-` e
+    /// `_` ([`valid_app_user_model_id`]).
     #[serde(skip_serializing_if = "String::is_empty")]
-    pub data_dir: String,
+    pub app_user_model_id: String,
+    /// Os protocolos de URL (`meuapp`, para `meuapp://...`) que os instaladores registram
+    /// abrindo este executável com o endereço, sem precisar do componente `UrlScheme` nos forms.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub url_schemes: Vec<String>,
+    /// Chaves do registro que a desinstalação apaga (as do próprio app, como
+    /// `HKCU\Software\Empresa\App`). Só `HKCU\Software\...`: a raiz, o `Software` sozinho e
+    /// o `..` são recusados ([`uninstall_registry_key`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub uninstall_registry: Vec<String>,
     /// Não assinar o `.exe` e o instalador ao publicar, mesmo com certificado configurado na
     /// máquina (Opções da IDE → Assinatura). O certificado nunca fica no projeto.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -946,6 +1028,9 @@ impl Project {
     /// uma versão), e a publicação para nele.
     pub fn published_version(&self) -> Result<String, Error> {
         if !self.publish.version_from_git_tag {
+            if self.publish.version_from_cargo {
+                return self.cargo_version();
+            }
             return Ok(self.version().to_string());
         }
         use aylis_build::GitTagError;
@@ -960,6 +1045,29 @@ impl Project {
             GitTagError::NoTag => t("O projeto usa a versão da última tag do git, mas o repositório não tem tag. Crie uma (git tag v1.0.0) ou desmarque \"Versão da tag do git\" em Publicar."),
             GitTagError::Invalid(tag) => tf("A última tag do git ({0}) não é uma versão. Use tags como v1.2.0 ou 1.2.0-beta.1.", &[&tag]),
         })
+    }
+
+    /// A versão do pacote do app no `Cargo.toml` da pasta do Rust (`publish.version_from_cargo`),
+    /// pelo `cargo metadata` ([`aylis_build::cargo_version`]). O erro é a mensagem para o usuário.
+    fn cargo_version(&self) -> Result<String, Error> {
+        use aylis_core::messages::{t, tf};
+        let manifest = self.code_dir_of(Language::Rust).join("Cargo.toml");
+        let manifest = if manifest.is_file() { manifest } else { self.dir().join("Cargo.toml") };
+        if !manifest.is_file() {
+            return Err(t("O projeto usa a versão do Cargo.toml, mas não tem Cargo.toml. Desmarque \"Versão do Cargo.toml\" em Publicar."));
+        }
+        aylis_build::cargo_version(&manifest).map_err(|e| tf("Não deu para ler a versão do Cargo.toml: {0}", &[&e]))
+    }
+
+    /// O `User-Agent` dos pedidos HTTP do app: o `publish.user_agent` ou, vazio, o nome e a versão
+    /// do app (`MeuApp/1.2.0`, sem espaços no nome).
+    pub fn user_agent(&self) -> String {
+        let custom = self.publish.user_agent.trim();
+        if !custom.is_empty() {
+            return custom.to_string();
+        }
+        let name: String = self.app_name().chars().filter(|c| c.is_ascii_graphic() && !"()<>@,;:\\\"/[]?={}".contains(*c)).collect();
+        if name.is_empty() { aylis_core::providers::DEFAULT_USER_AGENT.to_string() } else { format!("{name}/{}", self.version()) }
     }
 
     /// Uma cópia do projeto com a `publish.version` resolvida ([`Self::published_version`]):
@@ -1521,6 +1629,7 @@ pub fn create_at(dir: &Path, name: &str, language: Language) -> Result<Project, 
         single_instance_name: String::new(),
         single_instance_second: String::new(),
         allow_screen_capture: false,
+        system_roots: false,
         path: dir.join(format!("{name}.{EXTENSION}")),
     };
     project.add_form("frmPrincipal", name)?;
@@ -2086,7 +2195,7 @@ pub fn resolve_theme(project: &Project, files: &Files) -> Result<Theme, Error> {
         name if aylis_core::themes::builtin(name).is_some() => aylis_core::themes::builtin(name).cloned().unwrap_or_default(),
         file => {
             let json = files.read_text(file).map_err(|e| format!("tema: {e}"))?;
-            aylis_json::load_theme(&json).map_err(|e| format!("tema {file}: {e}"))?
+            load_project_theme(files, file, &json)?
         }
     };
     for (class, name) in &project.theme_mix {
@@ -2101,6 +2210,50 @@ pub fn resolve_theme(project: &Project, files: &Files) -> Result<Theme, Error> {
         }
     }
     Ok(theme)
+}
+
+/// Lê o tema `file` do projeto (texto `json`) com o `base` podendo ser outro tema de `themes/`
+/// (a cadeia inteira; ver [`aylis_json::theme_base`]).
+pub fn load_project_theme(files: &Files, file: &str, json: &str) -> Result<Theme, Error> {
+    aylis_json::load_theme_with(json, Some(file), &mut |path| files.read_text(path).ok()).map_err(|e| format!("tema {file}: {e}"))
+}
+
+/// A herança do tema `file` do projeto: os temas de que ele parte, do mais próximo à biblioteca
+/// (`marca`, `Aylis Dark`). Vazia se ele não tem `base`; erro com base que não existe ou ciclo.
+pub fn theme_inheritance(files: &Files, file: &str) -> Result<Vec<aylis_json::ThemeBase>, Error> {
+    let json = files.read_text(file)?;
+    aylis_json::theme_chain(&json, Some(file), &mut |path| files.read_text(path).ok()).map_err(|e| format!("tema {file}: {e}"))
+}
+
+/// O texto do tema `file` para o app aberto (o hot reload): o próprio arquivo se ele não parte
+/// de outro tema do projeto; senão, o tema já resolvido, sem `base` (o app no Android e no
+/// navegador não lê os outros arquivos de `themes/`). Sem a mistura por classe nem a paleta: o
+/// app aplica as dele.
+pub fn theme_for_app(files: &Files, file: &str) -> Result<String, Error> {
+    let json = files.read_text(file)?;
+    if aylis_json::theme_dependencies(&json, Some(file), &mut |path| files.read_text(path).ok()).is_empty() {
+        return Ok(json);
+    }
+    let theme = load_project_theme(files, file, &json)?;
+    let mut value = aylis_json::theme_to_value(&theme);
+    // Sem `base`, o tema lido de novo deduziria o escuro pelo fundo: vai explícito.
+    value["dark"] = serde_json::Value::Bool(theme.dark);
+    serde_json::to_string_pretty(&value).map_err(|e| e.to_string())
+}
+
+/// O tema `file` e a cadeia de `base` dele no projeto, com o texto de cada arquivo: mudou
+/// algum, o tema é refeito (o hot reload).
+fn theme_snapshot(files: &Files, file: &str) -> Option<String> {
+    let json = files.read_text(file).ok()?;
+    let deps = aylis_json::theme_dependencies(&json, Some(file), &mut |path| files.read_text(path).ok());
+    let mut out = json;
+    for dep in deps {
+        out.push_str("\n\u{0}");
+        out.push_str(&dep);
+        out.push('\n');
+        out.push_str(&files.read_text(&dep).unwrap_or_default());
+    }
+    Some(out)
 }
 
 /// As fontes nomeadas do projeto (`fonts` do `.aylisproj`) no `Ui` (o app e o designer da IDE).
@@ -2164,6 +2317,12 @@ pub fn install_with(ui: &mut Ui, project: &Project, files: Files) -> Result<Comp
     // A fonte do projeto vale também nos temas postos depois (`ui.set_theme` de um embutido).
     ui.set_project_font(&project.font);
     ui.set_allow_screen_capture(project.allow_screen_capture);
+    aylis_core::providers::set_system_roots(project.system_roots);
+    // O `User-Agent` do HTTP (o nome e a versão do app, ou o do projeto) e o AppUserModelID.
+    aylis_core::providers::set_http_user_agent(&project.user_agent());
+    aylis_core::providers::set_app_version(project.version());
+    let aumid = project.publish.windows.app_user_model_id.trim();
+    aylis_core::providers::set_app_user_model_id(if valid_app_user_model_id(aumid) { aumid } else { "" });
     // O idioma: `AYLIS_LANG` (para testar) ou o do projeto.
     let language = std::env::var("AYLIS_LANG").unwrap_or_else(|_| project.locale.clone());
     ui.services_mut().locale = Some(Box::new(i18n::locale_info(&language)));
@@ -2219,10 +2378,10 @@ pub fn hot_reload(ui: &mut Ui, project: &Project) {
         .iter()
         .map(|f| (Some(f.name.clone()), project.file(&resolve_variant(&f.file, |v| project.file(v).is_file()))))
         .collect();
-    let theme_file = project.theme.ends_with(".json");
-    if theme_file {
-        files.push((None, project.file(&project.theme)));
-    }
+    // O tema fica à parte: ele e os temas do projeto de que parte (`base`), refeito quando
+    // qualquer um da cadeia muda.
+    let theme_file = project.theme.ends_with(".json").then(|| project.theme.clone());
+    let dir = Files::Dir(project.dir());
     // A tradução do idioma atual também (o arquivo pode ainda não existir).
     let language = std::env::var("AYLIS_LANG").unwrap_or_else(|_| project.locale.clone());
     files.push((None, project.file(&i18n::locale_file(&language))));
@@ -2233,8 +2392,20 @@ pub fn hot_reload(ui: &mut Ui, project: &Project) {
         .spawn(move || {
             let read = |p: &Path| std::fs::read_to_string(p).ok();
             let mut last: Vec<Option<String>> = files.iter().map(|(_, p)| read(p)).collect();
+            let mut last_theme = theme_file.as_deref().and_then(|f| theme_snapshot(&dir, f));
             loop {
                 std::thread::sleep(std::time::Duration::from_millis(400));
+                if let Some(theme_file) = theme_file.as_deref() {
+                    let now = theme_snapshot(&dir, theme_file);
+                    if now.is_some() && now != last_theme {
+                        last_theme = now;
+                        let (text, mix, file) = (theme_for_app(&dir, theme_file), mix.clone(), theme_file.to_string());
+                        poster.post(move |ui| match text.and_then(|text| apply_change(ui, Change::Theme { mix: &mix }, &text)) {
+                            Ok(done) => aylis_core::stderr_line!("aylis: {done} ({file})"),
+                            Err(e) => aylis_core::stderr_line!("aylis: {file}: {e}"),
+                        });
+                    }
+                }
                 for (i, (form, path)) in files.iter().enumerate() {
                     let Some(now) = read(path) else { continue };
                     if last[i].as_deref() == Some(now.as_str()) {
@@ -2243,13 +2414,10 @@ pub fn hot_reload(ui: &mut Ui, project: &Project) {
                     let previous = last[i].replace(now.clone());
                     let form = form.clone();
                     let file = path.display().to_string();
-                    let is_locale = path.parent().and_then(Path::file_name).is_some_and(|d| d == "locales");
-                    let mix = mix.clone();
                     poster.post(move |ui| {
                         let change = match &form {
                             Some(name) => Change::Form { name, previous: previous.as_deref() },
-                            None if is_locale => Change::Locale,
-                            None => Change::Theme { mix: &mix },
+                            None => Change::Locale,
                         };
                         match apply_change(ui, change, &now) {
                             Ok(done) => aylis_core::stderr_line!("aylis: {done} ({file})"),

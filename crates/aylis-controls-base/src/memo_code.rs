@@ -12,8 +12,9 @@ use aylis_core::{Brush, Canvas, EventArgs, EventCtx, Key, KeyEvent, PaintCtx, Po
 
 use super::{Memo, expand_tabs};
 
-/// Uma sugestão da lista (o autocompletar).
-#[derive(Clone, Debug, Default, PartialEq)]
+/// Uma sugestão da lista (o autocompletar, e as do gatilho no `Memo` comum).
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Suggestion {
     /// O que aparece na lista.
     pub label: String,
@@ -23,6 +24,87 @@ pub struct Suggestion {
     pub insert: String,
     /// `function`, `variable`, `class`, `keyword`... (a letra à esquerda).
     pub kind: String,
+}
+
+/// O registro da [`Suggestion`] no acesso tipado (o `show_suggestions` pelo nome).
+pub const SUGGESTION: aylis_core::RecordInfo = aylis_core::RecordInfo {
+    name: "Suggestion",
+    fields: &[
+        ("label", aylis_core::PropKind::String),
+        ("detail", aylis_core::PropKind::String),
+        ("insert", aylis_core::PropKind::String),
+        ("kind", aylis_core::PropKind::String),
+    ],
+};
+
+/// A sugestão escolhida na lista (`on_suggestion_pick`): a posição dela na lista que o app
+/// deu ao `show_suggestions` e o texto que entrou.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct SuggestionPick {
+    pub index: i64,
+    pub text: String,
+}
+
+/// O registro do [`SuggestionPick`] no acesso tipado.
+pub const SUGGESTION_PICK: aylis_core::RecordInfo =
+    aylis_core::RecordInfo { name: "SuggestionPick", fields: &[("index", aylis_core::PropKind::Int), ("text", aylis_core::PropKind::String)] };
+
+impl aylis_core::EventValue for SuggestionPick {
+    const ARG: aylis_core::EventArg = aylis_core::EventArg::Value(aylis_core::PropKind::Record(&SUGGESTION_PICK));
+    fn from_args(args: &EventArgs) -> Option<Self> {
+        crate::records::from_event(args)
+    }
+}
+
+/// Um trecho do texto em caracteres (os destaques: `set_highlights`, `highlights`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct TextRange {
+    pub start: i64,
+    pub end: i64,
+}
+
+/// O registro do [`TextRange`] no acesso tipado.
+pub const TEXT_RANGE: aylis_core::RecordInfo =
+    aylis_core::RecordInfo { name: "TextRange", fields: &[("start", aylis_core::PropKind::Int), ("end", aylis_core::PropKind::Int)] };
+
+/// Os métodos do `Memo` pelo nome (o `invoke`, as outras linguagens).
+pub(super) const METHODS: &[aylis_core::MethodInfo] = {
+    use aylis_core::{MethodInfo, PropKind};
+    &[
+        MethodInfo::new("cut", &[], None),
+        MethodInfo::new("copy", &[], None),
+        MethodInfo::new("paste", &[], None),
+        MethodInfo::new("show_suggestions", &[PropKind::RecordList(&SUGGESTION), PropKind::Int], None).params(&["items", "start"]),
+        MethodInfo::new("hide_suggestions", &[], None),
+        MethodInfo::new("set_highlights", &[PropKind::RecordList(&TEXT_RANGE)], None).params(&["ranges"]),
+        MethodInfo::new("highlights", &[], Some(PropKind::RecordList(&TEXT_RANGE))),
+    ]
+};
+
+/// O estilo dos destaques: o `Memo.highlight` do tema (`fill`, `text`, `font_weight`); sem
+/// ele, o amarelo de sempre (o `warning` a 35%) com o texto como está.
+pub(super) struct HighlightLook {
+    pub fill: aylis_core::Color,
+    pub text: Option<aylis_core::Color>,
+    pub weight: Option<aylis_core::FontWeight>,
+}
+
+impl HighlightLook {
+    pub fn of(theme: &aylis_core::Theme) -> Self {
+        let style = theme.styles.get("Memo.highlight").map(|s| &s.base);
+        HighlightLook {
+            fill: style.and_then(|s| s.fill.as_ref()).map_or_else(|| theme.color("warning").with_opacity(0.35), |c| theme.color_of(c)),
+            text: style.and_then(|s| s.text.as_ref()).map(|c| theme.color_of(c)),
+            weight: style.and_then(|s| s.font_weight),
+        }
+    }
+
+    /// O texto do destaque muda (cor ou peso): a pintura o desenha de novo por cima.
+    pub fn restyles_text(&self) -> bool {
+        self.text.is_some() || self.weight.is_some()
+    }
 }
 
 /// Um erro, aviso ou dica no texto (sublinhado ondulado).
@@ -441,9 +523,178 @@ impl Memo {
         n
     }
 
-    /// Os trechos realçados (as ocorrências do localizar).
+    /// Os trechos destacados (em caracteres), no estilo `Memo.highlight` do tema: o que o app
+    /// marca, ou as ocorrências do localizar. Trocam os de antes.
     pub fn set_highlights(&mut self, ranges: Vec<(usize, usize)>) {
         self.highlights = ranges;
+    }
+
+    /// Os trechos destacados pelo `set_highlights` (sem os das `highlight_words`).
+    pub fn highlights(&self) -> &[(usize, usize)] {
+        &self.highlights
+    }
+
+    /// Os destaques à vista: os do `set_highlights` e as `highlight_words` inteiras no texto
+    /// (procuradas de novo só quando o texto ou as palavras mudam).
+    pub(super) fn all_highlights(&self) -> (Vec<(usize, usize)>, std::rc::Rc<Vec<(usize, usize)>>) {
+        if self.highlight_words.trim().is_empty() {
+            return (self.highlights.clone(), std::rc::Rc::new(Vec::new()));
+        }
+        let key = self.text_key();
+        let cached = {
+            let marks = self.word_marks.borrow();
+            (marks.0 == key && marks.1 == self.highlight_words).then(|| marks.2.clone())
+        };
+        let words = cached.unwrap_or_else(|| {
+            let mut found: Vec<(usize, usize)> = Vec::new();
+            for word in self.highlight_words.split(';').map(str::trim).filter(|w| !w.is_empty()) {
+                found.extend(self.find_all(word, false, true));
+            }
+            found.sort_unstable();
+            let found = std::rc::Rc::new(found);
+            *self.word_marks.borrow_mut() = (key, self.highlight_words.clone(), found.clone());
+            found
+        });
+        (self.highlights.clone(), words)
+    }
+
+    // ---------------------------------------------------------------- métodos pelo nome
+
+    /// Recorta a seleção para a área de transferência (como o Ctrl+X).
+    pub fn cut(&mut self, ctx: &mut EventCtx<'_>) {
+        if self.read_only || !self.has_selection() {
+            return;
+        }
+        self.copy(ctx);
+        self.begin_edit(EditKind::Other, ctx.ui.time());
+        if self.delete_selection() {
+            self.end_edit();
+            self.changed(ctx);
+        }
+        ctx.repaint();
+    }
+
+    /// Copia a seleção para a área de transferência (como o Ctrl+C).
+    pub fn copy_selection(&mut self, ctx: &mut EventCtx<'_>) {
+        self.copy(ctx);
+    }
+
+    /// Cola o texto da área de transferência no cursor, sem perguntar ao `on_paste` (quem chama
+    /// é o próprio app). Devolve `true` se o texto mudou.
+    pub fn paste(&mut self, ctx: &mut EventCtx<'_>) -> bool {
+        if self.read_only {
+            return false;
+        }
+        let history = self.undo_stack.len();
+        self.begin_edit(EditKind::Other, ctx.ui.time());
+        let changed = self.paste_text(ctx);
+        if changed {
+            self.end_edit();
+            self.changed(ctx);
+            self.check_trigger(ctx);
+        } else if self.undo_stack.len() > history {
+            self.undo_stack.pop();
+        }
+        ctx.repaint();
+        changed
+    }
+
+    /// O texto da área de transferência entra no cursor (pelos mesmos caracteres do digitado).
+    pub(super) fn paste_text(&mut self, ctx: &mut EventCtx<'_>) -> bool {
+        let Some(text) = aylis_core::clipboard::text(ctx.ui) else { return false };
+        let text = ctx.ui.filter_text(ctx.id, Some(&self.char_filter()), &text);
+        self.insert(&text)
+    }
+
+    pub(super) fn invoke_method(&mut self, ctx: &mut EventCtx<'_>, method: &str, args: &[aylis_core::PropValue]) -> Result<aylis_core::PropValue, String> {
+        use aylis_core::PropValue;
+        let text = |i: usize| args.get(i).and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+        match method {
+            "cut" => self.cut(ctx),
+            "copy" => self.copy_selection(ctx),
+            "paste" => {
+                self.paste(ctx);
+            }
+            "show_suggestions" => {
+                let items: Vec<Suggestion> = crate::records::parse_list(&text(0));
+                // Sem `start` (ou negativo): a palavra depois do gatilho, ou a do cursor.
+                let start = match args.get(1).and_then(|v| v.to_i64().ok()).filter(|&s| s >= 0) {
+                    Some(s) => s as usize,
+                    None => self.trigger.as_ref().map_or_else(|| self.word_bounds(self.caret).0, |(at, _)| at + 1),
+                };
+                self.show_suggestions(items, start);
+                ctx.repaint();
+            }
+            "hide_suggestions" => {
+                self.hide_suggestions();
+                ctx.repaint();
+            }
+            "set_highlights" => {
+                let ranges: Vec<TextRange> = crate::records::parse_list(&text(0));
+                self.set_highlights(ranges.iter().map(|r| (r.start.max(0) as usize, r.end.max(r.start).max(0) as usize)).collect());
+                ctx.repaint();
+            }
+            "highlights" => {
+                let ranges: Vec<TextRange> = self.highlights.iter().map(|&(a, b)| TextRange { start: a as i64, end: b as i64 }).collect();
+                return Ok(PropValue::String(crate::records::to_json(&ranges)));
+            }
+            _ => return Err(format!("Memo não tem o método '{method}'")),
+        }
+        Ok(PropValue::Null)
+    }
+
+    // ---------------------------------------------------------------- o gatilho das sugestões
+
+    /// O trecho do gatilho em que o cursor está: onde começa o caractere do gatilho e o texto
+    /// dele até o cursor. O gatilho vale no começo de uma palavra (no começo do texto, depois
+    /// de um espaço ou de um parêntese, colchete ou aspas que abrem): o `@` de um e-mail não.
+    pub(super) fn trigger_at_caret(&self) -> Option<(usize, String)> {
+        if self.suggest_triggers.is_empty() || self.has_selection() {
+            return None;
+        }
+        // Até 100 caracteres para trás, sem passar de um espaço.
+        let from = self.caret.saturating_sub(100);
+        let before: Vec<char> = self.slice(from, self.caret).chars().collect();
+        let mut i = before.len();
+        while i > 0 {
+            let c = before[i - 1];
+            if c.is_whitespace() {
+                return None;
+            }
+            if self.suggest_triggers.contains(c) {
+                let at_start = if i >= 2 { before[i - 2].is_whitespace() || "([{\"'«“".contains(before[i - 2]) } else { from == 0 };
+                if at_start {
+                    return Some((from + i - 1, before[i - 1..].iter().collect()));
+                }
+            }
+            i -= 1;
+        }
+        None
+    }
+
+    /// Depois de cada tecla, texto ou clique: o `on_suggest` quando o trecho do gatilho muda
+    /// (vazio quando o cursor sai dele, e a lista fecha), e a lista aberta acompanha o
+    /// digitado.
+    pub(super) fn check_trigger(&mut self, ctx: &mut EventCtx<'_>) {
+        if self.suggest_triggers.is_empty() {
+            return;
+        }
+        let now = self.trigger_at_caret();
+        if now == self.trigger {
+            if now.is_some() && self.suggestions_visible() && self.caret >= self.suggest_start {
+                self.filter_suggestions();
+            }
+            return;
+        }
+        let left = now.is_none() || now.as_ref().map(|t| t.0) != self.trigger.as_ref().map(|t| t.0);
+        self.trigger = now.clone();
+        if left {
+            self.hide_suggestions();
+        } else if self.suggestions_visible() {
+            self.filter_suggestions();
+        }
+        ctx.fire("on_suggest", EventArgs::Text(now.map(|(_, t)| t).unwrap_or_default()));
+        ctx.repaint();
     }
 
     // ---------------------------------------------------------------- servidor de linguagem
@@ -514,6 +765,12 @@ impl Memo {
         self.end_edit();
         self.hide_suggestions();
         self.changed(ctx);
+        // A escolha não pede sugestões de novo para o mesmo trecho.
+        self.trigger = self.trigger_at_caret();
+        if ctx.ui.listens(ctx.id, "on_suggestion_pick") {
+            let pick = SuggestionPick { index: i as i64, text: text.clone() };
+            ctx.fire("on_suggestion_pick", EventArgs::Text(crate::records::to_json(&pick)));
+        }
         // Uma função: abre a ajuda dos parâmetros se entrou o "(".
         if text.ends_with('(') {
             ctx.fire("on_signature_request", EventArgs::Value((self.caret as i64).into()));
@@ -1192,6 +1449,7 @@ impl Memo {
         lh: f32,
         occurrences: &[(usize, usize)],
         brackets: Option<(usize, usize)>,
+        highlights: (&HighlightLook, &[(usize, usize)], &[(usize, usize)]),
     ) {
         let (rs, re) = row;
         // Na linha enorme, o x pelos blocos guardados (medir do começo da linha até o par do
@@ -1219,8 +1477,9 @@ impl Memo {
             }
         };
         let accent = ctx.theme.color("primary");
-        for &(a, b) in &self.highlights {
-            mark(canvas, a, b, Some(ctx.theme.color("warning").with_opacity(0.35)), None);
+        let fill = highlights.0.fill;
+        for &(a, b) in highlights.1.iter().chain(highlights.2.iter()) {
+            mark(canvas, a, b, Some(fill), None);
         }
         for &(a, b) in occurrences {
             mark(canvas, a, b, Some(style.color.with_opacity(0.10)), None);

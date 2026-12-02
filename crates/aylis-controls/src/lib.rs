@@ -21,6 +21,7 @@
 //! | [`ImageView`] (classe `Image`) | imagem |
 //! | [`MainMenu`], [`PopupMenu`], [`MenuItem`] | barra de menu, menu de contexto e item de menu |
 //! | [`Memo`] | texto de várias linhas |
+//! | [`BlockEditor`] | texto com objetos (cartões) entre os parágrafos |
 //! | [`CodeEditor`] | o editor de código |
 //! | [`NumberBox`] | campo numérico com setas |
 //! | [`TrackBar`] | controle deslizante |
@@ -65,7 +66,7 @@ pub use aylis_controls_charts::{
 pub use aylis_controls_device::{
     AppLink, BackgroundService, Battery, Biometrics, Bluetooth, KeyboardCapture, Nfc, parse_hex, Compass, Gamepad, LightSensor, Location, LockScreen, MotionSensor, Network, Permissions, Phone, ProximitySensor,
     PushNotifications, PushTrigger, WakeAppAction, NotifyAction, Ringtone,
-    Screen, SystemBars, UrlScheme, Vibration,
+    Screen, SystemBars, SchemeRegister, UrlScheme, Vibration,
 };
 pub use aylis_controls_editors::{AngleDial, AnimatedText, Bitmap, EasingEditor, PaintCanvas, PaintTool, ShadowEditor, TimingEditor};
 pub use aylis_controls_industrial::{
@@ -77,7 +78,10 @@ pub use aylis_controls_charts::bi::Aggregate;
 pub use aylis_controls_charts::trader::{DrawMode, LowerPanel};
 pub use aylis_controls_industrial::{Port, SignalState, Symbol, ValveState};
 // Os registros (as listas em JSON, os resultados dos métodos e o que os eventos levam).
-pub use aylis_controls_charts::{CHART_SERIES, MAP_MARKER, MAP_POINT, MapMarker, MapPoint};
+pub use aylis_controls_charts::{
+    CHART_SERIES, MAP_LAYER, MAP_LINE, MAP_MARKER, MAP_MARKER_MOVE, MAP_POINT, MapLayer, MapLine, MapMarker, MapMarkerMove, MapPoint, set_tile_cache_limit,
+    tile_cache_usage,
+};
 pub use aylis_controls_device::{
     BLUETOOTH_DEVICE, BLUETOOTH_VALUE, BluetoothDevice, BluetoothValue, CALL_RECORD, CallRecord, GATT_CHARACTERISTIC, GattCharacteristic, NFC_RECORD,
     NOTIFICATION_BUTTON, NfcRecord, NotificationButton, PAIRED_DEVICE, PERMISSION_ANSWER, PERMISSION_REASON, PERMISSION_RESULT, PairedDevice,
@@ -152,6 +156,7 @@ pub fn register(ui: &mut Ui) {
     ui.register_class::<Popover>("Menus");
     ui.register_class::<MenuItem>("Menus");
     ui.register_class::<Memo>("Standard");
+    ui.register_class::<BlockEditor>("Standard");
     ui.register_class::<CodeEditor>("Standard");
     ui.register_class::<NumberBox>("Standard");
     ui.register_class::<TrackBar>("Standard");

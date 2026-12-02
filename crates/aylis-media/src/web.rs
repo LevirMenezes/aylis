@@ -22,6 +22,10 @@ pub(crate) struct WebVideo {
     _ended: Closure<dyn FnMut()>,
     _error: Closure<dyn FnMut()>,
     _retry: Closure<dyn FnMut(wasm_bindgen::JsValue)>,
+    /// Câmera: a fila da tela e o componente, para o aviso do fim da gravação.
+    owner: Option<(Poster, ComponentId)>,
+    /// A gravação da câmera em andamento (o `MediaRecorder`).
+    recorder: std::rc::Rc<std::cell::RefCell<Option<web_sys::MediaRecorder>>>,
 }
 
 fn js_err(e: wasm_bindgen::JsValue) -> String {
@@ -142,7 +146,7 @@ impl WebVideo {
                 let _ = video.play();
             })
         };
-        Ok(Self { video, blob_url, interval, _tick: tick, _ended: ended, _error: error, _retry: retry })
+        Ok(Self { video, blob_url, interval, _tick: tick, _ended: ended, _error: error, _retry: retry, owner: None, recorder: Default::default() })
     }
 
     /// A câmera do aparelho (`getUserMedia`; o navegador pede a permissão). `id` vazio: a
@@ -158,7 +162,8 @@ impl WebVideo {
         poster: Poster,
         component: ComponentId,
     ) -> Result<Self, String> {
-        let me = Self::open(&MediaSource::File(std::path::PathBuf::new()), frames, poster.clone(), component)?;
+        let mut me = Self::open(&MediaSource::File(std::path::PathBuf::new()), frames, poster.clone(), component)?;
+        me.owner = Some((poster.clone(), component));
         let _ = me.video.remove_attribute("src");
         me.video.set_muted(true);
         let devices = web_sys::window().ok_or("sem window")?.navigator().media_devices().map_err(js_err)?;
@@ -238,6 +243,115 @@ impl WebVideo {
         }
     }
 
+    /// Câmera: grava o que ela mostra pelo `MediaRecorder` do navegador (WebM no Chrome e no
+    /// Firefox, MP4 no Safari: o navegador escolhe), com o som do microfone se `audio`. No fim
+    /// ([`stop_recording`](Self::stop_recording)), os bytes vão para `path` pelo
+    /// [`aylis_core::files`] (`download:/video.webm` baixa; `memory:/...` guarda) e o
+    /// `on_recorded` avisa.
+    pub(crate) fn start_recording(&self, path: &str, audio: bool) -> Result<(), String> {
+        let stream = self.video.src_object().and_then(|s| s.dyn_into::<web_sys::MediaStream>().ok()).ok_or_else(|| aylis_core::messages::t("a câmera ainda não mostrou imagem"))?;
+        let (poster, id) = self.owner.clone().ok_or("gravação: só a câmera grava")?;
+        if self.recorder.borrow().is_some() {
+            return Err("gravação: já está gravando".into());
+        }
+        let video_tracks = stream.get_video_tracks();
+        let (slot, path) = (self.recorder.clone(), path.to_string());
+        let begin = move |sound: Option<web_sys::MediaStream>| -> Result<(), String> {
+            let combined = web_sys::MediaStream::new().map_err(js_err)?;
+            for track in video_tracks.iter() {
+                if let Ok(t) = track.dyn_into::<web_sys::MediaStreamTrack>() {
+                    combined.add_track(&t);
+                }
+            }
+            if let Some(sound) = &sound {
+                for track in sound.get_audio_tracks().iter() {
+                    if let Ok(t) = track.dyn_into::<web_sys::MediaStreamTrack>() {
+                        combined.add_track(&t);
+                    }
+                }
+            }
+            let recorder = web_sys::MediaRecorder::new_with_media_stream(&combined).map_err(js_err)?;
+            let chunks: std::rc::Rc<std::cell::RefCell<Vec<web_sys::Blob>>> = Default::default();
+            let data = {
+                let chunks = chunks.clone();
+                Closure::<dyn FnMut(web_sys::BlobEvent)>::new(move |e: web_sys::BlobEvent| {
+                    if let Some(blob) = e.data() {
+                        chunks.borrow_mut().push(blob);
+                    }
+                })
+            };
+            recorder.set_ondataavailable(Some(data.as_ref().unchecked_ref()));
+            // Os avisos ficam vivos até o fim da gravação (uma por vez: o custo é pequeno).
+            data.forget();
+            let (poster, path, mime) = (poster.clone(), path.clone(), recorder.mime_type());
+            let stop = Closure::<dyn FnMut()>::new(move || {
+                if let Some(sound) = &sound {
+                    for track in sound.get_tracks().iter() {
+                        if let Ok(t) = track.dyn_into::<web_sys::MediaStreamTrack>() {
+                            t.stop();
+                        }
+                    }
+                }
+                let parts = js_sys::Array::new();
+                for blob in chunks.borrow_mut().drain(..) {
+                    parts.push(&blob);
+                }
+                let options = web_sys::BlobPropertyBag::new();
+                options.set_type(&mime);
+                let (poster, path) = (poster.clone(), path.clone());
+                let Ok(blob) = web_sys::Blob::new_with_blob_sequence_and_options(&parts, &options) else { return };
+                let buffer = blob.array_buffer();
+                wasm_bindgen_futures::spawn_local(async move {
+                    let result = match wasm_bindgen_futures::JsFuture::from(buffer).await {
+                        Ok(b) => {
+                            let bytes = js_sys::Uint8Array::new(&b).to_vec();
+                            aylis_core::files::write(&path, &bytes).map_err(|e| format!("{path}: {e}"))
+                        }
+                        Err(e) => Err(js_err(e)),
+                    };
+                    poster.post(move |ui| match result {
+                        Ok(()) => {
+                            ui.fire(id, "on_recorded", &EventArgs::Text(path));
+                        }
+                        Err(e) => {
+                            ui.fire(id, "on_error", &EventArgs::Text(e));
+                        }
+                    });
+                });
+            });
+            recorder.set_onstop(Some(stop.as_ref().unchecked_ref()));
+            stop.forget();
+            recorder.start().map_err(js_err)?;
+            *slot.borrow_mut() = Some(recorder);
+            Ok(())
+        };
+        if !audio {
+            return begin(None);
+        }
+        // O microfone: o navegador pede a permissão; sem ela, grava só a imagem.
+        let devices = web_sys::window().ok_or("sem window")?.navigator().media_devices().map_err(js_err)?;
+        let constraints = web_sys::MediaStreamConstraints::new();
+        constraints.set_audio(&true.into());
+        let promise = devices.get_user_media_with_constraints(&constraints).map_err(js_err)?;
+        let (fail_poster, fail_id) = self.owner.clone().ok_or("gravação: só a câmera grava")?;
+        wasm_bindgen_futures::spawn_local(async move {
+            let sound = wasm_bindgen_futures::JsFuture::from(promise).await.ok().and_then(|s| s.dyn_into::<web_sys::MediaStream>().ok());
+            if let Err(e) = begin(sound) {
+                fail_poster.post(move |ui| {
+                    ui.fire(fail_id, "on_error", &EventArgs::Text(e));
+                });
+            }
+        });
+        Ok(())
+    }
+
+    /// Câmera: para a gravação (o `on_recorded` avisa quando o arquivo estiver pronto).
+    pub(crate) fn stop_recording(&self) {
+        if let Some(recorder) = self.recorder.borrow_mut().take() {
+            let _ = recorder.stop();
+        }
+    }
+
     pub(crate) fn play(&self) {
         if let Ok(promise) = self.video.play() {
             let _ = promise.catch(&self._retry);
@@ -259,6 +373,14 @@ impl WebVideo {
 
     pub(crate) fn set_looping(&self, looping: bool) {
         self.video.set_loop(looping);
+    }
+
+    /// A velocidade pelo `playbackRate`, com o tom preservado (`preservesPitch`, ligado aqui
+    /// porque alguns navegadores antigos nascem sem ele).
+    pub(crate) fn set_rate(&self, rate: f32) {
+        let rate = if rate.is_finite() && rate > 0.0 { rate.clamp(0.0625, 16.0) } else { 1.0 };
+        let _ = js_sys::Reflect::set(&self.video, &"preservesPitch".into(), &true.into());
+        self.video.set_playback_rate(f64::from(rate));
     }
 
     pub(crate) fn position(&self) -> f64 {

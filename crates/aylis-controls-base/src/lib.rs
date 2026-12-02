@@ -30,6 +30,7 @@ mod image;
 mod lists;
 pub mod looks;
 mod memo;
+mod block_editor;
 mod text_buffer;
 mod shifted;
 mod wheel_glide;
@@ -73,7 +74,7 @@ mod widgets;
 
 pub use autocomplete::{AutoComplete, fold};
 pub use basic::{
-    BorderStyle, Button, CloseAction, CursorConfine, Form, FullScreenMode, KeepAwake, WindowCorners, WindowShape, FormPosition, Frame, IconPosition, Label, Layout, Panel, ProgressBar, Rectangle, TOPMOST_LOST, TopmostLost, WindowState, find_matches, markup_plain, markup_runs, markup_spans, MarkupSpan,
+    BorderStyle, Button, CloseAction, CursorConfine, Form, FullScreenMode, KeepAwake, WindowCorners, WindowShape, FormPosition, Frame, IconPosition, Label, Layout, Panel, ProgressBar, Rectangle, TOPMOST_LOST, TopmostLost, WindowState, find_matches, highlight_ranges, HighlightMode, markup_plain, markup_runs, markup_spans, MarkupSpan,
     window_state_commands,
 };
 pub use chips::{Chip, ChipGroup, OtpInput, RangeSlider, Rating, SplitButton};
@@ -96,7 +97,8 @@ pub use popover::{Popover, PopoverPlacement};
 pub use lists::{LIST_VIEW_ITEM, ListBox, ListItem, ListView, RadioGroup, TREE_NODE, TreeLeafLayout, TreeNode, TreeNodeRects, TreeView};
 pub use code_editor::CodeEditor;
 pub use tab_strip::{Tab, TabDrop, TabMove, TabStrip};
-pub use memo::{Bookmark, Diagnostic, Memo, Suggestion, block_end};
+pub use memo::{Bookmark, Diagnostic, Memo, SUGGESTION, SUGGESTION_PICK, Suggestion, SuggestionPick, TEXT_RANGE, TextRange, block_end};
+pub use block_editor::{BLOCK_PART, BlockEditor, BlockPart};
 pub use text_buffer::TextBuffer;
 pub use navigation::{AvatarGroup, BottomNavigation, BottomSheet, Carousel, NavigationDrawer, SpeedDial};
 pub use number::{NumberBox, TrackBar};
@@ -104,7 +106,7 @@ pub use platform::{
     ActivityRings, AppBar, AppBarSize, ButtonGroup, Gauge, LoadingIndicator, NavigationRail, PageControl, SideSheet, UpDown, WheelPicker,
     paint_glass,
 };
-pub use emoji::{EmojiInfo, EmojiPicker, emoji_groups, emoji_list};
+pub use emoji::{EMOJI_MAX_RESULTS, EmojiGroups, EmojiInfo, EmojiPicker, emoji_groups, emoji_list};
 pub use titlebar::TitleBar;
 pub use taskbar::Taskbar;
 pub use tray::TrayIcon;
@@ -113,9 +115,9 @@ pub use render_settings::RenderSettings;
 pub use window_settings::{WindowSettings, WindowSettingsScope};
 pub use image_list::{IMAGE_LIST_ITEM, ImageList, ImageListItem, Picture};
 pub use list_header::{HEADER_COLUMN, HeaderColumn, ListHeader};
-pub use recycler::{Kinder, ListOrientation, RowSource, ScrollBarMode, SelectionMode, Sizer, SwipeAction, VirtualList};
+pub use recycler::{Kinder, ListAnchor, ListOrientation, LoadMoreAt, RowSource, ScrollAlign, ScrollBarMode, SelectionMode, Sizer, SwipeAction, VirtualList};
 pub use recorder::{Analytics, EventRecorder, Recording, RECORDING_EXTENSION};
-pub use system::{ApplicationEvents, ExceptionEvent, BusyAction, BusyWatcher, DataModule, DialogKind, FrameTimer, DlgKind, EventInterceptor, InterceptScope, MessageDialog, Notification, OpenDialog, SaveDialog, Timer, confirm, message_dlg, parse_filter, prompt, set_dialog_icon, set_prompt_required, show_message, toast};
+pub use system::{ApplicationEvents, ExceptionEvent, NotificationEvent, NotificationInputValue, BusyAction, BusyWatcher, DataModule, DialogKind, FrameTimer, DlgKind, EventInterceptor, InterceptScope, MessageDialog, Notification, OpenDialog, SaveDialog, Timer, confirm, confirm_with, message_dlg, parse_filter, prompt, set_dialog_icon, set_prompt_required, show_message, toast};
 pub use tabs::{Expander, GroupBox, StatusBar, TabControl, TabItem, TabPosition, ToolBar};
 pub use feedback::{ToastKind, ToastStack, notify};
 pub use frame_view::FrameView;
@@ -127,7 +129,7 @@ pub use record_button::RecordButton;
 pub use screen_layout::{ScreenItem, ScreenLayout};
 pub use widgets::{
     FpsMeter,
-    ActivityIndicator, Avatar, Badge, BadgeAnchor, Banner, Breadcrumb, DirectionPad, Joystick, HotkeyEdit, IconView, LevelMeter, Presence,
+    ActivityIndicator, Avatar, AvatarInitials, Badge, BadgeAnchor, Banner, Breadcrumb, DirectionPad, Joystick, HotkeyEdit, IconView, LevelMeter, Presence,
     SeekBar, SegmentedControl, format_time, hotkey_text, name_color,
 };
 

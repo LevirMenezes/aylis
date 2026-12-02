@@ -332,8 +332,13 @@ pub fn paint_button_fill(canvas: &mut dyn Canvas, ctx: &PaintCtx<'_>, variant: &
     } else {
         canvas.fill_rect(r, radius, &Brush::Solid(s.fill));
     }
-    if border {
+    if border && ctx.state.focused {
+        // O anel de foco: inteiro e contínuo, para o foco aparecer em qualquer borda.
         canvas.stroke_rect(ctx.rect, s.radius, &Stroke::new(s.border_color, s.border_width));
+    } else if border || s.border_sides.is_some() {
+        // A borda do estilo como no `Panel` e no `Label`: por lado (`border_sides`) e
+        // tracejada (`border_style`).
+        crate::basic::stroke_style_border(canvas, ctx.rect, s.radius, s.border_color, s.border_width, s);
     }
     if ctx.look() == Look::Win11 && variant.is_empty() && !ctx.state.pressed {
         // O traço de baixo, um pouco mais escuro (dá a "elevação" dos botões do Win11).

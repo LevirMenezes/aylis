@@ -8,11 +8,21 @@ Seletor de emoji. Tocar num emoji dispara `on_select` (o emoji em `EventArgs::Te
 
 ## Propriedades
 
+### Aparência
+
+| Propriedade | No Object Inspector | Tipo | O que faz |
+|---|---|---|---|
+| `group_icons` | Ícones dos grupos | lista de textos (separados por `;`) | O ícone de cada seção na barra, separados por `;`, na ordem de `EmojiGroups::NAMES`: o nome de um ícone do Aylis (`clock`, `material:pets`) ou um texto (um emoji). Vazio: o emoji de sempre. |
+| `empty_text` | Texto sem registros | texto | O texto quando a busca não acha nada (vazio: "Nenhum resultado", traduzido). |
+
 ### Comportamento
 
 | Propriedade | No Object Inspector | Tipo | O que faz |
 |---|---|---|---|
 | `max_recent` | Máximo de recentes | inteiro | Quantos recentes guardar. |
+| `hidden_groups` | Grupos escondidos | vários de: `recent`, `smileys`, `people`, `animals`, `food`, `travel`, `activities`, `objects`, `symbols`, `flags` | As seções que não aparecem: somem da grade, da barra e da busca. |
+| `max_results` | Máximo de resultados | inteiro | Quantos resultados a busca mostra (0: todos). |
+| `hide_unsupported` | Esconder os sem suporte | lógico | Esconde o emoji que a fonte do sistema não desenha (o quadradinho, ou a sequência com ZWJ que sai em partes). Onde o renderizador não sabe dizer (o navegador), mostra. |
 
 ### Dados
 

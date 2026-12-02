@@ -56,8 +56,14 @@ impl PaintCtx<'_> {
     /// Desenha um ícone pelo nome (os do app e os do aylis), centralizado em `rect`.
     /// Nome desconhecido não desenha nada.
     pub fn draw_icon(&self, canvas: &mut dyn crate::Canvas, name: &str, rect: RectF, color: crate::Color) {
+        self.draw_icon_width(canvas, name, rect, color, 0.0);
+    }
+
+    /// Como [`draw_icon`](Self::draw_icon), com o traço em `stroke_width` (na grade do
+    /// ícone; 0: o do ícone). O `stroke_width` do controle `Icon`.
+    pub fn draw_icon_width(&self, canvas: &mut dyn crate::Canvas, name: &str, rect: RectF, color: crate::Color, stroke_width: f32) {
         match self.ui.icon(name) {
-            Some(icon) => icon.draw(canvas, rect, color),
+            Some(icon) => icon.draw_with_width(canvas, rect, color, stroke_width),
             None => warn_missing_icon(self.ui, name, self.design),
         }
     }

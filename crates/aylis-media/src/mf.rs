@@ -34,7 +34,7 @@ const AUDIO: u32 = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
 const ALL: u32 = MF_SOURCE_READER_ALL_STREAMS.0 as u32;
 
 /// COM e Media Foundation nesta thread (pode ser chamada várias vezes).
-fn init() {
+pub(crate) fn init() {
     // SAFETY: inicialização de COM/MF sem parâmetros de saída; repetir é permitido.
     unsafe {
         // STA: compatível com a thread da janela (o winit chama OleInitialize, que exige

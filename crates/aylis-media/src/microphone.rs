@@ -1,24 +1,33 @@
-//! O componente [`Microphone`]: liga o microfone, mostra o nível do som e grava em WAV.
+//! O componente [`Microphone`]: liga o microfone, mostra o nível do som e grava (WAV, M4A ou
+//! Opus).
 
 use std::cell::RefCell;
 
-use aylis_core::{Brush, Canvas, Color, Component, ComponentId, ControlBase, EventArgs, EventCtx, PaintCtx, PointF, RectF, Ui, properties};
+use aylis_core::{Brush, Canvas, Color, Component, ComponentId, ControlBase, EventArgs, EventCtx, MethodInfo, PaintCtx, PointF, PropKind, PropValue, RectF, Ui, properties};
 
-use crate::capture::AudioInput;
+use crate::capture::{AudioInput, RecordFormat, RecordOptions};
 
 /// Microfone com medidor de nível (a barra acende com o som). `active` liga;
-/// `Microphone::record`/`stop_recording` gravam em WAV.
+/// `Microphone::record`/`stop_recording` gravam no `format` (WAV, M4A ou Opus) e nos `channels`
+/// pedidos, com `pause_recording`/`resume_recording` no meio.
 pub struct Microphone {
     pub base: ControlBase,
-    /// O dispositivo (vazio: o padrão do sistema); `capture::input_devices()` lista.
+    /// A entrada: o nome ou o `id` de uma da lista `devices` (vazio: a padrão do sistema).
     pub device: String,
     /// Liga o microfone (a barra mostra o nível do som); desligado, ele fecha.
     pub active: bool,
     /// Manda a entrada para uma ou mais saídas (o formato do `output` dos players, com volume
     /// e atraso por saída); vazio: não manda.
     pub monitor: String,
+    /// Os canais da gravação: 0 os da entrada, 1 mono, 2 estéreo.
+    pub channels: u32,
+    /// O formato da gravação: `wav` (sem perda), `m4a` (AAC do sistema; no Windows) ou `opus`
+    /// (o menor; a feature `opus` do aylis-media).
+    pub format: RecordFormat,
     input: RefCell<Option<AudioInput>>,
     error: RefCell<Option<String>>,
+    /// A lista das entradas, lida na primeira vez que alguém pede (`devices`).
+    devices: RefCell<Option<String>>,
 }
 
 impl Default for Microphone {
@@ -28,8 +37,11 @@ impl Default for Microphone {
             device: String::new(),
             active: false,
             monitor: String::new(),
+            channels: 0,
+            format: RecordFormat::Wav,
             input: RefCell::default(),
             error: RefCell::default(),
+            devices: RefCell::default(),
         }
     }
 }
@@ -45,6 +57,32 @@ impl Microphone {
         ui.get::<Microphone>(id).and_then(|m| m.input.borrow().as_ref().map(AudioInput::tap))
     }
 
+    /// O som que entra, aos pedaços (48 kHz, estéreo), para quem grava ou manda pela rede no
+    /// próprio ritmo: `limit` é quanto guarda no máximo em segundos (`None`: tudo, até tirar).
+    /// `None` com o microfone desligado.
+    pub fn audio_tap(ui: &Ui, id: ComponentId, limit: Option<f64>) -> Option<crate::output::Tap> {
+        ui.get::<Microphone>(id).and_then(|m| m.input.borrow().as_ref().map(|i| i.tap_with_limit(limit)))
+    }
+
+    /// As entradas do sistema (os microfones e os loopbacks), com a padrão e a de comunicação
+    /// marcadas (lidas de novo a cada chamada).
+    pub fn devices(ui: &Ui, id: ComponentId) -> Vec<crate::capture::InputDevice> {
+        if let Some(m) = ui.get::<Microphone>(id) {
+            *m.devices.borrow_mut() = None;
+        }
+        crate::capture::input_devices()
+    }
+
+    fn devices_json(&self) -> String {
+        self.devices.borrow_mut().get_or_insert_with(|| crate::capture::format_input_devices(&crate::capture::input_devices())).clone()
+    }
+
+    fn set_devices_json(&mut self, _: String) {}
+
+    fn options(&self) -> RecordOptions {
+        RecordOptions { format: self.format, channels: self.channels.min(2) as u16 }
+    }
+
     fn apply_monitor(&self) {
         if let Some(input) = self.input.borrow().as_ref() {
             let specs = if self.monitor.trim().is_empty() { Vec::new() } else { crate::output::parse_outputs(&self.monitor) };
@@ -55,6 +93,7 @@ impl Microphone {
     /// Liga (ou religa, se o dispositivo mudou) ou desliga, conforme `active`.
     fn sync(&mut self, ctx: &mut EventCtx<'_>) {
         *self.input.borrow_mut() = None;
+        *self.devices.borrow_mut() = None;
         *self.error.borrow_mut() = None;
         if self.active && !ctx.ui.design_mode() {
             // Android: sem a permissão, pede (sem travar a tela) e religa quando o usuário
@@ -101,15 +140,39 @@ impl Microphone {
         Ok(())
     }
 
-    /// Para de gravar e salva o WAV em `path`; devolve a duração (s).
+    /// Para de gravar e salva em `path`, no `format` e nos `channels` do componente; devolve a
+    /// duração (s).
     pub fn stop_recording(ui: &Ui, id: ComponentId, path: &std::path::Path) -> Result<f64, String> {
-        let m = ui.get::<Microphone>(id).ok_or("não é um Microphone")?;
-        let input = m.input.borrow();
-        input.as_ref().ok_or("microfone desligado")?.stop_recording(path)
+        ui.get::<Microphone>(id).ok_or("não é um Microphone")?.stop_into(path)
+    }
+
+    /// Pausa a gravação: o que entrar até o `resume_recording` não fica.
+    pub fn pause_recording(ui: &Ui, id: ComponentId) -> Result<(), String> {
+        ui.get::<Microphone>(id).ok_or("não é um Microphone")?.with_input(AudioInput::pause_recording)
+    }
+
+    /// Continua a gravação pausada.
+    pub fn resume_recording(ui: &Ui, id: ComponentId) -> Result<(), String> {
+        ui.get::<Microphone>(id).ok_or("não é um Microphone")?.with_input(AudioInput::resume_recording)
     }
 
     pub fn is_recording(ui: &Ui, id: ComponentId) -> bool {
         ui.get::<Microphone>(id).is_some_and(|m| m.input.borrow().as_ref().is_some_and(AudioInput::is_recording))
+    }
+
+    /// A gravação está pausada.
+    pub fn is_recording_paused(ui: &Ui, id: ComponentId) -> bool {
+        ui.get::<Microphone>(id).is_some_and(|m| m.input.borrow().as_ref().is_some_and(AudioInput::is_recording_paused))
+    }
+
+    fn with_input(&self, f: impl FnOnce(&AudioInput) -> Result<(), String>) -> Result<(), String> {
+        let input = self.input.borrow();
+        f(input.as_ref().ok_or_else(|| aylis_core::messages::t("microfone desligado"))?)
+    }
+
+    fn stop_into(&self, path: &std::path::Path) -> Result<f64, String> {
+        let input = self.input.borrow();
+        input.as_ref().ok_or_else(|| aylis_core::messages::t("microfone desligado"))?.stop_recording_as(path, self.options())
     }
 }
 
@@ -129,8 +192,53 @@ impl Component for Microphone {
     properties! {
         device: String => "Behavior",
         active: bool => "Behavior",
-        monitor: String as RecordList(&crate::OUTPUT_SPEC_RECORD) => "Behavior";
-        events: on_error: String
+        monitor: String as RecordList(&crate::OUTPUT_SPEC_RECORD) => "Behavior",
+        channels: u32 => "Behavior",
+        format: RecordFormat => "Behavior";
+        events: on_error: String;
+        computed: devices: String as RecordList(&crate::capture::INPUT_DEVICE_RECORD) => devices_json / set_devices_json
+    }
+
+    fn methods(&self) -> &'static [MethodInfo] {
+        const METHODS: &[MethodInfo] = &[
+            MethodInfo::new("record", &[], None),
+            MethodInfo::new("stop_recording", &[PropKind::String], Some(PropKind::Float)).params(&["path"]),
+            MethodInfo::new("pause_recording", &[], None),
+            MethodInfo::new("resume_recording", &[], None),
+            MethodInfo::new("is_recording", &[], Some(PropKind::Bool)),
+        ];
+        METHODS
+    }
+
+    /// Pelo protocolo e nas outras linguagens (o Rust usa as funções do tipo).
+    fn invoke(&mut self, ctx: &mut EventCtx<'_>, method: &str, args: &[PropValue]) -> Result<PropValue, String> {
+        match method {
+            "record" => {
+                if !self.active {
+                    self.active = true;
+                    self.sync(ctx);
+                }
+                if let Some(e) = self.error.borrow().clone() {
+                    return Err(e);
+                }
+                self.with_input(|i| {
+                    i.start_recording();
+                    Ok(())
+                })?;
+                ctx.repaint();
+                Ok(PropValue::Null)
+            }
+            "stop_recording" => {
+                let path = args.first().and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+                let seconds = self.stop_into(std::path::Path::new(&path))?;
+                ctx.repaint();
+                Ok(PropValue::Float(seconds))
+            }
+            "pause_recording" => self.with_input(AudioInput::pause_recording).map(|_| PropValue::Null),
+            "resume_recording" => self.with_input(AudioInput::resume_recording).map(|_| PropValue::Null),
+            "is_recording" => Ok(PropValue::Bool(self.input.borrow().as_ref().is_some_and(AudioInput::is_recording))),
+            _ => Err(format!("Microphone não tem o método '{method}'")),
+        }
     }
 
     fn property_changed(&mut self, ctx: &mut EventCtx<'_>, name: &str) {

@@ -58,7 +58,7 @@ fn offer_value(label: &str) -> String {
 pub fn open(ui: &mut Ui, state: &Shared, ids: &Ids) {
     let Some(project) = state.borrow().project.clone() else { return };
     let w = project.publish.windows.clone();
-    let d = dialogs::new_dialog(ui, "Windows", 680.0, 840.0);
+    let d = dialogs::new_dialog(ui, "Windows", 680.0, 948.0);
     let line = field(ui, d.body, "Instalador");
     let current = match w.kind() {
         aylis_project::WindowsInstaller::Msi => INSTALLERS[0],
@@ -99,8 +99,19 @@ pub fn open(ui: &mut Ui, state: &Shared, ids: &Ids) {
     let line = field(ui, d.body, "");
     let run_after = check(ui, line, "Abrir o app no fim da instalação", w.run_after_install);
     let line = field(ui, d.body, "Pasta de dados (desinstalar pergunta se apaga)");
-    let data_dir = edit(ui, line, &w.data_dir);
-    let _ = ui.set_prop(data_dir, "placeholder", format!("{{localappdata}}\\{}", project.app_name()));
+    let data_dir = edit(ui, line, &w.data_dir.join("; "));
+    let _ = ui.set_prop(data_dir, "placeholder", format!("{{localappdata}}\\{}; {{appdata}}\\{}", project.app_name(), project.app_name()));
+    // O AppUserModelID (atalho e processo), os protocolos sem o componente e as chaves do
+    // registro apagadas na desinstalação.
+    let line = field(ui, d.body, "AppUserModelID (atalho e notificações)");
+    let aumid = edit(ui, line, &w.app_user_model_id);
+    let _ = ui.set_prop(aumid, "placeholder", "Empresa.App");
+    let line = field(ui, d.body, "Protocolos de URL");
+    let schemes = edit(ui, line, &w.url_schemes.join("; "));
+    let _ = ui.set_prop(schemes, "placeholder", "meuapp; meuapp-dev");
+    let line = field(ui, d.body, "Chaves do registro apagadas ao desinstalar");
+    let registry = edit(ui, line, &w.uninstall_registry.join("; "));
+    let _ = ui.set_prop(registry, "placeholder", format!("HKCU\\Software\\{}", project.app_name()));
     let line = field(ui, d.body, "");
     let marks = label(ui, line, "Nas pastas: {localappdata}, {appdata}, {programfiles} e {documents}.", Align::Client, 0.0);
     muted(ui, marks);
@@ -128,17 +139,35 @@ pub fn open(ui: &mut Ui, state: &Shared, ids: &Ids) {
             run_as_admin: offer_value(&dialogs::combo_text(ui, run_as_admin)),
             close_running: checked(ui, close_running),
             run_after_install: checked(ui, run_after),
-            data_dir: text_of(ui, data_dir).trim().to_string(),
+            data_dir: list(&text_of(ui, data_dir)),
+            app_user_model_id: text_of(ui, aumid).trim().to_string(),
+            url_schemes: list(&text_of(ui, schemes)),
+            uninstall_registry: list(&text_of(ui, registry)),
             skip_signing: !checked(ui, sign),
             static_crt: checked(ui, static_crt),
             webview2: if dialogs::combo_text(ui, webview2) == WEBVIEW2[1] { "fixed".into() } else { String::new() },
         }
     };
     let (state, ids) = (state.clone(), *ids);
+    let check = read;
     dialogs::run(
         ui,
         d,
-        |_| Ok(()),
+        // O que vai para o registro e para o script do instalador é conferido antes de gravar.
+        move |ui| {
+            let w = check(ui);
+            let id = w.app_user_model_id.trim();
+            if !id.is_empty() && !aylis_project::valid_app_user_model_id(id) {
+                return Err("AppUserModelID: só letras, números, '.', '-' e '_' (Empresa.App)".into());
+            }
+            for scheme in &w.url_schemes {
+                aylis_core::platform::check_scheme(scheme).map_err(|e| format!("{scheme}: {e}"))?;
+            }
+            for key in &w.uninstall_registry {
+                aylis_project::uninstall_registry_key(key)?;
+            }
+            Ok(())
+        },
         move |ui| {
             let w = read(ui);
             let mut st = state.borrow_mut();

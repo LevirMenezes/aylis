@@ -68,7 +68,11 @@ fn register(env: &mut JNIEnv, activity: &JObject) -> jni::errors::Result<()> {
             NativeMethod { name: "nativeEdit".into(), sig: "(IILjava/lang/String;)V".into(), fn_ptr: native_edit as *mut _ },
             NativeMethod { name: "nativeKey".into(), sig: "(I)V".into(), fn_ptr: native_key as *mut _ },
             NativeMethod { name: "nativeWebEvent".into(), sig: "(JILjava/lang/String;)V".into(), fn_ptr: native_web_event as *mut _ },
-            NativeMethod { name: "nativeNotification".into(), sig: "(JLjava/lang/String;)V".into(), fn_ptr: native_notification as *mut _ },
+            NativeMethod {
+                name: "nativeNotification".into(),
+                sig: "(JLjava/lang/String;ILjava/lang/String;Ljava/lang/String;)V".into(),
+                fn_ptr: native_notification as *mut _,
+            },
         ]
         .into_iter()
         .chain(super::android_device::natives())
@@ -114,19 +118,22 @@ extern "system" fn native_web_event(mut env: JNIEnv, _class: JClass, id: jni::sy
 /// Entrega os toques nas notificações à thread da interface (definido pelo serviço).
 static NOTIFY_POSTER: OnceLock<aylis_core::Poster> = OnceLock::new();
 
-extern "system" fn native_notification(mut env: JNIEnv, _class: JClass, component: jni::sys::jlong, action: JString) {
-    let action: String = env.get_string(&action).map(Into::into).unwrap_or_default();
+/// O toque numa notificação: o componente (o número e o caminho), o botão (vazio: o corpo), o
+/// id e a `tag` do app. Vai para o [`aylis_core::Ui::fire_notification`].
+extern "system" fn native_notification(mut env: JNIEnv, _class: JClass, component: jni::sys::jlong, action: JString, id: jint, tag: JString, path: JString) {
+    let mut text = |s: &JString| -> String { env.get_string(s).map(Into::into).unwrap_or_default() };
+    let tap = aylis_core::platform::NotificationActivation {
+        id: id as u32,
+        tag: text(&tag),
+        action: text(&action),
+        inputs: Vec::new(),
+        component: text(&path),
+        component_id: component as u64,
+        background: false,
+    };
     let Some(poster) = NOTIFY_POSTER.get() else { return };
-    let component = aylis_core::ComponentId::from_u64(component as u64);
     poster.post(move |ui| {
-        if action.is_empty() {
-            ui.fire(component, "on_click", &aylis_core::EventArgs::None);
-        } else {
-            if !ui.fire(component, "on_action", &aylis_core::EventArgs::Text(action.clone())) {
-                ui.fire(component, "on_button", &aylis_core::EventArgs::Text(action));
-            }
-        }
-        ui.process_events();
+        ui.fire_notification(&tap, false);
     });
 }
 
@@ -169,10 +176,11 @@ impl aylis_core::platform::NotificationService for Notifications {
             let titles = string_array(env, n.actions.iter().map(|(_, t)| t.as_str()))?;
             let (ch, chn, title, text) = (env.new_string(channel)?, env.new_string(channel_name)?, env.new_string(&n.title)?, env.new_string(&n.body)?);
             let png = env.byte_array_from_slice(&png)?;
+            let (tag, path) = (env.new_string(&n.tag)?, env.new_string(&n.component_path)?);
             env.call_method(
                 a,
                 "showNotification",
-                "(ILjava/lang/String;Ljava/lang/String;ILjava/lang/String;Ljava/lang/String;[BZ[Ljava/lang/String;[Ljava/lang/String;ZIJZ)V",
+                "(ILjava/lang/String;Ljava/lang/String;ILjava/lang/String;Ljava/lang/String;[BZ[Ljava/lang/String;[Ljava/lang/String;ZIJZLjava/lang/String;Ljava/lang/String;)V",
                 &[
                     JValue::Int(n.id as i32),
                     (&ch).into(),
@@ -188,6 +196,8 @@ impl aylis_core::platform::NotificationService for Notifications {
                     JValue::Int(progress),
                     JValue::Long(n.component.map_or(0, |c| c.to_u64() as i64)),
                     JValue::Bool(n.full_screen.into()),
+                    (&tag).into(),
+                    (&path).into(),
                 ],
             )
             .map(|_| ())
@@ -197,6 +207,10 @@ impl aylis_core::platform::NotificationService for Notifications {
 
     fn cancel(&mut self, id: u32) -> Result<(), String> {
         with_env(|env, a| env.call_method(a, "cancelNotification", "(I)V", &[JValue::Int(id as i32)]).map(|_| ())).ok_or_else(|| "notificação: a AylisActivity não respondeu".to_string())
+    }
+
+    fn cancel_all(&mut self) -> Result<(), String> {
+        with_env(|env, a| env.call_method(a, "cancelAllNotifications", "()V", &[]).map(|_| ())).ok_or_else(|| "notificação: a AylisActivity não respondeu".to_string())
     }
 }
 

@@ -859,7 +859,7 @@ fn rust_from(v: &str, kind: &Kind, enums: &BTreeMap<String, EnumDef>) -> String 
         Kind::Bounds => format!("{v}.to_bounds().unwrap_or_default()"),
         Kind::Component => format!("{v}.to_component().ok().flatten()"),
         Kind::Enum(_) => format!("{v}.to_enum::<{ty}>().ok().or_else(|| <{ty} as aylis::prelude::PropEnum>::from_index(0)).expect(\"enum\")"),
-        Kind::Set(_) if rust_set_type(kind, enums) => format!("{v}.to_anchors().unwrap_or_default()"),
+        Kind::Set(_) if rust_set_type(kind, enums) => format!("<{ty} as aylis::core::prop::PropType>::from_value({v}).unwrap_or_default()"),
         Kind::Set(n) => format!("match {v} {{ PropValue::Set(names) => names.iter().filter_map(|n| <{n} as aylis::prelude::PropEnum>::from_name(n)).collect(), _ => Vec::new() }}"),
         Kind::Date => format!("{v}.to_str().ok().and_then(aylis::prelude::Date::parse_iso)"),
         Kind::Time => format!("{v}.to_str().ok().and_then(aylis::prelude::Time::parse_iso)"),
@@ -1219,7 +1219,12 @@ fn generator(language: Language, m: &Model) -> Out {
 /// `scancode` (24/11).
 /// 35: o `on_key_down` tipado (o `KeyEvent`, como o `on_key_up`), ainda respondendo: o `Result`
 /// em Rust e o `reply` dos clientes; o `clippy::too_many_arguments` nos gerados (24/11).
-const GENERATOR_VERSION: u32 = 35;
+/// 36: a lista dos eventos (os caminhos do `on_files_drop` e do `on_select` do OpenDialog) vem
+/// como array JSON, lida sem partir por `;` (01/12).
+/// 37: o conjunto com tipo do framework (`Anchors`, `EmojiGroups`) lido pelo `PropType` dele, e
+/// não pelo `to_anchors` (01/12).
+/// 38: o `on_paste` virou evento-pergunta (o handler responde se cola) (01/12).
+const GENERATOR_VERSION: u32 = 38;
 
 /// Entre os pedaços de um arquivo (os laços do gerador), nos arquivos das linguagens que juntam.
 const SEP: &str = "\u{1e}\n";
@@ -1342,7 +1347,7 @@ fn project_names(project: &Project, enums: &mut BTreeMap<String, EnumDef>) {
         return;
     }
     let files = crate::Files::Dir(project.dir());
-    let themes: Vec<aylis_core::Theme> = theme_files(project).iter().filter_map(|f| files.read_text(f).ok()).filter_map(|t| aylis_json::load_theme(&t).ok()).collect();
+    let themes: Vec<aylis_core::Theme> = theme_files(project).iter().filter_map(|f| files.read_text(f).ok().and_then(|t| crate::load_project_theme(&files, f, &t).ok())).collect();
     // Só o que vira texto em qualquer linguagem (sem aspas, barra invertida nem controle).
     let fits = |v: &str| !v.is_empty() && !v.chars().any(|c| c.is_control() || matches!(c, '"' | '\'' | '\\'));
     for def in enums.values_mut() {
@@ -1697,7 +1702,7 @@ fn rust(m: &Model) -> Out {
                 Kind::Bounds => "handles::read(ui, self.id, PROP).and_then(|v| v.to_bounds().ok()).unwrap_or_default()".to_string(),
                 Kind::Component => "handles::read_ref(ui, self.id, PROP)".to_string(),
                 Kind::Enum(_) => format!("handles::read_enum::<{ty}>(ui, self.id, PROP)"),
-                k if rust_set_type(k, &m.enums) => "handles::read(ui, self.id, PROP).and_then(|v| v.to_anchors().ok()).unwrap_or_default()".to_string(),
+                k if rust_set_type(k, &m.enums) => format!("handles::read(ui, self.id, PROP).and_then(|v| <{ty} as aylis::core::prop::PropType>::from_value(v).ok()).unwrap_or_default()"),
                 Kind::Set(n) => format!("handles::read_set::<{n}>(ui, self.id, PROP)"),
                 Kind::Date => "handles::read_date(ui, self.id, PROP)".to_string(),
                 Kind::Time => "handles::read_time(ui, self.id, PROP)".to_string(),
@@ -3396,6 +3401,8 @@ def _datetime_text(d):
 
 
 def _list(value):
+    if isinstance(value, list):
+        return [str(s) for s in value]
     return [s.strip() for s in (value or "").split(";") if s.strip()]
 
 
@@ -3488,6 +3495,9 @@ export class LocalDateTime {
 }
 
 export function listOf(value: unknown): string[] {
+    if (Array.isArray(value)) {
+        return value.map((s) => String(s));
+    }
     return (typeof value === "string" ? value : "").split(";").map((s) => s.trim()).filter((s) => s !== "");
 }
 
@@ -3517,7 +3527,7 @@ const CS_HELPERS: &str = r##"        internal static DateOnly? DateOf(JsonNode? 
         internal static string DateText(DateOnly? d) => d?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "";
         internal static string TimeText(TimeOnly? t) => t is { } x ? x.ToString(x.Second == 0 ? "HH:mm" : "HH:mm:ss", CultureInfo.InvariantCulture) : "";
         internal static string DateTimeText(DateTime? d) => d is { } x ? x.ToString(x.Second == 0 ? "yyyy-MM-dd'T'HH:mm" : "yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture) : "";
-        internal static string[] ListOf(JsonNode? v) => Text(v).Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        internal static string[] ListOf(JsonNode? v) => v is JsonArray a ? a.Select(x => Text(x)).ToArray() : Text(v).Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         internal static double[] NumbersOf(JsonNode? v) => ListOf(v).Select(s => double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out var d) ? (double?)d : null).OfType<double>().ToArray();
         internal static Color[] ColorsOf(JsonNode? v) => ListOf(v).Where(s => s.StartsWith('#')).Select(Color.Hex).ToArray();
         internal static string NumbersText(System.Collections.Generic.IEnumerable<double> v) => string.Join(";", v.Select(d => d.ToString(CultureInfo.InvariantCulture)));
@@ -3574,6 +3584,10 @@ const JAVA_HELPERS: &str = r##"
 
     static java.util.List<String> asList(Object v) {
         java.util.List<String> out = new java.util.ArrayList<>();
+        if (v instanceof java.util.List<?> items) {
+            for (Object s : items) out.add(asText(s));
+            return out;
+        }
         for (String s : asText(v).split(";")) if (!s.isBlank()) out.add(s.trim());
         return out;
     }
@@ -3672,6 +3686,12 @@ func dateTimeText(t time.Time) string {
 
 func asList(v any) []string {
 	var out []string
+	if items, ok := v.([]any); ok {
+		for _, s := range items {
+			out = append(out, asText(s))
+		}
+		return out
+	}
 	for _, s := range strings.Split(asText(v), ";") {
 		if s = strings.TrimSpace(s); s != "" {
 			out = append(out, s)
@@ -3787,6 +3807,10 @@ inline std::string trim_(const std::string& s) {
 
 inline std::vector<std::string> list_of_(const aylis::Json& v) {
     std::vector<std::string> out;
+    if (v.kind() == aylis::Json::Kind::Array) {
+        for (const auto& x : v.items()) out.push_back(x.str());
+        return out;
+    }
     std::string s = v.str(), item;
     std::istringstream in(s);
     while (std::getline(in, item, ';')) {
@@ -3937,8 +3961,15 @@ function AsList(Data: TJSONData): TStringArray;
 var
   Partes: TStringArray;
   P: string;
+  I: Integer;
 begin
   Result := nil;
+  if (Data <> nil) and (Data.JSONType = jtArray) then
+  begin
+    for I := 0 to Data.Count - 1 do
+      Insert(AsText(Data.Items[I]), Result, Length(Result));
+    Exit;
+  end;
   Partes := AsText(Data).Split(';');
   for P in Partes do
     if Trim(P) <> '' then

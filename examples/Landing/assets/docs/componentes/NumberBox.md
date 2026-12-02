@@ -86,7 +86,7 @@ Campo numérico com setas para aumentar e diminuir, mínimo, máximo, passo e ca
 |---|---|---|---|
 | `on_change` | o valor mudou (pelo usuário ou pelo código) | — |  |
 | `on_caret_move` | — | — |  |
-| `on_paste` | — | — |  |
+| `on_paste` | — | — | sim (recusar com a exceção) |
 
 ## Em código
 

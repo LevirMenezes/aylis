@@ -13,8 +13,9 @@ use crate::prop::PropValue;
 use crate::ui::Ui;
 
 /// Propriedades de texto traduzidas ao carregar um layout. `items`, `labels` e `columns`
-/// são listas separadas por `;` (cada item é traduzido).
-pub const TRANSLATABLE: [&str; 9] = ["text", "caption", "placeholder", "title", "display_label", "hint", "items", "labels", "display_values"];
+/// são listas separadas por `;` (cada item é traduzido). O `accessible_name` (o que o leitor de
+/// tela fala) e o `helper` (a ajuda embaixo do `Edit`) também são texto para o usuário.
+pub const TRANSLATABLE: [&str; 11] = ["text", "caption", "placeholder", "title", "display_label", "hint", "items", "labels", "display_values", "accessible_name", "helper"];
 
 /// As listas (itens separados por `;`).
 fn is_list(prop: &str) -> bool {

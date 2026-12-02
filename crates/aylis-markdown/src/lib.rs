@@ -8,6 +8,11 @@
 //! O que lê: títulos, parágrafos, **negrito**, *itálico*, ~~riscado~~, `código`, blocos
 //! de código, citações, listas (numeradas, com marcadores e de tarefas, aninhadas),
 //! tabelas (com alinhamento), linhas horizontais, links e imagens (do projeto).
+//!
+//! O bloco de código de conversa (todas desligadas por padrão): a faixa com a linguagem e o
+//! Copiar (`code_header`), o código comprido recolhido (`code_max_height`), a prévia do md e
+//! do csv/tsv (`code_previews`), a linha longa rolando de lado (`code_scroll`) e os blocos que
+//! o app desenha (`code_renderers`: o bloco vira a área de um componente filho).
 
 pub mod layout;
 pub mod parse;
@@ -15,12 +20,23 @@ pub mod parse;
 use std::cell::{Cell, RefCell};
 
 use aylis_core::{
-    Brush, Canvas, Component, ControlBase, CursorShape, EventArgs, EventCtx, Image, Key, KeyEvent, PaintCtx, PointF, PointerButton,
-    PointerEvent, PointerKind, RectF, Shadow, SizeF, Stroke, TextStyle, Ui, WheelEvent, properties,
+    ArrangeItem, Brush, Canvas, Component, ComponentId, ControlBase, CursorShape, EventArgs, EventCtx, GradientStop, Image, Key, KeyEvent, MethodInfo,
+    PaintCtx, PointF, PointerButton, PointerEvent, PointerKind, PropKind, PropValue, RectF, Shadow, SizeF, Stroke, TextStyle, Theme, Ui,
+    WheelEvent, properties,
 };
 
-pub use layout::{EditorCode, Heading, Item, Layout, Palette, Sep, TextPos, slug};
+pub use layout::{CodeBlock, CodeColors, CodeOptions, EditorCode, Heading, Item, Layout, Palette, Sep, SpanLook, TextPos, slug};
 pub use parse::{Block, Inline, parse};
+
+/// Como o `highlight` acha o texto: o mesmo enum do `Label` (um nome só no catálogo).
+pub use aylis_controls_base::HighlightMode;
+
+/// O registro do [`Markdown::link_at_point`] no acesso tipado (o endereço e o retângulo do
+/// trecho, nas coordenadas do controle).
+pub const LINK_AT_POINT: aylis_core::RecordInfo = aylis_core::RecordInfo {
+    name: "LinkAtPoint",
+    fields: &[("url", PropKind::String), ("x", PropKind::Float), ("y", PropKind::Float), ("width", PropKind::Float), ("height", PropKind::Float)],
+};
 
 /// Texto em Markdown (um rótulo com texto rico).
 ///
@@ -46,6 +62,34 @@ pub struct Markdown {
     pub code_theme: String,
     /// A linguagem dos blocos sem linguagem na cerca (`rust`, `python`...).
     pub code_language: String,
+    /// A faixa em cima de cada bloco de código, com a linguagem (ou "code") e o "Copiar", que
+    /// vira "Copiado!" por 2 s (o estilo `Markdown.code_header` do tema).
+    pub code_header: bool,
+    /// Acima desta altura (> 0), o código fica recolhido, com um degradê e a faixa "Expandir
+    /// código" (aberto: "Recolher código"). 0: inteiro, como sempre.
+    pub code_max_height: f32,
+    /// O bloco `md` formatado e o `csv`/`tsv` como tabela, com o botão para ver o código e o
+    /// "Copiar" do original.
+    pub code_previews: bool,
+    /// A linha longa do código rola de lado (a roda com Shift, ou a de lado), em vez de
+    /// terminar em "…".
+    pub code_scroll: bool,
+    /// Os números dos blocos de código abertos (na ordem do texto, a partir de 0), separados
+    /// por `;`: o app guarda (pelo `on_code_toggle`) e devolve no `on_bind` de uma lista.
+    pub code_open: String,
+    /// Os números dos blocos com prévia que mostram o código (como o `code_open`).
+    pub code_raw: String,
+    /// As linguagens que o app desenha (`mermaid; plantuml`): o bloco vira a área de um
+    /// componente filho do `Markdown` (o primeiro filho no primeiro desses blocos, e assim por
+    /// diante), na altura do componente.
+    pub code_renderers: String,
+    /// Os esquemas de link que viram trecho com estilo (`mention` em `[Ana](mention:42)`): o
+    /// estilo `Markdown.mention` do tema, e o clique dispara `on_span_click`.
+    pub spans: String,
+    /// O texto pode ser selecionado e copiado (o padrão). Desligado: sem seleção e sem foco.
+    pub selectable: bool,
+    /// Como o `highlight` acha o texto: a frase inteira ou cada termo.
+    pub highlight_mode: HighlightMode,
     /// O título para onde rolar: o identificador (`gravar-no-banco`, com ou sem `#`) ou o texto
     /// dele (o "Nesta página" de uma documentação, um link `pagina.md#secao`).
     pub anchor: String,
@@ -82,8 +126,28 @@ pub struct Markdown {
     /// O botão Copiar sob o mouse e o que acabou de copiar (mostra "Copiado" até o mouse sair).
     copy_hover: Option<usize>,
     copied: Option<usize>,
+    /// O Copiar da faixa de um bloco que acabou de copiar, e quando ("Copiado!" por 2 s).
+    copied_at: Option<(usize, f64)>,
     /// O menu do botão direito (só "Copiar"), onde abriu.
     menu: Option<PointF>,
+    /// A altura do `auto_size`: a chave do texto, a largura de dentro e a altura do layout.
+    measured: RefCell<Option<(u64, f32, f32)>>,
+    /// O tamanho das imagens do texto, pelo caminho, medido na pintura (o `auto_size` não tem
+    /// o canvas).
+    image_sizes: RefCell<std::collections::HashMap<String, SizeF>>,
+    /// O `cursor` do form (o que o `Markdown` não pôs): volta a ele fora do texto e dos links.
+    declared_cursor: CursorShape,
+    /// O último cursor que o `Markdown` pôs (outro no controle: o app trocou o declarado).
+    applied_cursor: Option<CursorShape>,
+    /// Quanto cada bloco de código está rolado de lado, pelo número dele.
+    hscroll: std::collections::HashMap<usize, f32>,
+    /// O link sob o mouse (o do último `on_link_hover`) e onde está, nas coordenadas do controle.
+    hovered_link: Option<(String, RectF)>,
+    /// As áreas dos blocos que o app desenha (no conteúdo) e a altura de cada componente com
+    /// que foram montadas: o `arrange` põe os filhos nelas.
+    slots: RefCell<(Vec<RectF>, Vec<f32>)>,
+    /// Os blocos que o app desenha já avisados pelo `on_code_block` (a chave do texto).
+    announced: u64,
 }
 
 /// A largura da faixa da barra que aceita o clique (a barra pintada é mais fina).
@@ -91,6 +155,9 @@ const BAR_HIT: f32 = 12.0;
 
 /// O menu do botão direito: largura e altura.
 const MENU: SizeF = SizeF { width: 132.0, height: 32.0 };
+
+/// Quanto tempo o "Copiado!" da faixa do bloco fica, em segundos.
+const COPIED_FOR: f64 = 2.0;
 
 impl Default for Markdown {
     fn default() -> Self {
@@ -106,6 +173,16 @@ impl Default for Markdown {
             editor_look: false,
             code_theme: String::new(),
             code_language: String::new(),
+            code_header: false,
+            code_max_height: 0.0,
+            code_previews: false,
+            code_scroll: false,
+            code_open: String::new(),
+            code_raw: String::new(),
+            code_renderers: String::new(),
+            spans: String::new(),
+            selectable: true,
+            highlight_mode: HighlightMode::Phrase,
             anchor: String::new(),
             anchored: RefCell::default(),
             highlight: String::new(),
@@ -124,9 +201,47 @@ impl Default for Markdown {
             pressed_at: PointF::default(),
             copy_hover: None,
             copied: None,
+            copied_at: None,
             menu: None,
+            measured: RefCell::new(None),
+            image_sizes: RefCell::default(),
+            declared_cursor: CursorShape::Default,
+            applied_cursor: None,
+            hscroll: Default::default(),
+            hovered_link: None,
+            slots: RefCell::default(),
+            announced: 0,
         }
     }
+}
+
+/// Os números de uma lista `1;3` (o `code_open`).
+fn numbers(list: &str) -> Vec<usize> {
+    list.split([';', ',']).filter_map(|s| s.trim().parse().ok()).collect()
+}
+
+/// Os nomes de uma lista `mermaid; plantuml` (também com vírgula).
+fn names(list: &str) -> Vec<String> {
+    list.split([';', ',']).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect()
+}
+
+/// Um texto em JSON (entre aspas, com os escapes).
+fn json_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 impl Markdown {
@@ -139,6 +254,12 @@ impl Markdown {
         self.content_height.get()
     }
 
+    /// O texto montado na última pintura (os trechos, nas coordenadas do conteúdo, e os blocos
+    /// de código), para quem desenha por cima ou confere o que apareceu.
+    pub fn layout(&self) -> Option<Layout> {
+        self.cache.borrow().as_ref().map(|(_, _, l)| l.clone())
+    }
+
     /// Quanto o texto está rolado (0 = o começo).
     pub fn scroll_offset(&self) -> f32 {
         self.scroll.get()
@@ -149,6 +270,32 @@ impl Markdown {
         self.scroll.set(0.0);
     }
 
+    /// O app desenha (`on`) ou deixa de desenhar os blocos da linguagem `language` (o
+    /// `code_renderers`).
+    pub fn set_code_renderer(&mut self, language: &str, on: bool) {
+        let language = language.trim();
+        let mut list: Vec<String> = names(&self.code_renderers).into_iter().filter(|l| !l.eq_ignore_ascii_case(language)).collect();
+        if on && !language.is_empty() {
+            list.push(language.to_string());
+        }
+        self.code_renderers = list.join("; ");
+        self.cache.replace(None);
+    }
+
+    /// O link no ponto `p` (coordenadas do controle): o endereço e o retângulo do trecho (nas
+    /// mesmas coordenadas). Vale também para os trechos com estilo (`mention:42`).
+    pub fn link_at_point(&self, p: PointF) -> Option<(String, RectF)> {
+        let cache = self.cache.borrow();
+        let (_, _, layout) = cache.as_ref()?;
+        let at = self.content_point(p);
+        let (url, rect) = layout.items.iter().find_map(|i| match i {
+            Item::Text { rect, link: Some(l), .. } if rect.contains(at) => Some((l.clone(), *rect)),
+            _ => None,
+        })?;
+        let inner = self.inner();
+        Some((url, RectF::new(rect.x + inner.x, rect.y + inner.y - self.scroll.get(), rect.width, rect.height)))
+    }
+
     fn sync(&mut self, name: &str) {
         // O título pedido de novo (o mesmo do "Nesta página", depois de rolar) rola de novo; o
         // texto continua o mesmo, sem refazer o layout.
@@ -156,17 +303,33 @@ impl Markdown {
             self.anchored.replace(Default::default());
             return;
         }
-        if name == "highlight" {
+        if name == "highlight" || name == "highlight_mode" {
             self.highlighted.replace(Default::default());
+            return;
+        }
+        if name == "selectable" {
+            self.base.set_can_focus(self.selectable);
+            self.selection.set(None);
+            self.selecting = false;
+            self.menu = None;
             return;
         }
         if matches!(name, "editor_look" | "code_theme" | "code_language") {
             self.editor_code = self.editor_look.then(|| EditorCode { color_theme: self.code_theme.clone(), language: self.code_language.clone() });
         }
         self.cache.replace(None);
+        // Abrir, recolher e trocar a prévia de um bloco não volta ao começo (o `on_bind` de uma
+        // lista devolve os dois junto com o texto, que já volta).
+        if matches!(name, "code_open" | "code_raw") {
+            return;
+        }
         self.scroll.set(0.0);
         self.selection.set(None);
         self.menu = None;
+        if matches!(name, "text" | "source") {
+            self.hscroll.clear();
+            self.hovered_link = None;
+        }
     }
 
     /// O texto selecionado (vazio sem seleção).
@@ -180,6 +343,9 @@ impl Markdown {
 
     /// Seleciona o texto todo (o Ctrl+A).
     pub fn select_all(&mut self) {
+        if !self.selectable {
+            return;
+        }
         let bounds = self.cache.borrow().as_ref().and_then(|(_, _, l)| l.text_bounds());
         self.selection.set(bounds);
     }
@@ -190,11 +356,20 @@ impl Markdown {
         PointF::new(p.x - inner.x, p.y - inner.y + self.scroll.get())
     }
 
+    /// Como [`Markdown::content_point`], dentro da parte rolada de lado de um bloco de código.
+    fn text_point(&self, layout: &Layout, p: PointF) -> PointF {
+        let mut at = self.content_point(p);
+        if let Some(b) = layout.code_blocks.iter().find(|b| b.view.contains(at)) {
+            at.x += self.hscroll.get(&b.index).copied().unwrap_or(0.0);
+        }
+        at
+    }
+
     /// O ponto do texto sob `p` (coordenadas do controle), com o caractere medido pela fonte.
     fn text_pos(&self, ui: &Ui, p: PointF) -> Option<TextPos> {
         let cache = self.cache.borrow();
         let (_, _, layout) = cache.as_ref()?;
-        let at = self.content_point(p);
+        let at = self.text_point(layout, p);
         layout.text_pos_at(at, &mut |n, x| match &layout.items[n] {
             Item::Text { rect, text, style, .. } => char_at(ui, text, style, x - rect.x),
             _ => 0,
@@ -217,12 +392,17 @@ impl Markdown {
     }
 
     fn markdown(&self, ctx: &PaintCtx<'_>) -> String {
+        self.markdown_with(|path| ctx.resource(path))
+    }
+
+    /// O Markdown do `text` ou do arquivo `source` (lido por `read` uma vez por arquivo).
+    fn markdown_with(&self, read: impl FnOnce(&str) -> Option<Vec<u8>>) -> String {
         if self.source.is_empty() {
             return self.text.clone();
         }
         let mut loaded = self.loaded.borrow_mut();
         if loaded.as_ref().is_none_or(|(s, _)| *s != self.source) {
-            let text = ctx.resource(&self.source).map(|d| String::from_utf8_lossy(&d).to_string()).unwrap_or_default();
+            let text = read(&self.source).map(|d| String::from_utf8_lossy(&d).to_string()).unwrap_or_default();
             *loaded = Some((self.source.clone(), text));
         }
         loaded.as_ref().map(|(_, t)| t.clone()).unwrap_or_default()
@@ -232,6 +412,104 @@ impl Markdown {
         let b = self.base.bounds();
         let p = self.base.padding();
         RectF::new(p.left, p.top, (b.width - p.left - p.right).max(0.0), (b.height - p.top - p.bottom).max(0.0))
+    }
+
+    /// Os estilos do tema e as opções dos blocos de código na paleta: o link, os trechos com
+    /// estilo (`Markdown.mention`, com a variante do controle por cima), a faixa do bloco e a
+    /// altura de cada componente que o app pôs (`rendered`).
+    fn dress(&self, palette: &mut Palette, theme: &Theme, rendered: Vec<f32>) {
+        let variant = self.base.style();
+        palette.link_look = SpanLook::from_theme(theme, "Markdown", variant, "link");
+        palette.spans = names(&self.spans).into_iter().map(|s| {
+            let look = SpanLook::from_theme(theme, "Markdown", variant, &s);
+            (s, look)
+        }).collect();
+        palette.options = CodeOptions {
+            header: self.code_header,
+            header_look: SpanLook::from_theme(theme, "Markdown", variant, "code_header"),
+            max_height: self.code_max_height.max(0.0),
+            previews: self.code_previews,
+            scroll: self.code_scroll,
+            open: numbers(&self.code_open),
+            raw: numbers(&self.code_raw),
+            renderers: names(&self.code_renderers),
+            rendered,
+        };
+    }
+
+    /// A altura de cada componente filho que vai num bloco desenhado pelo app (os soltos, à
+    /// mostra, na ordem); vazio sem `code_renderers`.
+    fn rendered_heights(&self, ui: &Ui, id: ComponentId) -> Vec<f32> {
+        if self.code_renderers.trim().is_empty() {
+            return Vec::new();
+        }
+        ui.children(id)
+            .iter()
+            .filter_map(|&c| ui.control(c).filter(|cb| cb.visible() && cb.align() == aylis_core::Align::None).map(|cb| cb.height()))
+            .collect()
+    }
+
+    /// O texto montado como na pintura, medido pelo `Ui` (o `auto_size` e o lugar dos
+    /// componentes dos blocos que o app desenha, antes da primeira pintura): a chave e o layout.
+    fn build_with_ui(&self, ui: &Ui, id: ComponentId, inner: f32) -> (u64, Layout) {
+        let theme = ui.theme_of(id);
+        let mut palette = Palette::from_theme(theme, self.font_size);
+        // Como o `PaintCtx::font` e o `monospace_font` da pintura.
+        let base_font = ui.font_of(id);
+        let own = self.base.font().size;
+        let scale = self.base.text_scale();
+        palette.body = aylis_core::FontSpec { size: own.unwrap_or(palette.body.size) * scale, ..base_font.clone() };
+        let chosen = std::iter::successors(Some(id), |&c| ui.parent(c)).any(|c| ui.control(c).is_some_and(|cb| !cb.font().family.is_empty()));
+        if chosen && self.editor_code.is_none() {
+            palette.mono = aylis_core::FontSpec { size: own.unwrap_or(palette.mono.size) * scale, ..base_font };
+        }
+        palette.editor = self.editor_code.clone();
+        self.dress(&mut palette, theme, self.rendered_heights(ui, id));
+        let text = self.markdown_with(|path| ui.services().resources.as_ref()?.read(path));
+        let sizes = self.image_sizes.borrow().clone();
+        let font_key = format!("{:?}{:?}{}{}{:?}{:?}{:?}{:?}", palette.body, palette.mono, theme.name, self.lang, palette.options, palette.spans, palette.link_look, palette.code);
+        let key = hash(&text, palette.body.size, &font_key) ^ (sizes.len() as u64) << 7;
+        let blocks = parse(&text);
+        let mut measure = |s: &str, style: &TextStyle| ui.measure_text(s, style).width;
+        let mut images = |url: &str| sizes.get(&resolve(&self.source, url)).copied();
+        let layout = Layout::build_in(&blocks, inner, &palette, &self.lang, &mut measure, &mut images);
+        (key, layout)
+    }
+
+    /// Guarda as áreas dos blocos desenhados pelo app; devolve se mudaram.
+    fn store_slots(&self, layout: &Layout, heights: &[f32]) -> bool {
+        let slots = layout.slots();
+        let mut stored = self.slots.borrow_mut();
+        if stored.0 == slots {
+            return false;
+        }
+        *stored = (slots, heights.to_vec());
+        true
+    }
+
+    /// Antes da pintura (o texto mudou, o tamanho mudou): monta o texto pelo `Ui` para pôr os
+    /// componentes dos blocos que o app desenha no lugar e, com o texto novo, avisa cada bloco
+    /// dessas linguagens pelo `on_code_block` (`[linguagem, código, número]`).
+    fn prepare(&mut self, ctx: &mut EventCtx<'_>, announce: bool) {
+        if self.code_renderers.trim().is_empty() {
+            return;
+        }
+        let inner = self.inner().width;
+        if inner <= 0.0 {
+            return;
+        }
+        let (key, layout) = self.build_with_ui(ctx.ui, ctx.id, inner);
+        let heights = self.rendered_heights(ctx.ui, ctx.id);
+        if self.store_slots(&layout, &heights) {
+            ctx.ui.invalidate_form(ctx.id);
+        }
+        if announce && key != self.announced {
+            self.announced = key;
+            let renderers = names(&self.code_renderers);
+            for b in layout.code_blocks.iter().filter(|b| renderers.iter().any(|r| r.eq_ignore_ascii_case(&b.lang))) {
+                ctx.fire("on_code_block", EventArgs::List(vec![b.lang.clone(), b.text.clone(), b.index.to_string()]));
+            }
+        }
     }
 
     /// A barra de rolagem: o topo e a altura do polegar (coordenadas do controle) e o máximo da
@@ -255,6 +533,13 @@ impl Markdown {
         self.scroll.set(((y - grab - inner.y) / room).clamp(0.0, 1.0) * max);
     }
 
+    /// Rolou: os componentes dos blocos que o app desenha vão junto (um layout novo).
+    fn scrolled(&self, ctx: &mut EventCtx<'_>) {
+        if !self.slots.borrow().0.is_empty() {
+            ctx.ui.invalidate_form(ctx.id);
+        }
+    }
+
     /// A imagem do caminho `url` do texto (relativo à página), a mesma de quadro a quadro.
     fn image(&self, ctx: &PaintCtx<'_>, url: &str) -> Option<Image> {
         let path = resolve(&self.source, url);
@@ -270,17 +555,61 @@ impl Markdown {
     fn tab_at(&self, p: PointF) -> Option<String> {
         let cache = self.cache.borrow();
         let (_, _, layout) = cache.as_ref()?;
-        let inner = self.inner();
-        layout.tab_at(PointF::new(p.x - inner.x, p.y - inner.y + self.scroll.get())).map(str::to_string)
+        layout.tab_at(self.content_point(p)).map(str::to_string)
+    }
+
+    /// O botão de texto de um bloco de código no ponto (coordenadas do controle).
+    fn action_at(&self, p: PointF) -> Option<String> {
+        let cache = self.cache.borrow();
+        let (_, _, layout) = cache.as_ref()?;
+        layout.action_at(self.content_point(p)).map(str::to_string)
     }
 
     /// O link no ponto (coordenadas do controle).
     fn link_at(&self, p: PointF) -> Option<String> {
         let cache = self.cache.borrow();
         let (_, _, layout) = cache.as_ref()?;
-        let inner = self.inner();
-        let at = PointF::new(p.x - inner.x, p.y - inner.y + self.scroll.get());
-        layout.link_at(at).map(str::to_string)
+        layout.link_at(self.content_point(p)).map(str::to_string)
+    }
+
+    /// Um botão de texto de um bloco: abre ou recolhe (`open:3`, `close:3`), mostra a prévia
+    /// ou o código (`view:3`, `raw:3`); grava no `code_open`/`code_raw` e avisa o app.
+    fn toggle(&mut self, ctx: &mut EventCtx<'_>, action: &str) {
+        let Some((what, n)) = action.split_once(':') else { return };
+        let Ok(n) = n.parse::<usize>() else { return };
+        let (list, on) = match what {
+            "open" => (&mut self.code_open, true),
+            "close" => (&mut self.code_open, false),
+            "raw" => (&mut self.code_raw, true),
+            "view" => (&mut self.code_raw, false),
+            _ => return,
+        };
+        let mut set: Vec<usize> = numbers(list).into_iter().filter(|&k| k != n).collect();
+        if on {
+            set.push(n);
+        }
+        set.sort_unstable();
+        *list = set.iter().map(usize::to_string).collect::<Vec<_>>().join(";");
+        self.cache.replace(None);
+        self.selection.set(None);
+        ctx.fire("on_code_toggle", EventArgs::Text(action.to_string()));
+        // A altura mudou: quem mede pelo conteúdo (`auto_size`) e os componentes dos blocos.
+        ctx.ui.invalidate_form(ctx.id);
+        ctx.repaint();
+    }
+
+    /// O mouse passou para outro link (ou saiu de um): `on_link_hover` com o endereço e o
+    /// retângulo (`[endereço, x, y, largura, altura]`, nas coordenadas do controle), ou vazio.
+    fn hover_link(&mut self, ctx: &mut EventCtx<'_>, link: Option<(String, RectF)>) {
+        if link.as_ref().map(|(u, _)| u) == self.hovered_link.as_ref().map(|(u, _)| u) && link.as_ref().map(|(_, r)| r) == self.hovered_link.as_ref().map(|(_, r)| r) {
+            return;
+        }
+        self.hovered_link = link.clone();
+        let args = match link {
+            Some((url, r)) => vec![url, r.x.to_string(), r.y.to_string(), r.width.to_string(), r.height.to_string()],
+            None => Vec::new(),
+        };
+        ctx.fire("on_link_hover", EventArgs::List(args));
     }
 }
 
@@ -311,12 +640,73 @@ impl Component for Markdown {
         source: String => "Data",
         anchor: String => "Data",
         highlight: String => "Data",
+        highlight_mode: HighlightMode => "Behavior",
+        selectable: bool => "Behavior",
+        spans: String as List => "Behavior",
         font_size: f32 => "Appearance",
         editor_look: bool => "Appearance",
         code_theme: String => "Appearance",
-        code_language: String => "Appearance";
-        events: on_link: String;
+        code_language: String => "Appearance",
+        code_header: bool => "Appearance",
+        code_max_height: f32 => "Appearance",
+        code_previews: bool => "Appearance",
+        code_scroll: bool => "Appearance",
+        code_open: String as NumberList => "Data",
+        code_raw: String as NumberList => "Data",
+        code_renderers: String as List => "Behavior";
+        events: on_link: String, on_link_hover: Vec<String>, on_span_click: Vec<String>, on_code_toggle: String, on_code_block: Vec<String>;
         on_set: sync
+    }
+
+    fn methods(&self) -> &'static [MethodInfo] {
+        const METHODS: &[MethodInfo] = &[
+            MethodInfo::new("link_at_point", &[PropKind::Float, PropKind::Float], Some(PropKind::Record(&LINK_AT_POINT))).params(&["x", "y"]),
+            MethodInfo::new("set_code_renderer", &[PropKind::String, PropKind::Bool], None).params(&["language", "on"]),
+        ];
+        METHODS
+    }
+
+    fn invoke(&mut self, ctx: &mut EventCtx<'_>, method: &str, args: &[PropValue]) -> Result<PropValue, String> {
+        let float = |i: usize| args.get(i).and_then(|v| v.to_f64().ok()).unwrap_or(0.0) as f32;
+        match method {
+            "link_at_point" => Ok(PropValue::String(match self.link_at_point(PointF::new(float(0), float(1))) {
+                Some((url, r)) => format!("{{\"url\":{},\"x\":{},\"y\":{},\"width\":{},\"height\":{}}}", json_string(&url), r.x, r.y, r.width, r.height),
+                None => "null".into(),
+            })),
+            "set_code_renderer" => {
+                let language = args.first().and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+                let on = args.get(1).and_then(|v| v.to_bool().ok()).unwrap_or(true);
+                self.set_code_renderer(&language, on);
+                self.prepare(ctx, true);
+                ctx.repaint();
+                Ok(PropValue::Null)
+            }
+            _ => Err(format!("Markdown não tem o método '{method}'")),
+        }
+    }
+
+    fn layout_hooks(&self) -> Option<&dyn aylis_core::LayoutHooks> {
+        Some(self)
+    }
+
+    /// O texto (ou as linguagens desenhadas pelo app) mudou por nome: os componentes dos blocos
+    /// vão para o lugar novo, e o app é avisado de cada bloco a desenhar.
+    fn property_changed(&mut self, ctx: &mut EventCtx<'_>, name: &str) {
+        if matches!(name, "text" | "source" | "code_renderers" | "font_size" | "code_open" | "code_raw" | "code_header" | "code_max_height" | "code_previews") {
+            self.prepare(ctx, true);
+        }
+    }
+
+    fn resized(&mut self, ctx: &mut EventCtx<'_>) {
+        self.prepare(ctx, false);
+    }
+
+    /// O foco saiu: a seleção (e o menu Copiar) sai junto, como num campo de texto.
+    fn focus_exit(&mut self, ctx: &mut EventCtx<'_>) {
+        self.selecting = false;
+        if self.selection.take().is_some() || self.menu.take().is_some() {
+            ctx.repaint();
+        }
     }
 
     fn paint(&self, canvas: &mut dyn Canvas, ctx: &PaintCtx<'_>) {
@@ -334,8 +724,13 @@ impl Component for Markdown {
             palette.mono = mono;
         }
         palette.editor = self.editor_code.clone();
+        let rendered = self.rendered_heights(ctx.ui, ctx.id);
+        self.dress(&mut palette, ctx.theme, rendered.clone());
         let text = self.markdown(ctx);
-        let font_key = format!("{}{}{:?}{:?}", palette.body.family, palette.body.italic, palette.body.weight, palette.editor);
+        let font_key = format!(
+            "{}{}{:?}{:?}{:?}{:?}{:?}{:?}",
+            palette.body.family, palette.body.italic, palette.body.weight, palette.editor, palette.options, palette.spans, palette.link_look, palette.code
+        );
         let key = hash(&text, palette.body.size, &format!("{}{font_key}{}", ctx.theme.name, self.lang)) ^ (palette.text.r as u64) << 1;
         let stale = self.cache.borrow().as_ref().is_none_or(|(k, w, _)| *k != key || (*w - inner.width).abs() > 0.5);
         // Uma imagem que ainda carrega (no navegador, a decodificação é assíncrona): o layout
@@ -348,8 +743,12 @@ impl Component for Markdown {
             let mut images = |url: &str| -> Option<SizeF> {
                 let image = self.image(ctx, url)?;
                 let size = shared.borrow_mut().image_size(&image);
-                if size.is_none() {
-                    loading.set(true);
+                match size {
+                    // Para o `auto_size`, que mede sem o canvas.
+                    Some(s) => {
+                        self.image_sizes.borrow_mut().insert(resolve(&self.source, url), s);
+                    }
+                    None => loading.set(true),
                 }
                 size
             };
@@ -359,6 +758,7 @@ impl Component for Markdown {
             if self.cache.borrow().as_ref().is_none_or(|(_, _, old)| old.items.len() != layout.items.len() || old.items.iter().zip(&layout.items).any(|(a, b)| a.rect() != b.rect())) {
                 self.selection.set(None);
             }
+            self.store_slots(&layout, &rendered);
             self.cache.replace(Some((key, inner.width, layout)));
         }
         let cache = self.cache.borrow();
@@ -375,14 +775,14 @@ impl Component for Markdown {
             }
             *self.anchored.borrow_mut() = wanted;
         }
+        let needles = needles(&self.highlight, self.highlight_mode);
         // O `highlight`: rola até a primeira ocorrência uma vez (quando o texto ou o destaque
         // mudam), se nenhum título foi pedido.
-        let wanted = (key, self.highlight.clone());
+        let wanted = (key, format!("{}{:?}", self.highlight, self.highlight_mode));
         if *self.highlighted.borrow() != wanted {
-            let needle = fold(self.highlight.trim());
-            if self.anchor.is_empty() && !needle.is_empty() {
+            if self.anchor.is_empty() && !needles.is_empty() {
                 let first = layout.items.iter().find_map(|i| match i {
-                    Item::Text { rect, text, .. } if !occurrences(text, &needle).is_empty() => Some(rect.y),
+                    Item::Text { rect, text, .. } if !find_all(text, &needles, self.highlight_mode).is_empty() => Some(rect.y),
                     _ => None,
                 });
                 if let Some(y) = first {
@@ -399,52 +799,44 @@ impl Component for Markdown {
         canvas.translate(inner.x, inner.y - self.scroll.get());
         let visible = RectF::new(0.0, self.scroll.get(), inner.width, inner.height);
         let selection = self.selection.get().filter(|(a, b)| a != b).map(|(a, b)| if a <= b { (a, b) } else { (b, a) });
-        let selected = Brush::Solid(ctx.theme.color("primary").with_opacity(0.28));
-        let found = Brush::Solid(ctx.theme.color("warning").with_opacity(0.4));
-        let needle = fold(self.highlight.trim());
+        let found_look = SpanLook::from_theme(ctx.theme, "Markdown", self.base.style(), "highlight");
+        let look = ItemLook {
+            selected: Brush::Solid(ctx.theme.color("primary").with_opacity(0.28)),
+            found: Brush::Solid(found_look.fill.unwrap_or_else(|| ctx.theme.color("warning").with_opacity(0.4))),
+            found_look,
+            needles,
+            mode: self.highlight_mode,
+            selection,
+            visible,
+        };
+        let copied_now = self.copied_at.filter(|(_, t)| ctx.time < t + COPIED_FOR).map(|(n, _)| n);
+        let mut block = 0usize;
         for (n, item) in layout.items.iter().enumerate() {
-            // O trecho com fundo próprio (o `código` no meio do texto): o fundo vem antes, senão
-            // cobriria a seleção.
-            let own_background = matches!(item, Item::Text { background: Some(_), .. }) && item.rect().bottom() >= visible.y && item.rect().y <= visible.bottom();
-            if let (true, Item::Text { rect, background: Some(bg), .. }) = (own_background, item) {
-                canvas.fill_rect(rect.inflate(1.0), 3.0, &Brush::Solid(*bg));
+            // A parte de um bloco de código que rola de lado ou recolhe: recortada na `view`
+            // dele, deslocada pela rolagem.
+            while block < layout.code_blocks.len() && layout.code_blocks[block].items.end <= n {
+                block += 1;
             }
-            // A seleção, por baixo do texto: do caractere inicial ao final de cada trecho.
-            if let (Some((from, to)), Item::Text { rect, text, style, .. }) = (selection, item) {
-                if n >= from.item && n <= to.item && rect.bottom() >= visible.y && rect.y <= visible.bottom() {
-                    let len = text.chars().count();
-                    let (start, end) = (if n == from.item { from.ch } else { 0 }, if n == to.item { to.ch.min(len) } else { len });
-                    let x_of = |canvas: &mut dyn Canvas, c: usize| if c == 0 { 0.0 } else { canvas.measure_text(&text.chars().take(c).collect::<String>(), style).width };
-                    let (x0, x1) = (x_of(canvas, start), x_of(canvas, end));
-                    // Um trecho inteiro no meio da seleção sem largura (fim de linha): uma marca.
-                    let x1 = if x1 <= x0 && n != to.item { x0 + 4.0 } else { x1 };
-                    if x1 > x0 {
-                        canvas.fill_rect(RectF::new(rect.x + x0, rect.y, x1 - x0, rect.height), 2.0, &selected);
-                    }
-                }
+            let part = layout.code_blocks.get(block).filter(|b| b.items.contains(&n));
+            if let Some(b) = part {
+                canvas.save();
+                canvas.clip_rect(b.view);
+                canvas.translate(-self.hscroll.get(&b.index).copied().unwrap_or(0.0), 0.0);
             }
-            // O `highlight`: cada ocorrência no trecho, também por baixo do texto.
-            if let (false, Item::Text { rect, text, style, .. }) = (needle.is_empty(), item) {
-                if rect.bottom() >= visible.y && rect.y <= visible.bottom() {
-                    for (start, end) in occurrences(text, &needle) {
-                        let x_of = |canvas: &mut dyn Canvas, c: usize| if c == 0 { 0.0 } else { canvas.measure_text(&text.chars().take(c).collect::<String>(), style).width };
-                        let (x0, x1) = (x_of(canvas, start), x_of(canvas, end));
-                        canvas.fill_rect(RectF::new(rect.x + x0 - 1.0, rect.y, x1 - x0 + 2.0, rect.height), 2.0, &found);
-                    }
-                }
+            self.paint_item(canvas, ctx, n, item, &look, copied_now);
+            if part.is_some() {
+                canvas.restore();
             }
-            if let Item::Copy { rect, .. } = item {
-                draw_copy(canvas, ctx, *rect, self.copy_hover == Some(n), self.copied == Some(n));
-                continue;
+        }
+        // A barra de lado dos blocos que rolam.
+        for b in &layout.code_blocks {
+            let overflow = b.content_width - b.view.width;
+            if overflow > 0.5 && b.view.bottom() >= visible.y && b.view.y <= visible.bottom() {
+                let at = self.hscroll.get(&b.index).copied().unwrap_or(0.0).clamp(0.0, overflow);
+                let w = (b.view.width * b.view.width / b.content_width).max(24.0);
+                let x = b.view.x + (b.view.width - w) * (at / overflow);
+                canvas.fill_rect(RectF::new(x, b.view.bottom() - 4.0, w, 3.0), 1.5, &Brush::Solid(ctx.theme.color("text_muted").with_opacity(0.4)));
             }
-            if own_background {
-                // Só o texto, por cima da seleção.
-                if let Item::Text { rect, text, style, .. } = item {
-                    canvas.draw_text(text, *rect, style);
-                }
-                continue;
-            }
-            draw_item(canvas, ctx, item, visible, &|url| self.image(ctx, url));
         }
         canvas.restore();
         // O menu do botão direito.
@@ -465,6 +857,10 @@ impl Component for Markdown {
             let alpha = if self.bar_drag.is_some() { 0.7 } else { 0.4 };
             canvas.fill_rect(r, 1.5, &Brush::Solid(ctx.theme.color("text_muted").with_opacity(alpha)));
         }
+        // O "Copiado!" da faixa volta a "Copiar" sozinho.
+        if let Some((_, t)) = self.copied_at.filter(|(_, t)| ctx.time < t + COPIED_FOR) {
+            ctx.request_frame_at(t + COPIED_FOR);
+        }
         // Imagem carregando: confere de novo 20 vezes por segundo (antes, a cada atualização do
         // monitor), por até 10 s.
         if loading.get() && self.image_waits.get() < 200 {
@@ -477,10 +873,29 @@ impl Component for Markdown {
     }
 
     fn wheel(&mut self, ctx: &mut EventCtx<'_>, event: &WheelEvent) {
+        // A roda de lado (ou com Shift) sobre um bloco que rola de lado: rola o bloco.
+        if self.code_scroll {
+            let sideways = if event.delta.x != 0.0 { event.delta.x } else if event.modifiers.shift { event.delta.y } else { 0.0 };
+            if sideways != 0.0 {
+                let at = self.content_point(event.position);
+                let target = self.cache.borrow().as_ref().and_then(|(_, _, l)| l.code_blocks.iter().find(|b| b.view.contains(at)).map(|b| (b.index, (b.content_width - b.view.width).max(0.0))));
+                if let Some((index, overflow)) = target.filter(|(_, o)| *o > 0.0) {
+                    let now = self.hscroll.get(&index).copied().unwrap_or(0.0);
+                    let next = (now - sideways).clamp(0.0, overflow);
+                    if next != now {
+                        self.hscroll.insert(index, next);
+                        ctx.repaint();
+                    }
+                    ctx.set_handled();
+                    return;
+                }
+            }
+        }
         let max = (self.content_height.get() - self.inner().height).max(0.0);
         let next = (self.scroll.get() - event.delta.y).clamp(0.0, max);
         if next != self.scroll.get() {
             self.scroll.set(next);
+            self.scrolled(ctx);
             ctx.repaint();
             ctx.set_handled();
         }
@@ -506,10 +921,14 @@ impl Component for Markdown {
                 let grab = if event.position.y >= top && event.position.y <= top + h { event.position.y - top } else { h / 2.0 };
                 self.bar_drag = Some(grab);
                 self.drag_bar(event.position.y);
+                self.scrolled(ctx);
                 ctx.repaint();
                 ctx.set_handled();
                 return;
             }
+        }
+        if !self.selectable {
+            return;
         }
         if event.button == PointerButton::Secondary {
             if !self.selected_text().is_empty() {
@@ -524,7 +943,7 @@ impl Component for Markdown {
             return;
         }
         let at = self.content_point(event.position);
-        if self.cache.borrow().as_ref().is_some_and(|(_, _, l)| l.copy_at(at).is_some()) {
+        if self.cache.borrow().as_ref().is_some_and(|(_, _, l)| l.copy_at(at).is_some() || l.action_at(at).is_some()) {
             return;
         }
         let Some(pos) = self.text_pos(ctx.ui, event.position) else { return };
@@ -547,6 +966,7 @@ impl Component for Markdown {
     fn pointer_move(&mut self, ctx: &mut EventCtx<'_>, event: &PointerEvent) {
         if self.bar_drag.is_some() {
             self.drag_bar(event.position.y);
+            self.scrolled(ctx);
             ctx.repaint();
             return;
         }
@@ -559,6 +979,7 @@ impl Component for Markdown {
             let over = if event.position.y < inner.y { event.position.y - inner.y } else if event.position.y > inner.bottom() { event.position.y - inner.bottom() } else { 0.0 };
             if over != 0.0 {
                 self.scroll.set((self.scroll.get() + over * 0.5).clamp(0.0, max));
+                self.scrolled(ctx);
             }
             if self.dragged {
                 if let (Some(pos), Some((anchor, _))) = (self.text_pos(ctx.ui, event.position), self.selection.get()) {
@@ -577,27 +998,47 @@ impl Component for Markdown {
             self.copy_hover = copy;
             ctx.repaint();
         }
-        let over_text = self.cache.borrow().as_ref().is_some_and(|(_, _, l)| l.items.iter().any(|i| matches!(i, Item::Text { rect, .. } if rect.contains(at))));
-        let cursor = if copy.is_some() || self.link_at(event.position).is_some() || self.tab_at(event.position).is_some() {
+        let link = self.link_at_point(event.position);
+        self.hover_link(ctx, link.clone());
+        let over_text = self.selectable
+            && self.cache.borrow().as_ref().is_some_and(|(_, _, l)| {
+                let at = self.text_point(l, event.position);
+                l.items.iter().any(|i| matches!(i, Item::Text { rect, .. } if rect.contains(at)))
+            });
+        // Um cursor no controle que não foi o `Markdown` que pôs é o do form (ou o app trocou):
+        // fora do texto e dos links, volta a ele.
+        if self.applied_cursor != Some(self.base.cursor()) {
+            self.declared_cursor = self.base.cursor();
+        }
+        let cursor = if copy.is_some() || link.is_some() || self.tab_at(event.position).is_some() || self.action_at(event.position).is_some() {
             CursorShape::Pointer
         } else if over_text {
             CursorShape::Text
         } else {
-            CursorShape::Default
+            self.declared_cursor
         };
         if self.base.cursor() != cursor {
             self.base.set_cursor(cursor);
         }
+        self.applied_cursor = Some(cursor);
     }
 
     fn pointer_leave(&mut self, ctx: &mut EventCtx<'_>) {
+        // O mouse saiu: o `cursor` do controle volta a ser o declarado.
+        if self.applied_cursor.take().is_some_and(|c| c == self.base.cursor()) {
+            self.base.set_cursor(self.declared_cursor);
+        }
         if self.copy_hover.take().is_some() {
             self.copied = None;
             ctx.repaint();
         }
+        self.hover_link(ctx, None);
     }
 
     fn key_down(&mut self, ctx: &mut EventCtx<'_>, event: &KeyEvent) {
+        if !self.selectable {
+            return;
+        }
         let ctrl = event.modifiers.ctrl || event.modifiers.meta;
         match event.key {
             Key::Char('c') | Key::Char('C') if ctrl => {
@@ -632,18 +1073,29 @@ impl Component for Markdown {
         if selecting && self.dragged {
             return;
         }
-        // O botão Copiar de um bloco de código.
+        // O botão Copiar de um bloco de código (o da faixa mostra "Copiado!" por 2 s).
         let at = self.content_point(event.position);
-        let copy = self.cache.borrow().as_ref().and_then(|(_, _, l)| l.copy_at(at).map(|(n, t)| (n, t.to_string())));
-        if let Some((n, code)) = copy {
+        let copy = self.cache.borrow().as_ref().and_then(|(_, _, l)| {
+            l.copy_at(at).map(|(n, t)| (n, t.to_string(), matches!(l.items[n], Item::Copy { header: true, .. })))
+        });
+        if let Some((n, code, header)) = copy {
             if event.button == PointerButton::Primary {
                 Self::copy_text(ctx, &code);
-                self.copied = Some(n);
+                if header {
+                    self.copied_at = Some((n, ctx.ui.time()));
+                } else {
+                    self.copied = Some(n);
+                }
                 ctx.repaint();
             }
             return;
         }
         if event.button != PointerButton::Primary {
+            return;
+        }
+        // Expandir, recolher, ver a prévia ou o código.
+        if let Some(action) = self.action_at(event.position) {
+            self.toggle(ctx, &action);
             return;
         }
         // Uma aba de código: a linguagem dela passa a valer para todos os grupos.
@@ -654,7 +1106,241 @@ impl Component for Markdown {
             return;
         }
         if let Some(url) = self.link_at(event.position) {
-            ctx.fire("on_link", EventArgs::Text(url));
+            // O trecho com estilo (`mention:42`): o esquema e o valor, no `on_span_click`.
+            let span = names(&self.spans).into_iter().find_map(|s| {
+                let (scheme, value) = url.split_once(':')?;
+                scheme.eq_ignore_ascii_case(&s).then(|| (s, value.to_string()))
+            });
+            match span {
+                Some((scheme, value)) => ctx.fire("on_span_click", EventArgs::List(vec![scheme, value])),
+                None => ctx.fire("on_link", EventArgs::Text(url)),
+            }
+        }
+    }
+}
+
+impl aylis_core::LayoutHooks for Markdown {
+    /// `auto_size`: a altura do texto montado como na pintura (a mesma paleta e fonte, medido
+    /// pelo `Ui`) na largura de dentro, mais o padding. Guardada pelo texto e pela largura.
+    fn auto_height(&self, ui: &Ui, id: aylis_core::ComponentId, width: f32) -> Option<f32> {
+        if !self.base.auto_size() {
+            return None;
+        }
+        let padding = self.base.padding();
+        let inner = (width - padding.horizontal()).max(0.0);
+        if inner <= 0.0 {
+            return Some(padding.vertical());
+        }
+        let text = self.markdown_with(|path| ui.services().resources.as_ref()?.read(path));
+        // A chave sem montar: o texto, a fonte e as opções (a mesma do `build_with_ui`).
+        let theme = ui.theme_of(id);
+        let probe = format!(
+            "{:?}{:?}{}{}{}{:?}{}{}{}{}{}{}{:?}{:?}",
+            ui.font_of(id),
+            self.base.font().size,
+            self.base.text_scale(),
+            theme.name,
+            self.lang,
+            self.editor_code,
+            self.code_header,
+            self.code_max_height,
+            self.code_previews,
+            self.code_open,
+            self.code_raw,
+            self.code_renderers,
+            self.rendered_heights(ui, id),
+            (self.spans.as_str(), self.font_size, self.image_sizes.borrow().len()),
+        );
+        let key = hash(&text, inner, &probe);
+        if let Some((k, w, h)) = *self.measured.borrow() {
+            if k == key && (w - inner).abs() <= 0.5 {
+                return Some(h + padding.vertical());
+            }
+        }
+        let (_, layout) = self.build_with_ui(ui, id, inner);
+        self.measured.replace(Some((key, inner, layout.height)));
+        Some(layout.height + padding.vertical())
+    }
+
+    /// Os componentes filhos (soltos) vão nas áreas dos blocos que o app desenha, na ordem,
+    /// com a altura deles; o que sobra fica sem tamanho. Sem `code_renderers`, os filhos ficam
+    /// onde estão (`None`).
+    fn arrange(&self, area: RectF, children: &[ArrangeItem]) -> Option<Vec<RectF>> {
+        if self.code_renderers.trim().is_empty() {
+            return None;
+        }
+        let (slots, heights) = &*self.slots.borrow();
+        let scroll = self.scroll.get();
+        // Um componente que mudou de altura desde a montagem empurra os blocos de baixo (a
+        // pintura monta de novo com a altura nova; o lugar já sai certo agora).
+        let mut shift = 0.0;
+        Some(
+            children
+                .iter()
+                .enumerate()
+                .map(|(k, child)| match slots.get(k) {
+                    Some(slot) => {
+                        let r = RectF::new(area.x + slot.x, area.y + slot.y + shift - scroll, slot.width, child.size.height);
+                        shift += child.size.height - heights.get(k).copied().unwrap_or(child.size.height);
+                        r
+                    }
+                    None => RectF::new(area.x, area.y, 0.0, 0.0),
+                })
+                .collect(),
+        )
+    }
+}
+
+/// O que a pintura de cada trecho usa (igual para todos).
+struct ItemLook {
+    selected: Brush,
+    found: Brush,
+    found_look: SpanLook,
+    needles: Vec<Vec<char>>,
+    mode: HighlightMode,
+    selection: Option<(TextPos, TextPos)>,
+    visible: RectF,
+}
+
+impl Markdown {
+    /// Pinta um trecho do layout (já nas coordenadas do conteúdo): o fundo próprio, a seleção
+    /// e o `highlight` por baixo, e o trecho.
+    fn paint_item(&self, canvas: &mut dyn Canvas, ctx: &PaintCtx<'_>, n: usize, item: &Item, look: &ItemLook, copied_now: Option<usize>) {
+        let visible = look.visible;
+        // O trecho com fundo próprio (o `código` no meio do texto): o fundo vem antes, senão
+        // cobriria a seleção.
+        let own_background = matches!(item, Item::Text { background: Some(_), .. }) && item.rect().bottom() >= visible.y && item.rect().y <= visible.bottom();
+        if let (true, Item::Text { rect, background: Some(bg), .. }) = (own_background, item) {
+            canvas.fill_rect(rect.inflate(1.0), 3.0, &Brush::Solid(*bg));
+        }
+        // A seleção, por baixo do texto: do caractere inicial ao final de cada trecho.
+        if let (Some((from, to)), Item::Text { rect, text, style, .. }) = (look.selection, item) {
+            if n >= from.item && n <= to.item && rect.bottom() >= visible.y && rect.y <= visible.bottom() {
+                let len = text.chars().count();
+                let (start, end) = (if n == from.item { from.ch } else { 0 }, if n == to.item { to.ch.min(len) } else { len });
+                let (x0, x1) = (x_of(canvas, text, style, start), x_of(canvas, text, style, end));
+                // Um trecho inteiro no meio da seleção sem largura (fim de linha): uma marca.
+                let x1 = if x1 <= x0 && n != to.item { x0 + 4.0 } else { x1 };
+                if x1 > x0 {
+                    canvas.fill_rect(RectF::new(rect.x + x0, rect.y, x1 - x0, rect.height), 2.0, &look.selected);
+                }
+            }
+        }
+        // O `highlight`: cada ocorrência no trecho, também por baixo do texto (com o texto, o
+        // peso ou o itálico do estilo `Markdown.highlight`, o pedaço é desenhado com eles).
+        let mut found = Vec::new();
+        if let (false, Item::Text { rect, text, style, .. }) = (look.needles.is_empty(), item) {
+            if rect.bottom() >= visible.y && rect.y <= visible.bottom() {
+                found = find_all(text, &look.needles, look.mode);
+                for &(start, end) in &found {
+                    let (x0, x1) = (x_of(canvas, text, style, start), x_of(canvas, text, style, end));
+                    canvas.fill_rect(RectF::new(rect.x + x0 - 1.0, rect.y, x1 - x0 + 2.0, rect.height), 2.0, &look.found);
+                }
+            }
+        }
+        let styled_found = !found.is_empty() && (look.found_look.text.is_some() || look.found_look.weight.is_some() || look.found_look.italic.is_some());
+        if styled_found {
+            if let Item::Text { rect, text, style, .. } = item {
+                draw_pieces(canvas, text, *rect, style, &found, &look.found_look);
+                return;
+            }
+        }
+        match item {
+            Item::Copy { rect, header: true, .. } => {
+                draw_header_copy(canvas, ctx, *rect, self.copy_hover == Some(n), copied_now == Some(n));
+                return;
+            }
+            Item::Copy { rect, .. } => {
+                draw_copy(canvas, ctx, *rect, self.copy_hover == Some(n), self.copied == Some(n));
+                return;
+            }
+            _ => {}
+        }
+        if own_background {
+            // Só o texto, por cima da seleção.
+            if let Item::Text { rect, text, style, .. } = item {
+                canvas.draw_text(text, *rect, style);
+            }
+            return;
+        }
+        draw_item(canvas, ctx, item, visible, &|url| self.image(ctx, url));
+    }
+}
+
+/// A largura dos `c` primeiros caracteres de `text`.
+fn x_of(canvas: &mut dyn Canvas, text: &str, style: &TextStyle, c: usize) -> f32 {
+    if c == 0 { 0.0 } else { canvas.measure_text(&text.chars().take(c).collect::<String>(), style).width }
+}
+
+/// O trecho desenhado em pedaços: os achados (`found`) com o estilo `Markdown.highlight` e o
+/// resto como é.
+fn draw_pieces(canvas: &mut dyn Canvas, text: &str, rect: RectF, style: &TextStyle, found: &[(usize, usize)], look: &SpanLook) {
+    let chars: Vec<char> = text.chars().collect();
+    let mut marked = style.clone();
+    look.apply_to(&mut marked);
+    let mut cuts: Vec<(usize, usize, bool)> = Vec::new();
+    let mut at = 0;
+    for &(s, e) in found {
+        if s > at {
+            cuts.push((at, s, false));
+        }
+        cuts.push((s, e, true));
+        at = e;
+    }
+    if at < chars.len() {
+        cuts.push((at, chars.len(), false));
+    }
+    for (s, e, mark) in cuts {
+        let piece: String = chars[s..e].iter().collect();
+        let x = x_of(canvas, text, style, s);
+        let st = if mark { &marked } else { style };
+        let w = canvas.measure_text(&piece, st).width;
+        canvas.draw_text(&piece, RectF::new(rect.x + x, rect.y, w + 1.0, rect.height), st);
+    }
+}
+
+impl SpanLook {
+    /// O texto com a cor, o peso e o itálico do estilo.
+    fn apply_to(&self, style: &mut TextStyle) {
+        if let Some(c) = self.text {
+            style.color = c;
+        }
+        if let Some(w) = self.weight {
+            style.font.weight = w;
+        }
+        if let Some(i) = self.italic {
+            style.font.italic = i;
+        }
+    }
+}
+
+/// Os termos do `highlight` já em [`fold`]: a frase inteira ou, em `Words`, cada termo (sem
+/// acento).
+fn needles(highlight: &str, mode: HighlightMode) -> Vec<Vec<char>> {
+    match mode {
+        HighlightMode::Phrase => Some(fold(highlight.trim())).filter(|n| !n.is_empty()).into_iter().collect(),
+        HighlightMode::Words => highlight.split_whitespace().map(fold_accents).filter(|n| !n.is_empty()).collect(),
+    }
+}
+
+/// As ocorrências dos termos em `text`: a frase ([`occurrences`]) ou cada termo sem diferença
+/// de acentos, juntas e em ordem, sem sobrepor.
+fn find_all(text: &str, needles: &[Vec<char>], mode: HighlightMode) -> Vec<(usize, usize)> {
+    match mode {
+        HighlightMode::Phrase => needles.first().map(|n| occurrences(text, n)).unwrap_or_default(),
+        HighlightMode::Words => {
+            let hay = fold_accents(text);
+            let mut found: Vec<(usize, usize)> = needles.iter().flat_map(|n| occurrences_in(&hay, n)).collect();
+            found.sort_unstable();
+            // Os que se sobrepõem viram um só.
+            let mut merged: Vec<(usize, usize)> = Vec::new();
+            for (s, e) in found {
+                match merged.last_mut() {
+                    Some(last) if s <= last.1 => last.1 = last.1.max(e),
+                    _ => merged.push((s, e)),
+                }
+            }
+            merged
         }
     }
 }
@@ -665,10 +1351,33 @@ fn fold(text: &str) -> Vec<char> {
     text.chars().map(|c| c.to_lowercase().next().unwrap_or(c)).collect()
 }
 
+/// Como [`fold`], sem os acentos (`ação` → `acao`), ainda um caractere por caractere.
+fn fold_accents(text: &str) -> Vec<char> {
+    fold(text).into_iter().map(strip_accent).collect()
+}
+
+/// A letra sem o acento (as do português, do espanhol, do francês e do alemão).
+fn strip_accent(c: char) -> char {
+    match c {
+        'á' | 'à' | 'â' | 'ã' | 'ä' | 'å' => 'a',
+        'é' | 'è' | 'ê' | 'ë' => 'e',
+        'í' | 'ì' | 'î' | 'ï' => 'i',
+        'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 'o',
+        'ú' | 'ù' | 'û' | 'ü' => 'u',
+        'ç' => 'c',
+        'ñ' => 'n',
+        'ý' | 'ÿ' => 'y',
+        c => c,
+    }
+}
+
 /// As ocorrências de `needle` (já em [`fold`]) em `text`, sem diferença de maiúsculas: o
 /// caractere de início e o de fim de cada uma, sem sobrepor.
 fn occurrences(text: &str, needle: &[char]) -> Vec<(usize, usize)> {
-    let hay = fold(text);
+    occurrences_in(&fold(text), needle)
+}
+
+fn occurrences_in(hay: &[char], needle: &[char]) -> Vec<(usize, usize)> {
     let mut found = Vec::new();
     if needle.is_empty() || needle.len() > hay.len() {
         return found;
@@ -717,6 +1426,21 @@ fn draw_copy(canvas: &mut dyn Canvas, ctx: &PaintCtx<'_>, rect: RectF, hover: bo
     canvas.draw_text(&aylis_core::messages::t(if copied { "Copiado" } else { "Copiar" }), rect, &style);
 }
 
+/// O Copiar da faixa do bloco de conversa: só o texto ("Copiado!" por 2 s depois do clique), na
+/// cor do estilo `Markdown.code_header`.
+fn draw_header_copy(canvas: &mut dyn Canvas, ctx: &PaintCtx<'_>, rect: RectF, hover: bool, copied: bool) {
+    let theme = ctx.theme;
+    let look = SpanLook::from_theme(theme, "Markdown", ctx.variant(), "code_header");
+    let base = look.text.unwrap_or_else(|| theme.color("text_muted"));
+    let color = if copied { theme.color("success") } else if hover { theme.color("text") } else { base };
+    let mut font = ctx.font(ctx.style.font.size * 0.85);
+    if let Some(w) = look.weight {
+        font.weight = w;
+    }
+    let style = TextStyle { font, color, h_align: aylis_core::TextAlign::Center, v_align: aylis_core::TextAlign::Center, ..Default::default() };
+    canvas.draw_text(&aylis_core::messages::t(if copied { "Copiado!" } else { "Copiar" }), rect, &style);
+}
+
 fn draw_item(canvas: &mut dyn Canvas, ctx: &PaintCtx<'_>, item: &Item, visible: RectF, image_of: &dyn Fn(&str) -> Option<Image>) {
     let r = item.rect();
     if r.bottom() < visible.y || r.y > visible.bottom() {
@@ -759,6 +1483,17 @@ fn draw_item(canvas: &mut dyn Canvas, ctx: &PaintCtx<'_>, item: &Item, visible: 
         }
         // Desenhado à parte (`draw_copy`), com o estado do mouse.
         Item::Copy { .. } => {}
+        Item::Action { rect, label, .. } => {
+            let mut font = ctx.font(ctx.style.font.size * 0.85);
+            font.weight = aylis_core::FontWeight::SemiBold;
+            let style = TextStyle { font, color: ctx.theme.color("primary"), h_align: aylis_core::TextAlign::Center, v_align: aylis_core::TextAlign::Center, ..Default::default() };
+            canvas.draw_text(label, *rect, &style);
+        }
+        Item::Caption { rect, text, style } => canvas.draw_text(text, *rect, style),
+        Item::Fade { rect, color } => {
+            let stops = vec![GradientStop { offset: 0.0, color: color.with_opacity(0.0) }, GradientStop { offset: 1.0, color: *color }];
+            canvas.fill_rect(*rect, 0.0, &Brush::Linear { start: PointF::new(rect.x, rect.y), end: PointF::new(rect.x, rect.bottom()), stops });
+        }
         Item::Image { rect, url } => {
             if let Some(image) = image_of(url) {
                 if let Some(size) = canvas.image_size(&image) {
@@ -795,7 +1530,7 @@ pub fn register(ui: &mut Ui) {
 
 #[cfg(test)]
 mod tests {
-    use super::{fold, occurrences};
+    use super::{HighlightMode, find_all, fold, needles, occurrences};
 
     #[test]
     fn occurrences_ignore_case_and_count_characters() {
@@ -803,6 +1538,20 @@ mod tests {
         assert_eq!(occurrences("Ação AÇÃO", &fold("ação")), vec![(0, 4), (5, 9)]);
         assert!(occurrences("curto", &fold("mais longo")).is_empty());
         assert!(occurrences("texto", &[]).is_empty());
+    }
+
+    /// No modo `words`, cada termo é achado sozinho, sem diferença de maiúsculas e acentos; no
+    /// `phrase` (o de sempre), só a frase inteira.
+    #[test]
+    fn words_mode_finds_each_term_without_accents() {
+        let text = "A Configuração do relatório e a configuracao NOVA";
+        let words = needles("configuração nova", HighlightMode::Words);
+        let found = find_all(text, &words, HighlightMode::Words);
+        let pieces: Vec<String> = found.iter().map(|&(s, e)| text.chars().skip(s).take(e - s).collect()).collect();
+        assert_eq!(pieces, ["Configuração", "configuracao", "NOVA"]);
+        let phrase = needles("configuração nova", HighlightMode::Phrase);
+        assert!(find_all(text, &phrase, HighlightMode::Phrase).is_empty(), "a frase inteira não aparece");
+        assert_eq!(find_all(text, &needles("configuracao nova", HighlightMode::Phrase), HighlightMode::Phrase).len(), 1);
     }
 }
 

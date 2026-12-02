@@ -948,6 +948,19 @@ impl SvgImage {
         (filled, stroke_only)
     }
 
+    /// As formas que só têm traço (`fill="none"` com `stroke`), nas coordenadas do `viewBox`,
+    /// cada uma com a espessura do traço (o `stroke-width`, já com o `transform` aplicado): o
+    /// ícone de contorno (Lucide, Tabler, Feather).
+    pub fn stroke_outlines(&self) -> Vec<(Path, f32)> {
+        let mut out = Vec::new();
+        for_each_shape(&self.items, &mut |s| {
+            if let (None, Some((_, stroke))) = (&s.fill, &s.stroke) {
+                out.push((s.path.clone(), stroke.width));
+            }
+        });
+        out
+    }
+
     /// A área (nas coordenadas do `viewBox`) das formas do elemento `id` (e dos filhos dele).
     pub fn bounds_of(&self, id: &str) -> Option<RectF> {
         let mut out: Option<RectF> = None;

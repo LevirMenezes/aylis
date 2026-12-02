@@ -65,7 +65,7 @@ Janela. Pinta o fundo com o estilo `Form` do tema.
 
 | Propriedade | No Object Inspector | Tipo | O que faz |
 |---|---|---|---|
-| `position` | Posição | um de: `center`, `screen_center`, `designed`, `default`, `top_left`, `top_right`, `bottom_left`, `bottom_right` | Onde a janela abre: no centro do dono ou da tela, em `left`/`top`, onde o sistema escolher ou num canto do monitor. |
+| `position` | Posição | um de: `center`, `screen_center`, `designed`, `default`, `top_left`, `top_right`, `bottom_left`, `bottom_right`, `main_form_center` | Onde a janela abre: no centro do dono ou da tela, em `left`/`top`, onde o sistema escolher ou num canto do monitor. |
 | `window_state` | Estado da janela | um de: `normal`, `maximized`, `minimized`, `full_screen` | Normal, maximizada, minimizada ou em tela cheia (`full_screen`). No celular e no navegador o form já ocupa a tela toda. |
 | `full_screen_mode` | Modo da tela cheia | um de: `borderless`, `exclusive` | A tela cheia sem bordas (o padrão) ou exclusiva, com o modo de vídeo pedido. |
 | `video_width` | Largura do vídeo | inteiro | A largura em pixels do modo de vídeo da tela cheia exclusiva (0: a atual do monitor). Vale o modo do monitor mais perto da largura, da altura e da taxa pedidas. |
@@ -93,12 +93,12 @@ Janela. Pinta o fundo com o estilo `Form` do tema.
 | `on_gpu_change` | — | — |  |
 | `on_dock` | — | — |  |
 | `on_undock` | — | — |  |
-| `on_files_drop` | — | — |  |
 | `on_view_change` | — | — |  |
 | `on_topmost_lost` | — | — |  |
 | `on_scale_change` | a escala da janela mudou (outro monitor, outra escala no sistema), com a escala nova | — |  |
 | `on_monitor_change` | a janela foi para outro monitor, com o índice dele (o mesmo do `form_monitor` e da propriedade `monitor`) | — |  |
 | `on_resize_end` | o usuário parou de redimensionar a janela (no Windows, ao soltar a borda; fora dele, 300 ms sem tamanho novo) | — |  |
+| `on_visibility_change` | — | — |  |
 
 ## Em código
 

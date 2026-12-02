@@ -297,7 +297,7 @@ pub fn publish(ui: &mut Ui, state: &Shared, ids: &Ids) {
         state.borrow_mut().status = "Pare o programa em execução antes de publicar (Ctrl+F2)".into();
         return;
     }
-    let d = new_dialog(ui, "Publicar", 640.0, 812.0);
+    let d = new_dialog(ui, "Publicar", 640.0, 884.0);
     let _ = ui.set_name(d.form, "frmPublicar");
     let names: Vec<&str> = Target::ALL.iter().map(|t| t.name()).collect();
     let line = field(ui, d.body, "Plataforma");
@@ -324,6 +324,14 @@ pub fn publish(ui: &mut Ui, state: &Shared, ids: &Ids) {
     }
     let tag_prefix = edit(ui, line, &project.publish.tag_prefix);
     let _ = ui.set_prop(tag_prefix, "placeholder", "Client-v; vazio: a última tag, sem o v");
+    // A versão do pacote no Cargo.toml (`publish.version_from_cargo`), pelo `cargo metadata`.
+    let line = field(ui, d.body, "");
+    let from_cargo = ui.add(CheckBox::new("Versão do Cargo.toml"), line);
+    ui.control_mut(from_cargo).unwrap().set_align(Align::Client);
+    let _ = ui.set_prop(from_cargo, "hint", "A versão do pacote do app (ou a do [workspace.package]); com a tag do git ligada, vale a tag");
+    if project.publish.version_from_cargo {
+        let _ = ui.set_prop(from_cargo, "checked", true);
+    }
     let line = field(ui, d.body, "Produto");
     let product_name = edit(ui, line, &project.publish.product_name);
     let _ = ui.set_prop(product_name, "placeholder", "nos detalhes do executável; vazio: o nome do aplicativo");
@@ -347,6 +355,10 @@ pub fn publish(ui: &mut Ui, state: &Shared, ids: &Ids) {
     let line = field(ui, d.body, "Servidor");
     let backend = edit(ui, line, &project.publish.backend_url);
     let _ = ui.set_prop(backend, "placeholder", "outras linguagens no celular e no navegador: wss://servidor:9443");
+    // O `User-Agent` do HTTP do app (`publish.user_agent`).
+    let line = field(ui, d.body, "User-Agent do HTTP");
+    let user_agent = edit(ui, line, &project.publish.user_agent);
+    let _ = ui.set_prop(user_agent, "placeholder", "vazio: o nome e a versão do aplicativo (App/1.0.0)");
     let line = field(ui, d.body, "Pacote");
     let bundle = ui.add(CheckBox::new("Android: AAB (Play Store)"), line);
     ui.control_mut(bundle).unwrap().set_align(Align::Left).set_width(230.0);
@@ -424,6 +436,8 @@ pub fn publish(ui: &mut Ui, state: &Shared, ids: &Ids) {
             p.publish.version_from_git_tag = matches!(ui.get_prop(from_tag, "checked"), Ok(aylis_core::PropValue::Bool(true)));
             p.publish.tag_prefix = text_of(ui, tag_prefix).trim().to_string();
             p.publish.dev_version_after_tag = matches!(ui.get_prop(dev_after_tag, "checked"), Ok(aylis_core::PropValue::Bool(true)));
+            p.publish.version_from_cargo = matches!(ui.get_prop(from_cargo, "checked"), Ok(aylis_core::PropValue::Bool(true)));
+            p.publish.user_agent = text_of(ui, user_agent).trim().to_string();
             p.publish.product_name = text_of(ui, product_name).trim().to_string();
             p.publish.description = text_of(ui, description);
             p.publish.copyright = text_of(ui, copyright);

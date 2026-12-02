@@ -11,10 +11,11 @@ Toca áudio e vídeo sem tela (sons, música).
 | Propriedade | No Object Inspector | Tipo | O que faz |
 |---|---|---|---|
 | `file` | Arquivo | texto | Arquivo do aplicativo (`assets/audio/aviso.mp3`) ou caminho no disco. |
-| `volume` | Volume | número | O volume, de 0 (mudo) a 1 (o máximo). |
+| `volume` | Volume | número | O volume, de 0 (mudo) a 2 (o dobro): 1 é o volume do arquivo. |
 | `looping` | Repetindo | lógico | Volta ao começo ao terminar, sem parar. |
 | `autoplay` | Toca sozinho | lógico | Começa a tocar quando o aplicativo abre. |
 | `output` | Saída | lista de `OutputSpec` | As saídas: vazio é a padrão; várias tocam o mesmo som sincronizado, cada uma com volume e atraso (a lista de `crate::OUTPUT_SPEC_RECORD`: `[{"name": "Alto-falantes"}, {"name": "Fone BT", "volume": 0.8, "delay_ms": 180}]`). Veja `crate::AudioOutput`. |
+| `rate` | Velocidade | número | A velocidade, de 0,25 a 3 (1: a normal; 2: o dobro), com o tom preservado. A `position` fica no tempo do arquivo. |
 
 ## Eventos
 

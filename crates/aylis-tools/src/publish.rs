@@ -319,6 +319,11 @@ fn desktop_rust(project: &Project, options: &Options, out: &Path, control: &Cont
         crate::codesign::Plan::Skip
     };
     crate::codesign::apply(&signing, std::slice::from_ref(&dest), true, control, sink)?;
+    // O manifesto do `Updater` (depois da assinatura: o SHA-256 é o do `.exe` que vai subir).
+    if cfg!(windows) && aylis_build::used_classes(&project.dir().join("forms")).iter().any(|c| c == "Updater") {
+        let manifest = write_update_manifest(project, &dest)?;
+        sink(Event::Line(format!("{} (suba junto com o executável)", manifest.display()), LineKind::Tool));
+    }
     if options.installer && cfg!(windows) {
         // O tipo de instalador do projeto (`publish.windows.installer`): o `.msi` é o padrão.
         let main = match project.publish.windows.kind() {
@@ -355,7 +360,21 @@ fn stable_guid(text: &str) -> String {
 /// no menu Iniciar e desinstalação em Aplicativos; uma versão nova substitui a anterior.
 fn windows_installer(project: &Project, exe_path: &Path, extra: &[PathBuf], out: &Path, control: &Control, sink: Sink) -> Result<PathBuf, String> {
     let wix = wix().ok_or("WiX não encontrado (Ferramentas → Verificar ambiente instala o pacote wix)")?;
+    win_installer::check_windows_options(&project.publish.windows)?;
     sink(Event::Step("Montando o instalador (.msi)…".into()));
+    let wxs = wix_source(project, exe_path, extra);
+    let wxs_path = out.join("instalador.wxs");
+    std::fs::write(&wxs_path, wxs).map_err(|e| e.to_string())?;
+    let msi = out.join(format!("{}-{}.msi", file_name(project.app_name()), project.version()));
+    run_tool(wix_command(&wix)?.arg("build").arg(&wxs_path).arg("-arch").arg("x64").arg("-o").arg(&msi), control, sink, LineKind::Tool)?;
+    let _ = std::fs::remove_file(&wxs_path);
+    let _ = std::fs::remove_file(msi.with_extension("wixpdb"));
+    sink(Event::Line(format!("{} ({})", msi.display(), size(&msi)), LineKind::Tool));
+    Ok(msi)
+}
+
+/// O `.wxs` do instalador `.msi` (o que o `wix build` compila).
+pub fn wix_source(project: &Project, exe_path: &Path, extra: &[PathBuf]) -> String {
     let app = xml_escape(project.app_name());
     let publisher = xml_escape(if project.publish.publisher.is_empty() { project.app_name() } else { &project.publish.publisher });
     // O MSI quer a versão com 4 partes, cada uma até 65535, só números: a de antes do `-`
@@ -374,8 +393,9 @@ fn windows_installer(project: &Project, exe_path: &Path, extra: &[PathBuf], out:
         .collect();
     let dir_files: String = extra_dirs.iter().map(|(i, p)| format!("\n      <Files Directory=\"ExtraDir{i}\" Include=\"{}\\**\" />", xml_escape(&p.display().to_string()))).collect();
     let icon = if project.publish.icon.is_empty() { String::new() } else { format!("\n    <Property Id=\"ARPPRODUCTICON\" Value=\"AppIcon\" />\n    <Icon Id=\"AppIcon\" SourceFile=\"{}\" />", xml_escape(&exe_path.display().to_string())) };
-    // Os prefixos dos `UrlScheme`: registrados na instalação e tirados na desinstalação.
-    let schemes = url_schemes(project);
+    // Os prefixos dos `UrlScheme` e os de `publish.windows.url_schemes`: registrados na
+    // instalação e tirados na desinstalação.
+    let schemes = windows_url_schemes(project);
     let scheme_ref = if schemes.is_empty() { "" } else { "\n      <ComponentRef Id=\"UrlSchemes\" />" };
     let scheme_component = if schemes.is_empty() {
         String::new()
@@ -394,7 +414,43 @@ fn windows_installer(project: &Project, exe_path: &Path, extra: &[PathBuf], out:
             .collect();
         format!("\n      <Component Id=\"UrlSchemes\" Guid=\"*\">{keys}\n      </Component>")
     };
-    let wxs = format!(
+    // Os AppUserModelID que as notificações gravam (o app, na primeira): tirados na desinstalação.
+    let app_ids: String = notification_app_ids(project)
+        .iter()
+        .map(|id| format!("\n        <RemoveRegistryKey Root=\"HKCU\" Key=\"Software\\Classes\\AppUserModelId\\{id}\" Action=\"removeOnUninstall\" />"))
+        .collect();
+    // As chaves do app (`publish.windows.uninstall_registry`): só apagadas na desinstalação.
+    let app_ids: String = app_ids
+        + &project
+            .publish
+            .windows
+            .uninstall_registry
+            .iter()
+            .filter_map(|k| aylis_project::uninstall_registry_key(k).ok())
+            .map(|key| format!("\n        <RemoveRegistryKey Root=\"HKCU\" Key=\"{}\" Action=\"removeOnUninstall\" />", xml_escape(&key)))
+            .collect::<String>();
+    // O AppUserModelID no atalho (o mesmo que o app põe no processo).
+    let aumid = Some(project.publish.windows.app_user_model_id.trim()).filter(|id| aylis_project::valid_app_user_model_id(id));
+    // O ativador das notificações do AppUserModelID: o `CustomActivator` e o `LocalServer32` do
+    // CLSID apontando para o exe (o toque com o app fechado, os botões que não abrem o app).
+    let toast_ref = if aumid.is_some() { "\n      <ComponentRef Id=\"ToastActivator\" />" } else { "" };
+    let scheme_component = scheme_component
+        + &aumid
+            .map(|id| {
+                let clsid = aylis_core::platform::clsid_text(aylis_core::platform::toast_activator_clsid(id));
+                let exe_quoted = format!("&quot;[INSTALLFOLDER]{}&quot;", xml_escape(&exe_name));
+                format!(
+                    "\n      <Component Id=\"ToastActivator\" Guid=\"*\">\n        <RegistryKey Root=\"HKCU\" Key=\"Software\\Classes\\AppUserModelId\\{id}\" ForceDeleteOnUninstall=\"yes\">\n          <RegistryValue Name=\"DisplayName\" Type=\"string\" Value=\"{}\" KeyPath=\"yes\" />\n          <RegistryValue Name=\"CustomActivator\" Type=\"string\" Value=\"{clsid}\" />\n        </RegistryKey>\n        <RegistryKey Root=\"HKCU\" Key=\"Software\\Classes\\CLSID\\{clsid}\\LocalServer32\" ForceDeleteOnUninstall=\"yes\">\n          <RegistryValue Type=\"string\" Value=\"{exe_quoted} {}\" />\n        </RegistryKey>\n      </Component>",
+                    xml_escape(project.app_name()),
+                    aylis_core::platform::TOAST_ACTIVATED_ARG
+                )
+            })
+            .unwrap_or_default();
+    let shortcut_end = match aumid {
+        Some(id) => format!(">\n          <ShortcutProperty Key=\"System.AppUserModel.ID\" Value=\"{id}\" />\n        </Shortcut>"),
+        None => " />".to_string(),
+    };
+    format!(
         r#"<!-- Gerado pelo aylis (Publicar → Windows → instalador). -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package Name="{app}" Manufacturer="{publisher}" Version="{version}" UpgradeCode="{upgrade}" Scope="perMachine">
@@ -409,27 +465,19 @@ fn windows_installer(project: &Project, exe_path: &Path, extra: &[PathBuf], out:
     </StandardDirectory>
     <StandardDirectory Id="ProgramMenuFolder">
       <Component Id="StartMenu" Guid="*">
-        <Shortcut Id="AppShortcut" Name="{app}" Target="[INSTALLFOLDER]{exe_name}" WorkingDirectory="INSTALLFOLDER" />
-        <RegistryValue Root="HKCU" Key="Software\aylis\{app}" Name="atalho" Type="integer" Value="1" KeyPath="yes" />
+        <Shortcut Id="AppShortcut" Name="{app}" Target="[INSTALLFOLDER]{exe_name}" WorkingDirectory="INSTALLFOLDER"{shortcut_end}
+        <RegistryValue Root="HKCU" Key="Software\aylis\{app}" Name="atalho" Type="integer" Value="1" KeyPath="yes" />{app_ids}
       </Component>{scheme_component}
     </StandardDirectory>
     <Feature Id="Main" Title="{app}">
       <ComponentRef Id="MainExe" />
-      <ComponentRef Id="StartMenu" />{scheme_ref}{dir_files}
+      <ComponentRef Id="StartMenu" />{scheme_ref}{toast_ref}{dir_files}
     </Feature>
   </Package>
 </Wix>
 "#,
         source = xml_escape(&exe_path.display().to_string()),
-    );
-    let wxs_path = out.join("instalador.wxs");
-    std::fs::write(&wxs_path, wxs).map_err(|e| e.to_string())?;
-    let msi = out.join(format!("{}-{}.msi", file_name(project.app_name()), project.version()));
-    run_tool(wix_command(&wix)?.arg("build").arg(&wxs_path).arg("-arch").arg("x64").arg("-o").arg(&msi), control, sink, LineKind::Tool)?;
-    let _ = std::fs::remove_file(&wxs_path);
-    let _ = std::fs::remove_file(msi.with_extension("wixpdb"));
-    sink(Event::Line(format!("{} ({})", msi.display(), size(&msi)), LineKind::Tool));
-    Ok(msi)
+    )
 }
 
 /// Python, TypeScript, C#, Java, Go, C++ e Free Pascal: dois programas numa pasta. O
@@ -1033,6 +1081,59 @@ fn ios_usage_plist(needs: &DeviceNeeds, saves: bool) -> String {
 /// As permissões que os componentes usados nos forms pedem (só as necessárias: a loja
 /// cobra justificativa de cada uma).
 
+/// Os AppUserModelID que as notificações do app gravam no registro do Windows
+/// (`HKCU\Software\Classes\AppUserModelId\<id>`, na primeira notificação): os
+/// desinstaladores apagam. São o `app_id` de cada `Notification` (ou o derivado do `app_name`
+/// dela) e o padrão, derivado do título do form principal (o que o app usa sem `app_id`).
+/// O `aylis.aylis` (o de um app sem título, comum a todos) fica.
+pub fn notification_app_ids(project: &Project) -> Vec<String> {
+    /// O id derivado do nome, como o app em execução deriva.
+    fn derived(name: &str) -> String {
+        format!("aylis.{}", name.to_lowercase().chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>())
+    }
+    fn walk(value: &serde_json::Value, out: &mut Vec<String>) {
+        match value {
+            serde_json::Value::Object(map) => {
+                let text = |key: &str| map.get(key).and_then(|v| v.as_str()).unwrap_or_default().trim().to_string();
+                if map.get("class").and_then(|c| c.as_str()).and_then(|c| c.split('.').next()) == Some("Notification") {
+                    let (id, name) = (text("app_id"), text("app_name"));
+                    if !id.is_empty() {
+                        out.push(id);
+                    } else if !name.is_empty() {
+                        out.push(derived(&name));
+                    }
+                }
+                map.values().for_each(|v| walk(v, out));
+            }
+            serde_json::Value::Array(items) => items.iter().for_each(|v| walk(v, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    let main = project.read_form(&project.main_form).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(t.trim_start_matches('\u{feff}')).ok());
+    if let Some(caption) = main.as_ref().and_then(|v| v.pointer("/root/caption")).and_then(|c| c.as_str()).filter(|c| !c.trim().is_empty()) {
+        out.push(derived(caption));
+    }
+    let mut stack = vec![project.dir().join("forms")];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for path in entries.flatten().map(|e| e.path()) {
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|x| x == "json") {
+                if let Ok(Ok(value)) = std::fs::read_to_string(&path).map(|t| serde_json::from_str::<serde_json::Value>(t.trim_start_matches('\u{feff}'))) {
+                    walk(&value, &mut out);
+                }
+            }
+        }
+    }
+    // Só o que é seguro numa chave do registro e num script de instalador.
+    out.retain(|id| id != "aylis." && id != "aylis.aylis" && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')));
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// Os prefixos de URL dos `UrlScheme` ligados nos forms (o prefixo e a descrição, sem
 /// repetir): os instaladores do Windows registram e tiram na desinstalação, e o Android ganha
 /// o filtro de intent de cada um.
@@ -1068,6 +1169,39 @@ pub fn url_schemes(project: &Project) -> Vec<(String, String)> {
                 if let Ok(Ok(value)) = std::fs::read_to_string(&path).map(|t| serde_json::from_str::<serde_json::Value>(t.trim_start_matches('\u{feff}'))) {
                     walk(&value, &mut out);
                 }
+            }
+        }
+    }
+    out
+}
+
+/// O nome do manifesto da atualização, ao lado do `.exe` publicado (o mesmo que o
+/// `aylis_providers::update::MANIFEST_FILE`).
+pub const UPDATE_MANIFEST: &str = "update.json";
+
+/// Grava o manifesto que o `Updater` do app lê (`update.json`, ao lado do `.exe`): a versão
+/// publicada, o nome do `.exe` (relativo ao manifesto: os dois sobem para a mesma pasta), o
+/// SHA-256 e o tamanho.
+pub fn write_update_manifest(project: &Project, exe: &Path) -> Result<PathBuf, String> {
+    use sha2::Digest;
+    let bytes = std::fs::read(exe).map_err(|e| format!("{}: {e}", exe.display()))?;
+    let sha256: String = sha2::Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+    let file = exe.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let manifest = serde_json::json!({ "aylis_update": 1, "version": project.version(), "url": file, "sha256": sha256, "size": bytes.len() });
+    let path = exe.with_file_name(UPDATE_MANIFEST);
+    std::fs::write(&path, serde_json::to_string_pretty(&manifest).unwrap_or_default()).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(path)
+}
+
+/// Os protocolos que os instaladores do Windows registram: os dos `UrlScheme` ligados nos forms
+/// e os de `publish.windows.url_schemes` (sem o componente; a descrição é o nome do app). Os
+/// inválidos ficam de fora (a publicação já parou neles: `check_windows_options`).
+pub fn windows_url_schemes(project: &Project) -> Vec<(String, String)> {
+    let mut out = url_schemes(project);
+    for scheme in &project.publish.windows.url_schemes {
+        if let Ok(scheme) = aylis_core::platform::check_scheme(scheme) {
+            if !out.iter().any(|(s, _)| *s == scheme) {
+                out.push((scheme, String::new()));
             }
         }
     }

@@ -23,7 +23,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -47,7 +47,15 @@ pub struct Options {
     pub packages: Vec<String>,
     /// Onde gravar o relatório (vazio: `medicoes/testes.json`).
     pub report: Option<PathBuf>,
+    /// O prazo de cada alvo (zero: [`DEFAULT_TIMEOUT`]). Passou, o alvo é encerrado (com os
+    /// processos que ele abriu) e sai como travado, com os testes que ainda rodavam: a bateria
+    /// nunca espera para sempre.
+    pub timeout: Duration,
 }
+
+/// O prazo padrão de um alvo: os mais lentos da bateria (compilar projetos nas 8 linguagens)
+/// ficam bem abaixo disso.
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 
 /// O que um alvo lê em execução, fora do executável.
 #[derive(Clone, Debug, PartialEq)]
@@ -87,6 +95,8 @@ pub struct Outcome {
     pub flaky: bool,
     /// O processo terminou com erro sem a linha de resultado (travou, caiu).
     pub crashed: bool,
+    /// Passou do prazo e foi encerrado (os testes que ainda rodavam estão em `failures`).
+    pub timed_out: bool,
 }
 
 impl Outcome {
@@ -95,7 +105,9 @@ impl Outcome {
     }
 
     fn status(&self) -> &'static str {
-        if !self.ok() {
+        if self.timed_out {
+            "travou"
+        } else if !self.ok() {
             "falhou"
         } else if self.flaky {
             "instável"
@@ -108,6 +120,9 @@ impl Outcome {
         let mut v = json!({ "status": self.status(), "passed": self.passed, "failed": self.failed, "ignored": self.ignored });
         if !self.failures.is_empty() {
             v["failures"] = json!(self.failures);
+        }
+        if self.timed_out {
+            v["timed_out"] = json!(true);
         }
         if self.crashed {
             v["crashed"] = json!(true);
@@ -124,13 +139,14 @@ impl Outcome {
             failures: v["failures"].as_array().map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_string)).collect()).unwrap_or_default(),
             flaky: v["status"] == "instável",
             crashed: v["crashed"] == true,
+            timed_out: v["timed_out"] == true,
         })
     }
 }
 
 /// Lê a saída do libtest: as linhas `test result:` (somadas) e as `test <nome> ... FAILED`.
 pub fn parse_output(text: &str) -> Option<Outcome> {
-    let mut out = Outcome { passed: 0, failed: 0, ignored: 0, failures: Vec::new(), flaky: false, crashed: false };
+    let mut out = Outcome { passed: 0, failed: 0, ignored: 0, failures: Vec::new(), flaky: false, crashed: false, timed_out: false };
     let mut seen = false;
     for line in text.lines() {
         let line = line.trim();
@@ -312,8 +328,10 @@ fn build(root: &Path, opts: &Options) -> Result<Vec<TestExe>, String> {
 }
 
 /// Roda um executável de teste como o `cargo test` roda (na pasta do pacote, com as variáveis
-/// do cargo).
-fn run_exe(exe: &TestExe) -> (Outcome, Duration) {
+/// do cargo), com prazo: passou de `limit`, encerra a árvore de processos dele e devolve o alvo
+/// como travado, com os testes que o libtest disse que ainda rodavam ("has been running for
+/// over 60 seconds").
+fn run_exe(exe: &TestExe, limit: Duration) -> (Outcome, Duration) {
     let started = Instant::now();
     let mut cmd = if exe.doc {
         let mut c = Command::new("cargo");
@@ -324,28 +342,97 @@ fn run_exe(exe: &TestExe) -> (Outcome, Duration) {
         c.current_dir(&exe.manifest_dir).env("CARGO_MANIFEST_DIR", &exe.manifest_dir).env("CARGO_PKG_NAME", &exe.package);
         c
     };
-    let out = crate::process::quiet(&mut cmd).output();
-    let elapsed = started.elapsed();
-    let Ok(out) = out else {
-        return (Outcome { passed: 0, failed: 0, ignored: 0, failures: vec!["(não iniciou)".into()], flaky: false, crashed: true }, elapsed);
+    let crashed = |why: String| Outcome { passed: 0, failed: 0, ignored: 0, failures: vec![why], flaky: false, crashed: true, timed_out: false };
+    let spawned = crate::process::quiet(&mut cmd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+    let Ok(mut child) = spawned else {
+        return (crashed("(não iniciou)".into()), started.elapsed());
     };
-    let text = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    // A saída é lida em threads, para o processo não parar com o pipe cheio enquanto o prazo
+    // é conferido aqui.
+    let read = |pipe: Option<Box<dyn std::io::Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut p) = pipe {
+                let _ = p.read_to_end(&mut buf);
+            }
+            buf
+        })
+    };
+    let out_thread = read(child.stdout.take().map(|p| Box::new(p) as Box<dyn std::io::Read + Send>));
+    let err_thread = read(child.stderr.take().map(|p| Box::new(p) as Box<dyn std::io::Read + Send>));
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if started.elapsed() >= limit => {
+                kill_tree(&mut child);
+                break None;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(200)),
+            Err(_) => break None,
+        }
+    };
+    let elapsed = started.elapsed();
+    let stdout = out_thread.join().unwrap_or_default();
+    let stderr = err_thread.join().unwrap_or_default();
+    let text = format!("{}
+{}", String::from_utf8_lossy(&stdout), String::from_utf8_lossy(&stderr));
+    let Some(status) = status else {
+        let mut outcome = crashed(String::new());
+        outcome.timed_out = true;
+        outcome.failures = running_tests(&text);
+        if outcome.failures.is_empty() {
+            outcome.failures.push(format!("(passou do prazo de {} s)", limit.as_secs()));
+        }
+        return (outcome, elapsed);
+    };
     // Sem a linha de resultado: um alvo sem o harness do libtest (`harness = false`) diz pelo
     // código de saída; com erro, caiu.
-    let mut outcome = parse_output(&text).unwrap_or(Outcome { passed: 0, failed: 0, ignored: 0, failures: Vec::new(), flaky: false, crashed: !out.status.success() });
-    if !out.status.success() && outcome.failed == 0 {
+    let mut outcome = parse_output(&text).unwrap_or(Outcome { passed: 0, failed: 0, ignored: 0, failures: Vec::new(), flaky: false, crashed: !status.success(), timed_out: false });
+    if !status.success() && outcome.failed == 0 {
         outcome.crashed = true;
     }
     (outcome, elapsed)
 }
 
-/// Roda e, se falhar, roda de novo: passou na segunda, é instável.
-fn run_with_retry(exe: &TestExe) -> (Outcome, Duration) {
-    let (first, t1) = run_exe(exe);
-    if first.ok() {
+/// Os testes que o libtest avisou que passaram de 60 s e ainda não terminaram: os suspeitos de
+/// um alvo que travou.
+pub fn running_tests(text: &str) -> Vec<String> {
+    let mut slow: Vec<String> = text
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("test ")?.strip_suffix(" has been running for over 60 seconds").map(str::to_string))
+        .collect();
+    let finished = |name: &str| text.lines().any(|l| {
+        let l = l.trim();
+        l.strip_prefix("test ").and_then(|r| r.strip_prefix(name)).is_some_and(|r| r.starts_with(" ... "))
+    });
+    slow.retain(|name| !finished(name));
+    slow.sort();
+    slow.dedup();
+    slow.into_iter().map(|n| format!("{n} (travou)")).collect()
+}
+
+/// Encerra o processo e os que ele abriu (um teste que compila um projeto deixa o cargo e o
+/// rustc rodando).
+fn kill_tree(child: &mut std::process::Child) {
+    #[cfg(windows)]
+    {
+        let _ = crate::process::quiet(Command::new("taskkill").args(["/F", "/T", "/PID", &child.id().to_string()]))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Roda e, se falhar, roda de novo: passou na segunda, é instável. O que travou não roda de
+/// novo (seria esperar o prazo outra vez).
+fn run_with_retry(exe: &TestExe, limit: Duration) -> (Outcome, Duration) {
+    let (first, t1) = run_exe(exe, limit);
+    if first.ok() || first.timed_out {
         return (first, t1);
     }
-    let (mut second, t2) = run_exe(exe);
+    let (mut second, t2) = run_exe(exe, limit);
     if second.ok() {
         second.flaky = true;
         second.failures = first.failures;
@@ -432,9 +519,13 @@ pub fn run(root: &Path, opts: &Options) -> Result<(), String> {
     let jobs = if opts.jobs > 0 { opts.jobs } else { std::thread::available_parallelism().map_or(4, |n| (n.get() / 2).clamp(1, 6)) };
     let done: Arc<Mutex<Vec<(TestExe, Option<String>, Outcome, Duration)>>> = Arc::new(Mutex::new(Vec::new()));
     let queue: Arc<Mutex<Vec<Vec<(TestExe, Option<String>)>>>> = Arc::new(Mutex::new(parallel.into_values().collect()));
+    let limit = if opts.timeout.is_zero() { DEFAULT_TIMEOUT } else { opts.timeout };
     let report_one = |exe: &TestExe, o: &Outcome, t: Duration| {
-        let mark = if !o.ok() { "FALHOU" } else if o.flaky { "instável" } else { "ok" };
+        let mark = if o.timed_out { "TRAVOU" } else if !o.ok() { "FALHOU" } else if o.flaky { "instável" } else { "ok" };
         println!("  {mark:>8} {:>6.1} s  {} ({} testes)", t.as_secs_f64(), exe.id, o.passed + o.failed);
+        if o.timed_out {
+            println!("           passou do prazo de {} s e foi encerrado: {}", limit.as_secs(), o.failures.join(", "));
+        }
     };
     std::thread::scope(|s| {
         for _ in 0..jobs {
@@ -443,7 +534,7 @@ pub fn run(root: &Path, opts: &Options) -> Result<(), String> {
                 loop {
                     let Some(group) = queue.lock().ok().and_then(|mut q| q.pop()) else { break };
                     for (exe, k) in group {
-                        let (o, t) = run_with_retry(&exe);
+                        let (o, t) = run_with_retry(&exe, limit);
                         report_one(&exe, &o, t);
                         if let Ok(mut d) = done.lock() {
                             d.push((exe, k, o, t));
@@ -454,7 +545,7 @@ pub fn run(root: &Path, opts: &Options) -> Result<(), String> {
         }
     });
     for (exe, k) in serial {
-        let (o, t) = run_with_retry(&exe);
+        let (o, t) = run_with_retry(&exe, limit);
         report_one(&exe, &o, t);
         if let Ok(mut d) = done.lock() {
             d.push((exe, k, o, t));
@@ -506,6 +597,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_tests_still_running_are_the_suspects_of_a_hang() {
+        let text = "test a::rapido ... ok
+test b::lento has been running for over 60 seconds
+test c::terminou has been running for over 60 seconds
+test c::terminou ... ok
+";
+        assert_eq!(running_tests(text), vec!["b::lento (travou)".to_string()]);
+        assert!(running_tests("test a ... ok
+").is_empty());
+    }
+
+    #[test]
+    fn a_hung_target_is_not_cached_as_ok_nor_retried() {
+        let o = Outcome { passed: 3, failed: 0, ignored: 0, failures: vec!["x (travou)".into()], flaky: false, crashed: true, timed_out: true };
+        assert!(!o.ok());
+        assert_eq!(Outcome::from_json(&o.to_json()), Some(o));
+    }
+
+    #[test]
     fn the_libtest_output_is_read() {
         let text = "running 3 tests\ntest a ... ok\ntest b::c ... FAILED\ntest d ... ignored\n\nfailures:\n\ntest result: FAILED. 1 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.01s\n";
         let o = parse_output(text).unwrap();
@@ -548,8 +658,8 @@ mod tests {
     #[test]
     fn the_report_has_no_times_and_is_ordered() {
         let mut r = BTreeMap::new();
-        r.insert("b/lib".to_string(), Outcome { passed: 2, failed: 0, ignored: 0, failures: Vec::new(), flaky: false, crashed: false });
-        r.insert("a/lib".to_string(), Outcome { passed: 1, failed: 1, ignored: 0, failures: vec!["x".into()], flaky: false, crashed: false });
+        r.insert("b/lib".to_string(), Outcome { passed: 2, failed: 0, ignored: 0, failures: Vec::new(), flaky: false, crashed: false, timed_out: false });
+        r.insert("a/lib".to_string(), Outcome { passed: 1, failed: 1, ignored: 0, failures: vec!["x".into()], flaky: false, crashed: false, timed_out: false });
         let text = report(&r);
         assert!(text.find("a/lib").unwrap() < text.find("b/lib").unwrap());
         assert!(!text.contains("seconds") && !text.contains("cache"));

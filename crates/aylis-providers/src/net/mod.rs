@@ -12,7 +12,8 @@
 //! [`AylisWebSocketProvider`]): o `ureq` e o `tungstenite` (com rustls, sem OpenSSL) no desktop
 //! e no celular; o `fetch` e o `WebSocket` do próprio navegador na web.
 //!
-//! A segurança é a mesma nos dois: TLS verificado sempre (as raízes do Mozilla, embutidas);
+//! A segurança é a mesma nos dois: TLS verificado sempre (as raízes do Mozilla, embutidas; no
+//! HTTP, as do sistema com o `system_roots` do projeto);
 //! `http://`/`ws://` só para este computador, a menos que o app ligue `allow_http` /
 //! `allow_insecure`; prazos; limite do tamanho da resposta e da mensagem; redirecionamentos
 //! contados, sem descer de `https` para `http` e sem levar o `Authorization` para outro host.
@@ -183,7 +184,8 @@ fn check_headers(headers: &[(String, String)]) -> Result<(), String> {
 /// do [`HttpClient`] sem provedor ligado; ligue um para mudar o `user_agent`.
 #[derive(Default)]
 pub struct AylisHttpProvider {
-    /// O `User-Agent` dos pedidos (vazio: `aylis/<versão>`); no navegador quem manda é ele.
+    /// O `User-Agent` dos pedidos (vazio: o do app, `MeuApp/1.2.0`, do `publish` do projeto ou
+    /// do `Ui::set_http_user_agent`); no navegador quem manda é ele.
     pub user_agent: String,
 }
 
@@ -224,6 +226,12 @@ fn default_send(request: HttpRequest, done: aylis_core::providers::HttpDone) {
         let _ = request;
         done(Err("HTTP: o app foi compilado sem a feature `http`".into()));
     }
+}
+
+/// Manda pelo provedor padrão, sem componente, com a resposta em `done` (que roda na thread do
+/// HTTP, fora da tela: quem precisa da tela posta de lá).
+pub fn send(request: HttpRequest, done: aylis_core::providers::HttpDone) {
+    default_send(request, done);
 }
 
 /// Um pedido pelo provedor padrão, sem componente: `let r = aylis_providers::net::http(req).await?`
@@ -485,6 +493,8 @@ impl Component for HttpClient {
             MethodInfo::new("post_json", &[S, S], Some(PropKind::Int)).params(&["url", "json"]),
             MethodInfo::new("cancel", &[PropKind::Int], None).params(&["request"]),
             MethodInfo::new("cancel_all", &[], None),
+            MethodInfo::new("set_http_user_agent", &[S], None).params(&["agent"]),
+            MethodInfo::new("http_user_agent", &[], Some(PropKind::String)),
         ];
         METHODS
     }
@@ -517,6 +527,12 @@ impl Component for HttpClient {
                 self.cancel_all();
                 return Ok(PropValue::Null);
             }
+            // O `User-Agent` do app inteiro (`Ui::set_http_user_agent`), pelo protocolo.
+            "set_http_user_agent" => {
+                ctx.ui.set_http_user_agent(&text(0));
+                return Ok(PropValue::Null);
+            }
+            "http_user_agent" => return Ok(PropValue::String(ctx.ui.http_user_agent())),
             _ => return Err(format!("HttpClient não tem o método '{method}'")),
         };
         Ok(PropValue::Int(self.start(ctx, request)))

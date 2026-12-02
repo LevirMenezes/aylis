@@ -335,7 +335,9 @@ verificação de ambiente guardada (`environment.json`) ficam em `%USERPROFILE%\
 - `test-all` roda a bateria do workspace só no que mudou (`--all`: tudo; `-p`: um pacote;
   `--jobs`: quantos pacotes ao mesmo tempo); os alvos de um pacote rodam um depois do outro, e
   os `always` do `resources/test-inputs.json` no fim, um por vez. Uma falha roda de novo uma vez
-  e, se passar, sai como instável.
+  e, se passar, sai como instável. Cada alvo tem prazo (`--timeout` em minutos; padrão 20): o que passa
+  dele é encerrado com os processos que abriu e sai como `travou`, com os testes que ainda
+  rodavam. Comando longo fora do `test-all` vai sempre com `timeout` (nunca esperar sem prazo).
 - `docs` regrava as ~275 páginas da documentação da Landing (componentes e guias).
 - `resources` baixa ícones, fontes e animações; `emoji` refaz o seletor de emoji; `bench`
   mede os exemplos; `test-docs` refaz os documentos de teste do `aylis-docview`.

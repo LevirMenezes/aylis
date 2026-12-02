@@ -92,6 +92,7 @@ mod gpu;
 #[cfg(all(native_gpu, target_os = "linux"))]
 mod gpu_linux;
 mod access;
+mod app_id;
 #[cfg(native_clipboard)]
 mod clipboard;
 mod http;
@@ -118,6 +119,9 @@ mod print;
 mod window_icon;
 #[cfg(windows)]
 mod notify;
+/// O app aberto pelo ativador das notificações do Windows espera o toque antes da janela.
+#[cfg(windows)]
+pub use notify::wait_toast_activation;
 #[cfg(windows)]
 mod url_scheme;
 #[cfg(windows)]
@@ -126,6 +130,7 @@ mod share_windows;
 mod url_scheme_linux;
 mod input;
 mod cursor_images;
+mod system_events;
 mod keyboard_capture;
 #[cfg(target_os = "android")]
 mod android_jni;
@@ -147,6 +152,12 @@ mod windows_media;
 mod linux_media;
 #[cfg(all(feature = "nfc", not(any(web, mobile))))]
 mod desktop_nfc;
+#[cfg(windows)]
+mod win_drop;
+#[cfg(windows)]
+mod win_drag_out;
+#[cfg(windows)]
+mod win_permissions;
 #[cfg(windows)]
 mod win_ole;
 #[cfg(windows)]
@@ -181,7 +192,7 @@ mod single_instance;
 #[cfg(not(any(web, mobile)))]
 pub use single_instance::{claim_single_instance, claim_single_instance_with};
 mod login;
-pub use login::{set_app_identity, set_start_with_login, start_with_login};
+pub use login::{set_app_identity, set_start_with_login, set_start_with_login_args, start_with_login};
 
 /// Solta a trava da instância única antes de o app relançar a si mesmo (veja
 /// [`aylis_core::Ui::release_single_instance`]). No celular e no navegador, não há trava.
@@ -614,6 +625,8 @@ fn run_on(
     options: Options,
     make_pump: impl FnOnce(Waker) -> Pump,
 ) -> Result<(), Error> {
+    // O AppUserModelID do projeto, antes da primeira janela (a barra de tarefas lê ao criar).
+    app_id::apply();
     // `ui.poster()`: outras threads agendam funções e acordam a interface. Antes da bomba, para
     // um acorde dela não se perder.
     let proxy = std::sync::Mutex::new(event_loop.create_proxy());
@@ -701,6 +714,8 @@ fn run_on(
     if let Some((locked, connected)) = ui.services().desktop.as_ref().and_then(|d| d.session_state()) {
         ui.set_system_session(locked, connected);
     }
+    // O tema, o movimento reduzido, a rede e o "não perturbe" de agora, e os avisos deles.
+    system_events::start(&mut ui);
     // Campos que já tinham texto antes do motor de texto existir (o form carregado do
     // JSON, o texto posto antes do `run`): conferem agora.
     if ui.services().text_assist.is_some() {
@@ -797,6 +812,7 @@ fn run_on(
         },
         keep_awake: 0,
         hovered_files: Vec::new(),
+        dropped_files: Vec::new(),
         spans: Default::default(),
         span_checks: Vec::new(),
         deactivations: Vec::new(),
@@ -1071,6 +1087,9 @@ struct App {
     keep_awake: u8,
     /// Os arquivos do sistema passando por cima de uma janela agora.
     hovered_files: Vec<String>,
+    /// Os arquivos soltos e ainda não entregues (form, ponto, caminho): o winit manda um evento
+    /// por arquivo, e os da mesma soltura vão juntos num `on_files_drop` no `idle_work`.
+    dropped_files: Vec<(ComponentId, PointF, String)>,
     pump: Pump,
     /// Um `Waker` (ou um `post`) acordou o laço e o trabalho ainda não rodou (veja `run_posted`).
     woken: bool,
@@ -1503,6 +1522,8 @@ impl App {
         if self.woken {
             self.run_posted();
         }
+        // Os avisos do sistema (dormir, o tema, a rede) chegados de outras threads.
+        system_events::deliver(&mut self.ui);
         // Sem form aberto, o app acaba, a não ser que viva na bandeja (P12).
         if self.ui.close_requested() || (self.started_once && self.ui.open_forms().is_empty() && !self.ui.has_tray_icon()) {
             self.quit(event_loop);
@@ -1515,6 +1536,11 @@ impl App {
         if self.windows.is_empty() {
             return false;
         }
+        // Os arquivos arrastados do sistema: os soltos juntos num evento só e, no Windows, cada
+        // passo do nosso `IDropTarget`.
+        self.flush_dropped_files();
+        #[cfg(windows)]
+        self.deliver_file_drags();
         #[cfg(windows)]
         self.caption_buttons();
         // O teclado preso (o `KeyboardCapture`) segue a janela em foco; os cursores de imagem
@@ -1525,6 +1551,8 @@ impl App {
         }
         self.settle_deactivations();
         self.apply_window_commands();
+        #[cfg(not(any(web, mobile)))]
+        self.sync_hidden_windows();
         self.update_paint_target();
         self.ui.take_ready_frames();
         self.refresh_monitors(event_loop, false);
@@ -1752,7 +1780,9 @@ impl App {
         let forms: Vec<ComponentId> = self.windows.iter().map(|w| w.form).collect();
         let paint = self.ui.forms_to_paint(&forms);
         for index in 0..self.windows.len() {
-            if !paint.contains(&self.windows[index].form) || self.is_extra(index) {
+            // A janela escondida ou minimizada não pinta: o quadro dela sai quando voltar.
+            let form = self.windows[index].form;
+            if !paint.contains(&form) || self.is_extra(index) || !self.ui.form_shown(form) {
                 continue;
             }
             if let Err(e) = self.redraw(index) {

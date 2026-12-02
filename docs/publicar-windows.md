@@ -64,6 +64,20 @@ commit no servidor também tira o cliente da tag limpa). O build refaz a cada co
 alteração pendente aparece na próxima compilação que o cargo refizer (a publicação sempre
 confere).
 
+### A versão do `Cargo.toml`
+
+Com `publish.version_from_cargo: true` ("Versão do Cargo.toml" em Publicar; desligada por
+padrão), a versão publicada é a do pacote do app no `Cargo.toml` da pasta `rust/`, lida pelo
+`cargo metadata` (o `version.workspace = true` já vem resolvido; num workspace sem pacote, a do
+`[workspace.package]`): um número só para o crate e para o app. Vale como a da tag (no `.exe`,
+nos instaladores, no `.aylisproj` embutido) e, como ela, sem variável de ambiente. Com a tag do
+git também ligada, vale a tag. Sem `Cargo.toml` ou com ele quebrado, a publicação para com o
+motivo; o build comum segue com a `publish.version` e avisa.
+
+Os dados de versão vão também para os executáveis dos **testes** e dos **exemplos** do app
+(`cargo:rustc-link-arg-tests` e `-examples`, além do `-bins`; nunca o `rustc-link-arg` geral,
+que iria para a biblioteca): o antivírus olha para eles também.
+
 O idioma da tabela segue o `locale` do projeto (português do Brasil, `0416`, ou inglês,
 `0409`). O `aylis-build` grava esses dados no mesmo arquivo de recursos do ícone, sem precisar
 do `rc.exe`. Os instaladores do NSIS e do Inno Setup já levavam os mesmos campos.
@@ -71,6 +85,40 @@ do `rc.exe`. Os instaladores do NSIS e do Inno Setup já levavam os mesmos campo
 Preencha ao menos o **fabricante** (`publish.publisher`) com o nome da empresa: é ele que
 aparece no SmartScreen e no aviso do Windows ao instalar, e deve ser o mesmo nome do
 certificado.
+
+## O que os instaladores gravam no Windows
+
+Em Projeto → Opções → Windows, valendo nos três instaladores (`.msi`, NSIS e Inno Setup):
+
+| Opção | O que faz |
+|---|---|
+| `publish.windows.app_user_model_id` | O AppUserModelID (`Empresa.App`): gravado no atalho do menu Iniciar (e no da área de trabalho) e posto no processo na partida, antes da primeira janela. A barra de tarefas agrupa o app com o atalho fixado, e as notificações saem com o nome dele. Só letras, números, `.`, `-` e `_` |
+| `publish.windows.url_schemes` | Os protocolos de URL (`meuapp`, para `meuapp://...`) registrados abrindo o `.exe` com o endereço, sem precisar do componente `UrlScheme` no form; tirados na desinstalação |
+| `publish.windows.uninstall_registry` | Chaves do registro que a desinstalação apaga (`HKCU\Software\Empresa\App`). Só `HKCU\Software\...`: a raiz, o `Software` sozinho, outra raiz (`HKLM`) e o `..` são recusados, e a publicação para |
+| `publish.windows.data_dir` | As pastas de dados (uma lista, `{localappdata}\App; {appdata}\App`): a desinstalação pergunta uma vez se apaga todas (NSIS e Inno) |
+
+No NSIS, o AppUserModelID vai para o atalho pelo plugin `System` que vem com ele (o
+`IShellLinkW` e o `IPropertyStore` do Windows); no Inno, pelo `AppUserModelID:` do `[Icons]`; no
+WiX, pelo `ShortcutProperty System.AppUserModel.ID`.
+
+## A atualização pelo próprio app (`Updater`)
+
+Com o componente `Updater` num form, a publicação do Windows grava, ao lado do `.exe` (já
+assinado), o manifesto `update.json`: a versão, o nome do `.exe` e o SHA-256 dele. Suba os dois
+para a mesma pasta de um servidor HTTPS e ponha o endereço do manifesto no `manifest_url`.
+
+- `check()` lê o manifesto e avisa `on_update_available` (a versão nova é mais nova que a do
+  app: os números e, nos mesmos números, a final vence a pré-release) ou `on_no_update`;
+- `download()` baixa para `<app>.exe.new` e confere o SHA-256 do manifesto e, com o `.exe` atual
+  assinado, a assinatura Authenticode: o novo tem de estar assinado, válido e pelo mesmo
+  publicador (o nome do certificado). Avisa `on_downloaded`;
+- `apply()` renomeia o atual para `<app>.exe.old`, põe o novo no lugar, solta a instância única,
+  abre o novo com os mesmos argumentos e fecha este. A próxima verificação apaga o `.old`.
+
+Só HTTPS, no manifesto e no arquivo (nem `http://localhost`), e nada sem SHA-256. As falhas
+chegam no `on_error`, com a mensagem para o usuário. Em Rust, o mesmo sem componente:
+`aylis::update::{check, download, apply}`. Nos outros sistemas o componente existe e responde
+que a plataforma não tem atualização (eles se atualizam pelo pacote ou pela loja).
 
 ## O app que se atualiza trocando só o `.exe`
 

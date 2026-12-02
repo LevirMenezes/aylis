@@ -221,6 +221,9 @@ pub enum Key {
     Control,
     Alt,
     Meta,
+    /// A tecla Menu (a de aplicativo, ao lado do Ctrl direito): abre o menu de contexto do
+    /// controle com o foco, como o Shift+F10.
+    ContextMenu,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -257,6 +260,9 @@ pub enum EventArgs {
     Key(KeyEvent),
     Text(String),
     Value(PropValue),
+    /// Uma lista de textos (os caminhos de arquivos soltos ou escolhidos): no protocolo, um
+    /// array JSON; nada de juntar com `;`.
+    List(Vec<String>),
     /// O `on_intercept`/`after_intercept` de um `EventInterceptor`: o evento interceptado.
     Intercept(Box<Intercepted>),
 }
@@ -277,6 +283,14 @@ pub struct Intercepted {
 }
 
 impl EventArgs {
+    /// A lista do evento (`List`), ou `None` se ele não traz uma.
+    pub fn list(&self) -> Option<&[String]> {
+        match self {
+            EventArgs::List(l) => Some(l),
+            _ => None,
+        }
+    }
+
     /// O texto do evento, venha como `Text` (ComboBox, ListBox) ou como valor texto
     /// (`Edit`, que manda o `text` novo como `Value`). Quem trata um `on_change` de texto
     /// usa isto e não depende de qual dos dois o controle manda.

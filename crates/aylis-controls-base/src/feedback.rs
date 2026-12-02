@@ -513,13 +513,17 @@ pub fn notify(ui: &mut Ui, title: &str, message: &str, kind: ToastKind, ttl_ms: 
 /// O primeiro controle do form (de cima para baixo, sem entrar em forms embutidos) que passa em
 /// `pick`.
 fn find_in_form(ui: &Ui, form: aylis_core::ComponentId, pick: impl Fn(&Ui, aylis_core::ComponentId) -> bool) -> Option<aylis_core::ComponentId> {
-    let mut stack: Vec<_> = ui.children(form).iter().rev().copied().collect();
+    // Pelo escopo: o que flutua fora do lugar (o Popover aberto na raiz) é do form de onde veio.
+    let mut stack: Vec<_> = ui.scope_children(form).collect();
+    stack.reverse();
     while let Some(id) = stack.pop() {
         if pick(ui, id) {
             return Some(id);
         }
         if ui.form_of(id) == form {
-            stack.extend(ui.children(id).iter().rev().copied());
+            let start = stack.len();
+            stack.extend(ui.scope_children(id));
+            stack[start..].reverse();
         }
     }
     None
@@ -789,14 +793,20 @@ impl Component for EmptyState {
         t.h_align = TextAlign::Center;
         t.font.size += 4.0;
         t.font.weight = FontWeight::SemiBold;
-        canvas.draw_text(&self.title, RectF::new(r.x, y, r.width, 26.0), &t);
-        y += 30.0;
+        t.wrap = true;
+        // O título e o texto quebram na largura e descem o que vem embaixo (antes, caixas de
+        // altura fixa cortavam o texto longo); o mínimo é a altura de antes.
+        let title_h = canvas.measure_text_wrapped(&self.title, &t, r.width).height.ceil().max(26.0);
+        canvas.draw_text(&self.title, RectF::new(r.x, y, r.width, title_h), &t);
+        y += title_h + 4.0;
         let mut b = ctx.text_style();
         b.h_align = TextAlign::Center;
         b.color = muted;
         b.wrap = true;
-        canvas.draw_text(&self.text, RectF::new(r.x + 16.0, y, r.width - 32.0, 40.0), &b);
-        y += 48.0;
+        let text_w = r.width - 32.0;
+        let text_h = canvas.measure_text_wrapped(&self.text, &b, text_w.max(1.0)).height.ceil().max(40.0);
+        canvas.draw_text(&self.text, RectF::new(r.x + 16.0, y, text_w, text_h), &b);
+        y += text_h + 8.0;
         if !self.action.is_empty() {
             let mut a = ctx.text_style();
             a.h_align = TextAlign::Center;

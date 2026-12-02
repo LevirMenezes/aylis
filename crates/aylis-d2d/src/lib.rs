@@ -105,6 +105,37 @@ fn text_presentation_ranges(text: &str) -> Vec<(usize, usize)> {
     out
 }
 
+/// Os trechos (em bytes) que pedem emoji colorido com U+FE0F depois de um caractere que a
+/// fonte do texto também pode ter (`❤️`, `☺️`, a tecla `#️⃣`): o caractere, o U+FE0F e o resto
+/// da sequência (ZWJ, tom de pele, tecla). Sem isso, a fonte pedida desenhava o dela, sem cor.
+/// A mesma regra do `aylis-skia`; o navegador já faz assim.
+fn emoji_presentation_ranges(text: &str) -> Vec<(usize, usize)> {
+    use unicode_properties::UnicodeEmoji;
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut out = Vec::new();
+    let mut k = 0;
+    while k < chars.len() {
+        let (i, c) = chars[k];
+        let after = |n: usize| chars.get(k + n).map(|&(_, c)| c);
+        let joined = k > 0 && chars[k - 1].1 == '\u{200D}';
+        if after(1) != Some('\u{FE0F}') || joined || !c.is_emoji_char() || (c.is_ascii() && after(2) != Some('\u{20E3}')) {
+            k += 1;
+            continue;
+        }
+        let mut e = k + 2;
+        loop {
+            match chars.get(e).map(|&(_, c)| c) {
+                Some('\u{FE0F}' | '\u{20E3}' | '\u{1F3FB}'..='\u{1F3FF}' | '\u{E0020}'..='\u{E007F}') => e += 1,
+                Some('\u{200D}') if e + 1 < chars.len() => e += 2,
+                _ => break,
+            }
+        }
+        out.push((i, chars.get(e).map_or(text.len(), |&(j, _)| j)));
+        k = e;
+    }
+    out
+}
+
 const INFINITE: D2D_RECT_F = D2D_RECT_F { left: -1.0e9, top: -1.0e9, right: 1.0e9, bottom: 1.0e9 };
 
 // ---------------------------------------------------------------------------
@@ -289,6 +320,24 @@ impl Text {
         }
     }
 
+    /// O emoji pedido com U+FE0F (`❤️`) vai para a Segoe UI Emoji, colorida, mesmo que a fonte
+    /// pedida tenha o caractere (ela o desenhava sem cor). A mesma regra do Skia.
+    fn emoji_presentation(&self, layout: &IDWriteTextLayout, text: &str) {
+        let ranges = emoji_presentation_ranges(text);
+        if ranges.is_empty() {
+            return;
+        }
+        let emoji = wide("Segoe UI Emoji\0");
+        for (start, end) in ranges {
+            let at = text[..start].encode_utf16().count() as u32;
+            let length = text[start..end].encode_utf16().count() as u32;
+            // SAFETY: `emoji` termina em zero e vive até o fim da chamada; o layout é válido.
+            unsafe {
+                let _ = layout.SetFontFamilyName(PCWSTR(emoji.as_ptr()), DWRITE_TEXT_RANGE { startPosition: at, length });
+            }
+        }
+    }
+
     /// `color_glyphs: false`: os emoji ([`aylis_core::canvas::MONO_EMOJI_RANGES`]) vão para a
     /// Noto Emoji sem cor quando o app a registrou; sem ela, o desenho sem
     /// `ENABLE_COLOR_FONT` já tira a cor da fonte de emoji do sistema.
@@ -361,6 +410,7 @@ impl Text {
         let w = wide(text);
         let layout = unsafe { self.dwrite.CreateTextLayout(&w, &format, 1.0e6, 1.0e6).ok()? };
         self.text_presentation(&layout, text, key);
+        self.emoji_presentation(&layout, text);
         if key.mono_emoji {
             self.mono_emoji(&layout, text);
         }
@@ -453,6 +503,50 @@ impl TextService for D2dTextService {
                 SizeF::new(w, lh * lines.len().max(1) as f32)
             }
         }
+    }
+
+    fn has_glyphs(&self, text: &str, style: &TextStyle) -> Option<bool> {
+        Some(self.text.has_glyphs(text, &FontKey::of_style(style)))
+    }
+}
+
+/// As fontes em que o Windows procura o emoji e o símbolo que a fonte pedida não tem.
+const GLYPH_FALLBACK_FONTS: [&str; 2] = ["Segoe UI Emoji", "Segoe UI Symbol"];
+
+thread_local! {
+    /// As respostas do `has_glyphs` (família + texto), da geração de fontes registradas
+    /// guardada junto (`aylis_core::fonts::generation`): a consulta abre as fontes do sistema.
+    static GLYPH_ANSWERS: RefCell<(u64, HashMap<(String, String), bool>)> = RefCell::default();
+}
+
+impl Text {
+    /// A fonte pedida, a Segoe UI Emoji ou a Segoe UI Symbol tem cada caractere de `text`; e a
+    /// sequência com ZWJ sai numa figura só (sem ela, as partes saem lado a lado, bem mais
+    /// largas que um emoji).
+    fn has_glyphs(&self, text: &str, key: &FontKey) -> bool {
+        let generation = aylis_core::fonts::generation();
+        let cache_key = (key.family.clone(), text.to_string());
+        let known = GLYPH_ANSWERS.with(|a| {
+            let a = a.borrow();
+            if a.0 == generation { a.1.get(&cache_key).copied() } else { None }
+        });
+        if let Some(known) = known {
+            return known;
+        }
+        let keys: Vec<FontKey> =
+            std::iter::once(key.clone()).chain(GLYPH_FALLBACK_FONTS.iter().map(|f| FontKey { family: f.to_string(), ..key.clone() })).collect();
+        let mut found = aylis_core::canvas::emoji_base_chars(text).all(|c| keys.iter().any(|k| self.has_char(k, c)));
+        if found && text.contains('\u{200D}') {
+            found = self.width(text, key) < self.width("\u{1F600}", key) * 1.4;
+        }
+        GLYPH_ANSWERS.with(|a| {
+            let mut a = a.borrow_mut();
+            if a.0 != generation {
+                *a = (generation, HashMap::new());
+            }
+            a.1.insert(cache_key, found);
+        });
+        found
     }
 }
 

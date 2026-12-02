@@ -12,7 +12,11 @@
 //! - [`TileServerProvider`]: o servidor dos blocos do `MapView` (o endereço e o crédito);
 //! - `LoftyTagsProvider` (feature `tags`): as tags de mídia do `MediaInfo` pelo lofty;
 //! - [`OleObject`]: a automação OLE de um programa instalado (Excel, Word...), no Windows;
-//! - [`WmiQuery`]: consultas e eventos do WMI (hardware, discos, processos), no Windows.
+//! - [`WmiQuery`]: consultas e eventos do WMI (hardware, discos, processos), no Windows;
+//! - [`OfficeConverter`]: o provedor de documentos do `DocViewer` (o LibreOffice instalado
+//!   converte os do Office para PDF);
+//! - `update` (feature `update`): a atualização do app publicado no Windows, com o
+//!   componente `Updater` (o manifesto, o SHA-256 e a assinatura do mesmo publicador).
 //! - `net` (features `http` e `websocket`): o `HttpClient` e o `WebSocketClient`, com os
 //!   provedores `AylisHttpProvider` e `AylisWebSocketProvider` (o ureq e o tungstenite, ou o
 //!   `fetch` e o `WebSocket` do navegador).
@@ -25,6 +29,9 @@ mod export;
 #[cfg(any(feature = "http", feature = "websocket"))]
 pub mod net;
 pub mod ole;
+pub mod office;
+#[cfg(feature = "update")]
+pub mod update;
 #[cfg(feature = "pdf")]
 pub mod pdf;
 #[cfg(feature = "tags")]
@@ -35,6 +42,9 @@ pub use barcode::{Barcode, AylisBarcodeProvider};
 pub use barcodes::BuiltinBarcodes;
 pub use export::{CsvProvider, Export, XlsxProvider};
 pub use ole::OleObject;
+pub use office::OfficeConverter;
+#[cfg(feature = "update")]
+pub use update::Updater;
 #[cfg(feature = "pdf")]
 pub use pdf::{KrillaPdf, KrillaPdfProvider};
 pub use wmi::WmiQuery;
@@ -107,6 +117,9 @@ pub fn register(ui: &mut Ui) {
         }
     }
     ui.register_class::<TileServerProvider>("Providers");
+    ui.register_class::<OfficeConverter>("Providers");
+    #[cfg(feature = "update")]
+    ui.register_class::<Updater>("System");
     #[cfg(any(feature = "http", feature = "websocket"))]
     net::register(ui);
 }

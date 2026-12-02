@@ -559,7 +559,11 @@ fn windows7() -> Theme {
             .checked(p().fill("surface"))
             .disabled(p().opacity(0.5)),
     );
-    t.set_style("Switch", Style::new(p().fill(Color::TRANSPARENT).text("text").border("text", 1.0)).checked(p().fill("primary").border("primary", 1.0)));
+    // O `disabled` vai junto: o estilo substitui o da base inteiro.
+    t.set_style(
+        "Switch",
+        Style::new(p().fill(Color::TRANSPARENT).text("text").border("text", 1.0)).checked(p().fill("primary").border("primary", 1.0)).disabled(p().opacity(0.5)),
+    );
     t.set_style("Panel", Style::new(p().fill("surface_2").border("#D5DFE5", 1.0).radius(3.0)));
     t.set_style("ProgressBar", Style::new(p().fill("track").radius(2.0).text("success")));
     t
@@ -609,7 +613,10 @@ fn windows10(dark: bool) -> Theme {
             .checked(p().fill("primary").border("primary", 2.0))
             .disabled(p().opacity(0.4)),
     );
-    t.set_style("Switch", Style::new(p().fill(Color::TRANSPARENT).text("text").border("text", 2.0)).checked(p().fill("primary").border("primary", 2.0)));
+    t.set_style(
+        "Switch",
+        Style::new(p().fill(Color::TRANSPARENT).text("text").border("text", 2.0)).checked(p().fill("primary").border("primary", 2.0)).disabled(p().opacity(0.4)),
+    );
     t.set_style("Panel", Style::new(p().fill("surface_2").border(Color::TRANSPARENT, 0.0).radius(0.0)));
     t.set_style("ProgressBar", Style::new(p().fill("track").radius(0.0)));
     t
@@ -655,7 +662,10 @@ fn win32() -> Theme {
             .checked(p().fill("surface").border("text", 1.0))
             .disabled(p().opacity(0.5)),
     );
-    t.set_style("Switch", Style::new(p().fill("surface").text("text").border("text", 1.0)).checked(p().fill("primary").border("primary", 1.0)));
+    t.set_style(
+        "Switch",
+        Style::new(p().fill("surface").text("text").border("text", 1.0)).checked(p().fill("primary").border("primary", 1.0)).disabled(p().opacity(0.5)),
+    );
     t.set_style("Panel", Style::new(p().fill("background").border(Color::TRANSPARENT, 0.0).radius(0.0)));
     t.set_style("GroupBox", Style::new(p().fill(Color::TRANSPARENT).text("text").border("track", 1.0).radius(0.0)));
     // A barra de progresso verde, num trilho com borda.
@@ -743,7 +753,9 @@ fn windows11(dark: bool) -> Theme {
     );
     t.set_style(
         "Switch",
-        Style::new(p().fill(Color::TRANSPARENT).text("text").border("text_muted", 1.0).transition("fast")).checked(p().fill("primary").border("primary", 1.0)),
+        Style::new(p().fill(Color::TRANSPARENT).text("text").border("text_muted", 1.0).transition("fast"))
+            .checked(p().fill("primary").border("primary", 1.0))
+            .disabled(p().opacity(0.4)),
     );
     t.set_style("Panel", Style::new(p().fill("surface").border("control_stroke", 1.0).radius(8.0)));
     t.set_style("ProgressBar", Style::new(p().fill("track").radius(2.0)));

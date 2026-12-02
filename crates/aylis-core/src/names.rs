@@ -185,13 +185,16 @@ impl Ui {
     /// embutidos nele (mas com o nome deles), como o `find_in_children`.
     fn build_scope(&self, scope: ComponentId) -> HashMap<String, ComponentId> {
         let mut index = HashMap::new();
-        let mut stack: Vec<ComponentId> = self.children(scope).iter().rev().copied().collect();
+        let mut stack: Vec<ComponentId> = self.scope_children(scope).collect();
+        stack.reverse();
         while let Some(id) = stack.pop() {
             if let Some(name) = self.name(id).filter(|n| !n.is_empty()) {
                 index.entry(name.to_ascii_lowercase()).or_insert(id);
             }
             if !self.is_name_scope(id) {
-                stack.extend(self.children(id).iter().rev());
+                let start = stack.len();
+                stack.extend(self.scope_children(id));
+                stack[start..].reverse();
             }
         }
         index

@@ -138,6 +138,11 @@ impl EventValue for crate::Easing {
 impl EventValue for Vec<String> {
     const ARG: EventArg = EventArg::Value(PropKind::List);
     fn from_args(args: &EventArgs) -> Option<Self> {
+        // A lista de verdade (os caminhos de arquivos) vem como está; a dos controles que ainda
+        // mandam texto (os itens escolhidos de uma lista), separada por `;`.
+        if let EventArgs::List(items) = args {
+            return Some(items.clone());
+        }
         text_of(args).map(|t| t.split(';').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect())
     }
 }

@@ -605,3 +605,43 @@ fn drag_window_docks_a_form_and_drag_out_undocks_it() {
     assert!(ui.is_open(child), "voltou a ser janela");
     assert!(ui.get::<aylis_controls::TabStrip>(strip).unwrap().tabs().is_empty());
 }
+
+/// Uma lista no evento (os caminhos de arquivos soltos ou escolhidos) vai como array JSON, sem
+/// juntar com `;`.
+#[test]
+fn a_list_in_the_event_goes_as_a_json_array() {
+    let mut ui = ui();
+    let form = ui.add_root(aylis_controls::Form::new("frmX", 200.0, 100.0));
+    let paths = vec!["/m/a;b.mp3".to_string(), "/m/c.mp3".to_string()];
+    let json = event_to_json(&ui, form, "on_files_drop", "", &aylis_core::EventArgs::List(paths.clone()));
+    assert_eq!(json["args"], json!(paths), "{json}");
+}
+
+/// O comando `components` de um frame lista também o que flutua fora do lugar (o Popover
+/// aberto na raiz do form de fora), e o form de fora não o lista.
+#[test]
+fn the_components_of_a_frame_include_its_open_popover() {
+    let mut ui = ui();
+    let main = ui.add_root(aylis_controls::Form::new("frmPrincipal", 600.0, 400.0));
+    ui.set_name(main, "frmPrincipal").unwrap();
+    let frame = ui.add(aylis_controls::Form::new("fraLinha", 300.0, 100.0), main);
+    ui.set_name_scope(frame, true);
+    ui.set_name(frame, "fraLinha").unwrap();
+    let anchor = ui.add(aylis_controls::Button::new("…"), frame);
+    ui.set_name(anchor, "btnMais").unwrap();
+    let popover = ui.add(aylis_controls::Popover::default(), frame);
+    ui.set_name(popover, "popAcoes").unwrap();
+    ui.show(main).unwrap();
+    ui.layout();
+    aylis_controls::Popover::popup(&mut ui, popover, anchor).unwrap();
+    assert_eq!(ui.parent(popover), Some(main));
+    let names = |ui: &mut Ui, form: aylis_core::ComponentId| -> Vec<String> {
+        let out = run(ui, json!({ "cmd": "components", "target": form.to_u64() }));
+        let list = out.get("result").cloned().unwrap_or(out);
+        list.as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap().to_string()).collect()
+    };
+    let inner = names(&mut ui, frame);
+    assert!(inner.contains(&"popAcoes".to_string()), "{inner:?}");
+    let outer = names(&mut ui, main);
+    assert!(!outer.contains(&"popAcoes".to_string()), "{outer:?}");
+}

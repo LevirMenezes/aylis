@@ -150,6 +150,14 @@ struct Plan<'a> {
     /// Os prefixos dos `UrlScheme` ligados (prefixo e descrição): registrados e tirados na
     /// desinstalação.
     schemes: Vec<(String, String)>,
+    /// Os AppUserModelID que as notificações do app gravam: tirados na desinstalação.
+    app_ids: Vec<String>,
+    /// O AppUserModelID do app (`publish.windows.app_user_model_id`), gravado nos atalhos.
+    aumid: Option<String>,
+    /// As chaves de `publish.windows.uninstall_registry`, sem o `HKCU\` (já conferidas).
+    uninstall_keys: Vec<String>,
+    /// As pastas de dados (`publish.windows.data_dir`) com os marcadores do projeto.
+    data_dirs: Vec<String>,
 }
 
 impl<'a> Plan<'a> {
@@ -169,7 +177,11 @@ impl<'a> Plan<'a> {
             extra: extra.to_vec(),
             icon,
             texts: texts(&project.locale),
-            schemes: super::url_schemes(project).into_iter().map(|(s, d)| (s, if d.is_empty() { app.clone() } else { d })).collect(),
+            app_ids: super::notification_app_ids(project),
+            aumid: Some(project.publish.windows.app_user_model_id.trim().to_string()).filter(|id| aylis_project::valid_app_user_model_id(id)),
+            uninstall_keys: project.publish.windows.uninstall_registry.iter().filter_map(|k| aylis_project::uninstall_registry_key(k).ok()).collect(),
+            data_dirs: project.publish.windows.data_dir.iter().map(|d| d.trim().to_string()).filter(|d| !d.is_empty()).collect(),
+            schemes: super::windows_url_schemes(project).into_iter().map(|(s, d)| (s, if d.is_empty() { app.clone() } else { d })).collect(),
             app,
             publisher,
         }
@@ -195,6 +207,91 @@ impl<'a> Plan<'a> {
     }
 }
 
+/// Confere as opções do Windows que vão para o registro e para os scripts dos instaladores (o
+/// AppUserModelID, os protocolos e as chaves apagadas na desinstalação): a publicação para no
+/// primeiro erro, com a mensagem, em vez de gerar um instalador que faz outra coisa.
+pub fn check_windows_options(w: &WindowsOptions) -> Result<(), String> {
+    let id = w.app_user_model_id.trim();
+    if !id.is_empty() && !aylis_project::valid_app_user_model_id(id) {
+        return Err(format!("AppUserModelID inválido ({id}): só letras, números, '.', '-' e '_', até 128"));
+    }
+    for scheme in &w.url_schemes {
+        aylis_core::platform::check_scheme(scheme).map_err(|e| format!("protocolo {scheme}: {e}"))?;
+    }
+    for key in &w.uninstall_registry {
+        aylis_project::uninstall_registry_key(key)?;
+    }
+    for dir in &w.data_dir {
+        let dir = dir.trim();
+        // A desinstalação apaga a pasta inteira: nada de subir (`..`), de aspas que quebrem o
+        // script, nem de uma pasta raiz (`{localappdata}` sozinho apagaria os dados de todos os
+        // programas).
+        let parts = dir.replace('/', "\\").split('\\').filter(|p| !p.trim().is_empty()).count();
+        if dir.contains("..") || dir.contains(['"', '\'', '$', '%', '`']) || parts < 2 {
+            return Err(format!("pasta de dados {dir}: use uma pasta do app ({{localappdata}}\\App), sem '..' nem aspas"));
+        }
+    }
+    Ok(())
+}
+
+/// A função do NSIS que grava o AppUserModelID num atalho já criado (`Push atalho`, `Push id`,
+/// `Call AylisSetAppUserModelId`): o `IShellLinkW` carregado pelo `IPersistFile`, a
+/// propriedade `System.AppUserModel.ID` pelo `IPropertyStore`, tudo pelo plugin `System` que
+/// vem com o NSIS. O `CreateShortcut` do NSIS não tem a opção.
+const NSIS_SET_AUMID: &str = r#"Function AylisSetAppUserModelId
+  Exch $1
+  Exch
+  Exch $0
+  Push $2
+  Push $3
+  Push $4
+  Push $5
+  Push $6
+  Push $7
+  Push $8
+  System::Call 'ole32::CoCreateInstance(g "{00021401-0000-0000-C000-000000000046}", p 0, i 1, g "{000214F9-0000-0000-C000-000000000046}", *p .r2) i .r3'
+  ${If} $3 = 0
+    System::Call '$2->0(g "{0000010b-0000-0000-C000-000000000046}", *p .r4) i .r3'
+    ${If} $3 = 0
+      System::Call '$4->5(w r0, i 2) i .r3'
+      ${If} $3 = 0
+        System::Call '$2->0(g "{886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99}", *p .r5) i .r3'
+        ${If} $3 = 0
+          System::Call '*(&g16 "{9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3}", &i4 5) p .r6'
+          System::Call '*(&w${NSIS_MAX_STRLEN} r1) p .r7'
+          System::Call '*(&i2 31, &i6 0, p r7, p 0) p .r8'
+          System::Call '$5->6(p r6, p r8) i .r3'
+          System::Call '$5->7() i .r3'
+          System::Call '$5->2()'
+          System::Free $8
+          System::Free $7
+          System::Free $6
+          System::Call '$4->6(p 0, i 1) i .r3'
+        ${EndIf}
+      ${EndIf}
+      System::Call '$4->2()'
+    ${EndIf}
+    System::Call '$2->2()'
+  ${EndIf}
+  Pop $8
+  Pop $7
+  Pop $6
+  Pop $5
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $0
+  Pop $1
+FunctionEnd"#;
+
+/// O AppUserModelID do projeto e o CLSID do ativador das notificações dele (o mesmo que o app
+/// registra em execução, [`aylis_core::platform::toast_activator_clsid`]).
+fn activator(p: &Plan) -> Option<(String, String)> {
+    let id = p.aumid.clone()?;
+    let clsid = aylis_core::platform::clsid_text(aylis_core::platform::toast_activator_clsid(&id));
+    Some((id, clsid))
+}
+
 /// Texto entre aspas no NSIS (`$\"` para as aspas). O `$` fica: os caminhos usam as variáveis
 /// do NSIS (`$SMPROGRAMS`), e os textos fixos não têm cifrão.
 fn nsis_str(text: &str) -> String {
@@ -204,6 +301,7 @@ fn nsis_str(text: &str) -> String {
 /// Gera e compila o instalador do NSIS em `out`.
 pub(super) fn nsis(project: &Project, exe: &Path, extra: &[PathBuf], out: &Path, control: &Control, sink: Sink) -> Result<PathBuf, String> {
     let makensis = makensis().ok_or("NSIS não encontrado (instale de nsis.sourceforge.io ou defina NSIS_HOME)")?;
+    check_windows_options(&project.publish.windows)?;
     sink(Event::Step("Montando o instalador (NSIS)…".into()));
     let p = Plan::new(project, exe, extra);
     let target = out.join(&p.out_name);
@@ -317,6 +415,9 @@ fn nsis_script(p: &Plan, target: &Path) -> String {
         line("!insertmacro AYLIS_CLOSE_APP \"\"");
         line("!insertmacro AYLIS_CLOSE_APP \"un.\"");
     }
+    if p.aumid.is_some() {
+        line(NSIS_SET_AUMID);
+    }
     line("Function .onInit");
     line("  ${IfNot} ${RunningX64}");
     line(&format!("    MessageBox MB_OK|MB_ICONSTOP {}", nsis_str(&format!("{app} {}", t.need_64))));
@@ -342,6 +443,11 @@ fn nsis_script(p: &Plan, target: &Path) -> String {
     line("  WriteUninstaller \"$INSTDIR\\uninstall.exe\"");
     line(&format!("  CreateDirectory {}", nsis_str(&format!("$SMPROGRAMS\\{app}"))));
     line(&format!("  CreateShortcut {} \"{exe_target}\"", nsis_str(&format!("$SMPROGRAMS\\{app}\\{app}.lnk"))));
+    if let Some(id) = &p.aumid {
+        line(&format!("  Push {}", nsis_str(&format!("$SMPROGRAMS\\{app}\\{app}.lnk"))));
+        line(&format!("  Push \"{id}\""));
+        line("  Call AylisSetAppUserModelId");
+    }
     line(&format!("  WriteRegStr HKCU {} \"InstallDir\" \"$INSTDIR\"", nsis_str(&format!("Software\\{app}"))));
     for (name, value) in [("DisplayName", nsis_str(app)), ("DisplayVersion", nsis_str(&p.version)), ("Publisher", nsis_str(&p.publisher)), ("DisplayIcon", format!("\"{exe_target}\""))] {
         line(&format!("  WriteRegStr HKCU {} \"{name}\" {value}", nsis_str(&uninst)));
@@ -355,6 +461,18 @@ fn nsis_script(p: &Plan, target: &Path) -> String {
         line(&format!("  WriteRegStr HKCU {} \"URL Protocol\" \"\"", nsis_str(&key)));
         line(&format!("  WriteRegStr HKCU {} \"\" '\"{exe_target}\",0'", nsis_str(&format!("{key}\\DefaultIcon"))));
         line(&format!("  WriteRegStr HKCU {} \"\" '\"{exe_target}\" \"%1\"'", nsis_str(&format!("{key}\\shell\\open\\command"))));
+    }
+    // O ativador das notificações (o toque com o app fechado, os botões que não abrem o app): o
+    // `CustomActivator` do AppUserModelID e o `LocalServer32` do CLSID apontando para o exe.
+    if let Some((id, clsid)) = activator(p) {
+        let key = format!("Software\\Classes\\AppUserModelId\\{id}");
+        line(&format!("  WriteRegStr HKCU {} \"DisplayName\" {}", nsis_str(&key), nsis_str(app)));
+        line(&format!("  WriteRegStr HKCU {} \"CustomActivator\" \"{clsid}\"", nsis_str(&key)));
+        line(&format!(
+            "  WriteRegStr HKCU {} \"\" '\"{exe_target}\" {}'",
+            nsis_str(&format!("Software\\Classes\\CLSID\\{clsid}\\LocalServer32")),
+            aylis_core::platform::TOAST_ACTIVATED_ARG
+        ));
     }
     line("SectionEnd");
     if let Some(on) = autostart {
@@ -372,6 +490,11 @@ fn nsis_script(p: &Plan, target: &Path) -> String {
     if let Some(on) = desktop {
         line(&format!("Section {}{} SecDesktop", if on { "" } else { "/o " }, nsis_str(t.desktop)));
         line(&format!("  CreateShortcut {} \"{exe_target}\"", nsis_str(&format!("$DESKTOP\\{app}.lnk"))));
+        if let Some(id) = &p.aumid {
+            line(&format!("  Push {}", nsis_str(&format!("$DESKTOP\\{app}.lnk"))));
+            line(&format!("  Push \"{id}\""));
+            line("  Call AylisSetAppUserModelId");
+        }
         line("SectionEnd");
     }
     if let Some(on) = admin {
@@ -453,9 +576,25 @@ fn nsis_script(p: &Plan, target: &Path) -> String {
     for (scheme, _) in &p.schemes {
         line(&format!("  DeleteRegKey HKCU {}", nsis_str(&format!("Software\\Classes\\{scheme}"))));
     }
-    if !p.w.data_dir.is_empty() {
-        line(&format!("  MessageBox MB_YESNO|MB_ICONQUESTION {} IDNO +2", nsis_str(t.remove_data)));
-        line(&format!("    RMDir /r \"{}\"", expand(&p.w.data_dir, true)));
+    for id in &p.app_ids {
+        line(&format!("  DeleteRegKey HKCU {}", nsis_str(&format!("Software\\Classes\\AppUserModelId\\{id}"))));
+    }
+    if let Some((id, clsid)) = activator(p) {
+        if !p.app_ids.contains(&id) {
+            line(&format!("  DeleteRegKey HKCU {}", nsis_str(&format!("Software\\Classes\\AppUserModelId\\{id}"))));
+        }
+        line(&format!("  DeleteRegKey HKCU {}", nsis_str(&format!("Software\\Classes\\CLSID\\{clsid}"))));
+    }
+    for key in &p.uninstall_keys {
+        line(&format!("  DeleteRegKey HKCU {}", nsis_str(key)));
+    }
+    if !p.data_dirs.is_empty() {
+        // Uma pergunta para todas as pastas.
+        line(&format!("  MessageBox MB_YESNO|MB_ICONQUESTION {} IDNO aylis_keep_data", nsis_str(t.remove_data)));
+        for dir in &p.data_dirs {
+            line(&format!("    RMDir /r \"{}\"", expand(dir, true)));
+        }
+        line("  aylis_keep_data:");
     }
     line("SectionEnd");
     s
@@ -469,6 +608,7 @@ fn inno_str(text: &str) -> String {
 /// Gera e compila o instalador do Inno Setup em `out`.
 pub(super) fn inno(project: &Project, exe: &Path, extra: &[PathBuf], out: &Path, control: &Control, sink: Sink) -> Result<PathBuf, String> {
     let iscc = iscc().ok_or("Inno Setup não encontrado (instale de jrsoftware.org/isinfo.php; o ISCC.exe vem junto)")?;
+    check_windows_options(&project.publish.windows)?;
     sink(Event::Step("Montando o instalador (Inno Setup)…".into()));
     let p = Plan::new(project, exe, extra);
     let target = out.join(&p.out_name);
@@ -568,11 +708,13 @@ fn inno_script(p: &Plan, out: &Path, guid: &str) -> String {
     }
     line("");
     line("[Icons]");
-    line(&format!("Name: \"{{autoprograms}}\\{app}\"; Filename: \"{exe_rel}\""));
+    // O AppUserModelID no atalho (o mesmo que o app põe no processo).
+    let aumid = p.aumid.as_ref().map(|id| format!("; AppUserModelID: \"{id}\"")).unwrap_or_default();
+    line(&format!("Name: \"{{autoprograms}}\\{app}\"; Filename: \"{exe_rel}\"{aumid}"));
     if desktop.is_some() {
-        line(&format!("Name: \"{{autodesktop}}\\{app}\"; Filename: \"{exe_rel}\"; Tasks: desktopicon"));
+        line(&format!("Name: \"{{autodesktop}}\\{app}\"; Filename: \"{exe_rel}\"; Tasks: desktopicon{aumid}"));
     }
-    if autostart.is_some() || admin.is_some() || !p.schemes.is_empty() {
+    if autostart.is_some() || admin.is_some() || !p.schemes.is_empty() || !p.app_ids.is_empty() || !p.uninstall_keys.is_empty() || p.aumid.is_some() {
         line("");
         line("[Registry]");
     }
@@ -589,6 +731,30 @@ fn inno_script(p: &Plan, out: &Path, guid: &str) -> String {
         line(&format!("Root: HKCU; Subkey: \"{key}\\DefaultIcon\"; ValueType: string; ValueName: \"\"; ValueData: \"\"\"{exe_rel}\"\",0\""));
         line(&format!("Root: HKCU; Subkey: \"{key}\\shell\\open\\command\"; ValueType: string; ValueName: \"\"; ValueData: \"\"\"{exe_rel}\"\" \"\"%1\"\"\""));
     }
+    let activator = activator(p);
+    for id in &p.app_ids {
+        if activator.as_ref().is_some_and(|(a, _)| a == id) {
+            continue;
+        }
+        // Não cria a chave (quem grava é o app, na primeira notificação): só tira na desinstalação.
+        line(&format!("Root: HKCU; Subkey: \"Software\\Classes\\AppUserModelId\\{id}\"; Flags: uninsdeletekey dontcreatekey"));
+    }
+    // O ativador das notificações (as chaves `{` do Inno dobradas).
+    if let Some((id, clsid)) = activator {
+        let key = format!("Software\\Classes\\AppUserModelId\\{id}");
+        let clsid_inno = clsid.replace('{', "{{");
+        line(&format!("Root: HKCU; Subkey: \"{key}\"; ValueType: string; ValueName: \"DisplayName\"; ValueData: {}; Flags: uninsdeletekey", inno_str(app)));
+        line(&format!("Root: HKCU; Subkey: \"{key}\"; ValueType: string; ValueName: \"CustomActivator\"; ValueData: \"{clsid_inno}\""));
+        line(&format!(
+            "Root: HKCU; Subkey: \"Software\\Classes\\CLSID\\{clsid_inno}\\LocalServer32\"; ValueType: string; ValueName: \"\"; ValueData: \"\"\"{exe_rel}\"\" {}\"; Flags: uninsdeletekey",
+            aylis_core::platform::TOAST_ACTIVATED_ARG
+        ));
+        line(&format!("Root: HKCU; Subkey: \"Software\\Classes\\CLSID\\{clsid_inno}\"; Flags: uninsdeletekey dontcreatekey"));
+    }
+    for key in &p.uninstall_keys {
+        // As chaves do app (`publish.windows.uninstall_registry`): só apagadas na desinstalação.
+        line(&format!("Root: HKCU; Subkey: \"{key}\"; Flags: uninsdeletekey dontcreatekey"));
+    }
     if autostart.is_some() {
         let args = if p.w.autostart_args.is_empty() { String::new() } else { format!(" {}", p.w.autostart_args) };
         let run = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -601,14 +767,18 @@ fn inno_script(p: &Plan, out: &Path, guid: &str) -> String {
         line("[Run]");
         line(&format!("Filename: \"{exe_rel}\"; Flags: nowait postinstall skipifsilent"));
     }
-    if !p.w.data_dir.is_empty() {
+    if !p.data_dirs.is_empty() {
         line("");
         line("[Code]");
         line("procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);");
         line("begin");
         line("  if CurUninstallStep = usPostUninstall then");
         line(&format!("    if MsgBox('{}', mbConfirmation, MB_YESNO) = IDYES then", t.remove_data.replace('\'', "''")));
-        line(&format!("      DelTree(ExpandConstant('{}'), True, True, True);", expand(&p.w.data_dir, false).replace('\'', "''")));
+        line("    begin");
+        for dir in &p.data_dirs {
+            line(&format!("      DelTree(ExpandConstant('{}'), True, True, True);", expand(dir, false).replace('\'', "''")));
+        }
+        line("    end;");
         line("end;");
     }
     s
@@ -673,6 +843,119 @@ mod tests {
         let inno = inno_script(&p, Path::new("C:/out"), "{0000}");
         assert!(inno.contains(r#"Subkey: "Software\Classes\pedidos"; ValueType: string; ValueName: ""; ValueData: "URL:Pedidos da loja"; Flags: uninsdeletekey"#), "{inno}");
         assert!(inno.contains(r#"loja.exe"" ""%1"""#), "{inno}");
+        assert_eq!(inno.matches("[Registry]").count(), 1);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// As opções do Windows nos três instaladores: o AppUserModelID no atalho, os protocolos sem o
+    /// componente, as chaves apagadas na desinstalação e mais de uma pasta de dados.
+    #[test]
+    fn the_windows_options_reach_the_three_installers() {
+        let base = std::env::temp_dir().join(format!("aylis_windows_options_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let mut project = aylis_project::create(&base, "Loja", aylis_project::Language::Rust).unwrap();
+        let w = &mut project.publish.windows;
+        w.app_user_model_id = "Empresa.Loja".into();
+        w.url_schemes = vec!["loja".into()];
+        w.uninstall_registry = vec![r"HKCU\Software\Empresa\Loja".into()];
+        w.data_dir = vec![r"{localappdata}\Loja".into(), r"{appdata}\Loja".into()];
+        w.desktop_shortcut = "on".into();
+        assert_eq!(check_windows_options(&project.publish.windows), Ok(()));
+        let p = Plan::new(&project, Path::new("C:/build/loja.exe"), &[]);
+
+        let nsis = nsis_script(&p, Path::new("C:/out/Loja-setup.exe"));
+        assert!(nsis.contains("Function AylisSetAppUserModelId"), "{nsis}");
+        assert_eq!(nsis.matches("Call AylisSetAppUserModelId").count(), 2, "o menu Iniciar e a área de trabalho");
+        assert!(nsis.contains("  Push \"Empresa.Loja\""), "{nsis}");
+        assert!(nsis.contains(r#"WriteRegStr HKCU "Software\Classes\loja" "URL Protocol" """#), "{nsis}");
+        let uninstall = &nsis[nsis.find("Section \"Uninstall\"").unwrap()..];
+        assert!(uninstall.contains(r#"DeleteRegKey HKCU "Software\Empresa\Loja""#), "{uninstall}");
+        assert_eq!(uninstall.matches("MessageBox MB_YESNO").count(), 1, "uma pergunta para as duas pastas");
+        assert!(uninstall.contains(r#"RMDir /r "$LOCALAPPDATA\Loja""#) && uninstall.contains(r#"RMDir /r "$APPDATA\Loja""#), "{uninstall}");
+
+        let inno = inno_script(&p, Path::new("C:/out"), "{0000}");
+        assert!(inno.contains(r#"Filename: "{app}\loja.exe"; AppUserModelID: "Empresa.Loja""#), "{inno}");
+        assert!(inno.contains(r#"Root: HKCU; Subkey: "Software\Classes\loja"; ValueType: string"#), "{inno}");
+        assert!(inno.contains(r#"Root: HKCU; Subkey: "Software\Empresa\Loja"; Flags: uninsdeletekey dontcreatekey"#), "{inno}");
+        assert!(inno.contains(r"DelTree(ExpandConstant('{localappdata}\Loja')") && inno.contains(r"DelTree(ExpandConstant('{userappdata}\Loja')"), "{inno}");
+
+        let wxs = super::super::wix_source(&project, Path::new("C:/build/loja.exe"), &[]);
+        assert!(wxs.contains(r#"<ShortcutProperty Key="System.AppUserModel.ID" Value="Empresa.Loja" />"#), "{wxs}");
+        assert!(wxs.contains(r#"Key="Software\Classes\loja""#), "{wxs}");
+        assert!(wxs.contains(r#"<RemoveRegistryKey Root="HKCU" Key="Software\Empresa\Loja" Action="removeOnUninstall" />"#), "{wxs}");
+
+        // O que mexe no registro de outros é recusado antes de gerar.
+        for bad in [r"HKCU\Software", r"HKLM\Software\Empresa", r"HKCU\Software\..\Microsoft", r"HKCU\Software\Empresa\\Loja"] {
+            let mut w = project.publish.windows.clone();
+            w.uninstall_registry = vec![bad.into()];
+            assert!(check_windows_options(&w).is_err(), "{bad}");
+        }
+        let mut w = project.publish.windows.clone();
+        w.app_user_model_id = "Empresa App\"".into();
+        assert!(check_windows_options(&w).is_err());
+        for bad in ["{localappdata}", r"{appdata}\..\Outro", r"C:\", r"{localappdata}\App$"] {
+            let mut w = project.publish.windows.clone();
+            w.data_dir = vec![bad.into()];
+            assert!(check_windows_options(&w).is_err(), "{bad}");
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// O AppUserModelID que as notificações gravam no registro sai na desinstalação: o padrão
+    /// (do título do form principal) e o `app_id` de uma `Notification`.
+    #[test]
+    fn the_toast_activator_is_registered_and_removed_by_the_installers() {
+        let dir = std::env::temp_dir().join(format!("aylis-activator-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut project = aylis_project::create(&dir, "Loja", aylis_project::Language::Rust).unwrap();
+        project.publish.windows.app_user_model_id = "Empresa.Loja".into();
+        let exe = dir.join("Loja.exe");
+        let plan = Plan::new(&project, &exe, &[]);
+        let clsid = aylis_core::platform::clsid_text(aylis_core::platform::toast_activator_clsid("Empresa.Loja"));
+        let nsis = nsis_script(&plan, &dir.join("setup.exe"));
+        assert!(nsis.contains(&format!(r#"WriteRegStr HKCU "Software\Classes\AppUserModelId\Empresa.Loja" "CustomActivator" "{clsid}""#)), "{nsis}");
+        assert!(nsis.contains(&format!(r#"WriteRegStr HKCU "Software\Classes\CLSID\{clsid}\LocalServer32" "" '"$INSTDIR\Loja.exe" --aylis-toast-activated'"#)), "{nsis}");
+        assert!(nsis.contains(&format!(r#"DeleteRegKey HKCU "Software\Classes\CLSID\{clsid}""#)), "{nsis}");
+        let inno = inno_script(&plan, &dir, "{GUID}");
+        let doubled = clsid.replace('{', "{{");
+        assert!(inno.contains(&format!(r#"ValueName: "CustomActivator"; ValueData: "{doubled}""#)), "{inno}");
+        assert!(inno.contains(&format!(r#"Subkey: "Software\Classes\CLSID\{doubled}\LocalServer32"; ValueType: string; ValueName: ""; ValueData: """{{app}}\Loja.exe"" --aylis-toast-activated"; Flags: uninsdeletekey"#)), "{inno}");
+        let wix = super::super::wix_source(&project, &exe, &[]);
+        assert!(wix.contains(&format!(r#"Key="Software\Classes\CLSID\{clsid}\LocalServer32""#)), "{wix}");
+        assert!(wix.contains(&format!(r#"Name="CustomActivator" Type="string" Value="{clsid}""#)), "{wix}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_notification_app_ids_are_removed_by_the_uninstallers() {
+        let base = std::env::temp_dir().join(format!("aylis_notification_ids_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let project = aylis_project::create(&base, "Loja", aylis_project::Language::Rust).unwrap();
+        let main = project.read_form(&project.main_form).unwrap();
+        let mut main: serde_json::Value = serde_json::from_str(&main).unwrap();
+        main["root"]["caption"] = "Minha Loja!".into();
+        std::fs::write(project.file(&project.form(&project.main_form).unwrap().file), main.to_string()).unwrap();
+        std::fs::write(
+            project.dir().join("forms").join("avisos.json"),
+            r#"{ "root": { "class": "Form", "children": [
+                { "class": "Notification", "name": "a", "app_id": "empresa.loja" },
+                { "class": "Notification", "name": "b", "app_name": "Caixa" },
+                { "class": "Notification", "name": "c", "app_id": "mau\\id" } ] } }"#,
+        )
+        .unwrap();
+        let ids = super::super::notification_app_ids(&project);
+        assert_eq!(ids, ["aylis.caixa", "aylis.minhaloja", "empresa.loja"]);
+        let p = Plan::new(&project, Path::new("C:/build/loja.exe"), &[]);
+        let nsis = nsis_script(&p, Path::new("C:/out/Loja-setup.exe"));
+        let uninstall = &nsis[nsis.find("Section \"Uninstall\"").unwrap()..];
+        for id in &ids {
+            assert!(uninstall.contains(&format!(r#"DeleteRegKey HKCU "Software\Classes\AppUserModelId\{id}""#)), "{uninstall}");
+        }
+        let inno = inno_script(&p, Path::new("C:/out"), "{0000}");
+        assert!(inno.contains(r#"Root: HKCU; Subkey: "Software\Classes\AppUserModelId\aylis.minhaloja"; Flags: uninsdeletekey dontcreatekey"#), "{inno}");
         assert_eq!(inno.matches("[Registry]").count(), 1);
         let _ = std::fs::remove_dir_all(&base);
     }

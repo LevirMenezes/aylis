@@ -89,6 +89,7 @@ fn key(key: &WinitKey) -> Key {
             NamedKey::F10 => Key::F(10),
             NamedKey::F11 => Key::F(11),
             NamedKey::F12 => Key::F(12),
+            NamedKey::ContextMenu => Key::ContextMenu,
             _ => Key::Unknown,
         },
         WinitKey::Character(text) => match text.chars().next() {

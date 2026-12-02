@@ -20,6 +20,7 @@ Texto fixo na tela: um título, uma legenda, a explicação de um campo. Quebra 
 | `bold` | Negrito | lógico | Negrito (atalho do `font_weight` = `bold`; a fonte em si é a do `ControlBase`: `font_family`, `font_size`...). |
 | `color` | Cor | cor | Cor do texto; `None` usa a do tema. |
 | `highlight` | Destacar | texto | Trecho a destacar (o `v-highlight`): cada ocorrência, sem diferenciar maiúsculas e acentos, ganha o fundo marcado (cor `highlight` do tema, ou `warning` clara). |
+| `highlight_mode` | Modo de destaque | um de: `phrase`, `words` | Como o `highlight` é procurado: `phrase` (o padrão), o trecho inteiro como foi escrito; `words`, cada termo separado por espaço, marcado onde aparecer. |
 | `letter_spacing` | Espaço entre letras | número | Espaço a mais entre as letras, em pixels (os títulos em caixa-alta espaçados). |
 | `text_case` | Maiúsculas/minúsculas | um de: `none`, `upper`, `lower` | Maiúsculas ou minúsculas ao desenhar (o texto não muda). |
 | `markup` | Formatação no texto | lógico | O texto traz marcas simples no meio, que viram estilo em vez de aparecer (os textos com HTML simples de um app web): `<b>` negrito, `<sb>` seminegrito, `<i>` itálico, `<u>` sublinhado, `<code>` fonte mono, `<small>` e `<big>` (85% e 120%), `<size=18>`, `<color=text_muted>` (token do tema ou `#rrggbb`), `<br>` (quebra) e `<tag=fundo,borda>` (a etiqueta: fundo e borda, cada um token ou `#rrggbb`, a borda opcional; o raio `sm` e o espaçamento `xs` do tema; não quebra no meio). Ver `markup_spans`. |

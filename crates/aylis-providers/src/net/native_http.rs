@@ -1,6 +1,6 @@
-//! O HTTP do Aylis fora do navegador: o `ureq` (rustls, as raízes do Mozilla embutidas) em
-//! quatro threads de trabalho, criadas no primeiro pedido e paradas no `recv` depois (parado
-//! não gasta). Os redirecionamentos são seguidos aqui, um a um, para conferir cada endereço:
+//! O HTTP do Aylis fora do navegador: o `ureq` (rustls, as raízes do Mozilla embutidas ou, com
+//! o `system_roots` do projeto, o verificador do sistema) em quatro threads de trabalho,
+//! criadas no primeiro pedido e paradas no `recv` depois (parado não gasta). Os redirecionamentos são seguidos aqui, um a um, para conferir cada endereço:
 //! sem descer de `https` para `http`, e sem levar `Authorization`/`Cookie` para outro host.
 
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -30,26 +30,55 @@ fn queue() -> &'static Mutex<Sender<Job>> {
 }
 
 fn worker(rx: &Mutex<Receiver<Job>>) {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .user_agent(USER_AGENT)
-        // O status volta como resposta (um 404 não é falha de transporte).
-        .http_status_as_error(false)
-        // Os redirecionamentos são seguidos em `run`, conferidos um a um.
-        .max_redirects(0)
-        .build()
-        .into();
+    let mut system_roots = aylis_core::providers::system_roots();
+    let mut client = agent(system_roots);
     loop {
         let job = match rx.lock() {
             Ok(r) => r.recv(),
             Err(_) => return,
         };
         let Ok((request, done)) = job else { return };
-        done(run(&agent, request));
+        // O app ligou ou desligou as raízes do sistema depois do primeiro pedido.
+        if aylis_core::providers::system_roots() != system_roots {
+            system_roots = !system_roots;
+            client = agent(system_roots);
+        }
+        done(run(&client, request));
     }
 }
 
+/// O agente, com as raízes do sistema ([`aylis_core::providers::set_system_roots`]) ou as do
+/// Mozilla embutidas.
+fn agent(system_roots: bool) -> ureq::Agent {
+    let tls = ureq::tls::TlsConfig::builder().root_certs(root_certs(system_roots)).build();
+    ureq::Agent::config_builder()
+        .user_agent(USER_AGENT)
+        .tls_config(tls)
+        // O status volta como resposta (um 404 não é falha de transporte).
+        .http_status_as_error(false)
+        // Os redirecionamentos são seguidos em `run`, conferidos um a um.
+        .max_redirects(0)
+        .build()
+        .into()
+}
+
+/// O verificador do sistema no Windows, no macOS e no Linux; no Android (lá ele exige o JNI) e
+/// no iOS ficam as raízes embutidas.
+fn root_certs(system_roots: bool) -> ureq::tls::RootCerts {
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    if system_roots {
+        return ureq::tls::RootCerts::PlatformVerifier;
+    }
+    let _ = system_roots;
+    ureq::tls::RootCerts::WebPki
+}
+
 /// Põe o pedido na fila das threads de trabalho.
-pub(super) fn send(request: HttpRequest, done: HttpDone) {
+pub(super) fn send(mut request: HttpRequest, done: HttpDone) {
+    // Sem `User-Agent` no pedido nem no provedor: o do app (o nome e a versão do projeto).
+    if request.header_value("user-agent").is_none() {
+        request.set_header("User-Agent", &aylis_core::providers::http_user_agent());
+    }
     let job = (request, done);
     let (_, done) = match queue().lock() {
         Ok(q) => match q.send(job) {
@@ -153,6 +182,25 @@ pub(crate) fn join(base: &str, location: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::join;
+
+    /// Com as raízes do sistema ligadas, o pedido chega ao TLS sem pânico (o `ureq` sem o
+    /// verificador da plataforma entra em pânico ao montar o TLS), e a falha volta como erro.
+    #[test]
+    fn the_system_roots_switch_picks_the_platform_verifier() {
+        let embedded = super::agent(false);
+        assert!(matches!(embedded.config().tls_config().root_certs(), ureq::tls::RootCerts::WebPki));
+        let system = super::agent(true);
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+        assert!(matches!(system.config().tls_config().root_certs(), ureq::tls::RootCerts::PlatformVerifier));
+        // Um servidor que aceita a conexão e fecha: o TLS é montado e o aperto de mão falha.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || drop(listener.accept()));
+        let request = aylis_core::providers::HttpRequest::get(format!("https://127.0.0.1:{port}/"));
+        let result = super::run(&system, request);
+        assert!(result.is_err(), "{:?}", result.map(|r| r.status));
+        let _ = server.join();
+    }
 
     #[test]
     fn location_joins_like_a_browser() {

@@ -15,18 +15,21 @@ fn the_form_gets_the_dropped_files_with_the_point() {
     let form = ui.add_root(Form::new("frmX", 400.0, 300.0));
     let zone = ui.add(FileDropZone::default(), form);
     ui.control_mut(zone).unwrap().set_width(100.0).set_height(50.0);
-    let got = Rc::new(RefCell::new(String::new()));
+    let got = Rc::new(RefCell::new(Vec::<String>::new()));
     let seen = got.clone();
     ui.on(form, "on_files_drop", move |_, _, args| {
-        if let EventArgs::Text(t) = args {
-            *seen.borrow_mut() = t.clone();
+        if let EventArgs::List(paths) = args {
+            seen.borrow_mut().extend(paths.iter().cloned());
         }
     });
     ui.show(form).unwrap();
     ui.layout();
     // Longe da zona: o form.
-    assert!(ui.drop_files(form, PointF::new(300.0, 200.0), vec!["/m/a.mp3".into(), "/m/b.flac".into()]));
-    assert_eq!(*got.borrow(), "/m/a.mp3;/m/b.flac");
+    // Os N arquivos num evento só, como lista: um `;` no nome não parte o caminho.
+    assert!(ui.drop_files(form, PointF::new(300.0, 200.0), vec!["/m/a.mp3".into(), "/m/b;c.flac".into()]));
+    assert_eq!(*got.borrow(), ["/m/a.mp3", "/m/b;c.flac"]);
+    let typed: Vec<String> = aylis_core::EventValue::from_args(&EventArgs::List(got.borrow().clone())).unwrap();
+    assert_eq!(typed, ["/m/a.mp3", "/m/b;c.flac"], "o acesso tipado lê a lista sem partir");
     assert_eq!(ui.files_drop_position(form), Some(PointF::new(300.0, 200.0)));
     assert_eq!(ui.invoke(form, "drop_x", &[]), Ok(PropValue::Float(300.0)));
     // Na zona: ela, como antes.

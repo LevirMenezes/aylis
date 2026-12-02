@@ -140,6 +140,9 @@ fn get_theme(state: &Shared, args: &Value) -> Result<Value, String> {
     Ok(json!({
         "theme": if project.theme.is_empty() { builtin_theme_name("") } else { project.theme.clone() },
         "file": file,
+        // A herança do arquivo (`"base"`), do mais próximo à biblioteca: ["marca", "Aylis Dark"].
+        "inherits": file.as_deref().and_then(|f| aylis_project::theme_inheritance(&aylis_project::Files::Dir(project.dir()), f).ok())
+            .map(|chain| chain.iter().map(|b| b.label().to_string()).collect::<Vec<_>>()),
         "value": body,
         "own": own,
         "project_colors": project.colors,
@@ -193,7 +196,9 @@ fn set_theme(state: &Shared, args: &Value) -> Result<Value, String> {
         part.insert(key.to_string(), value);
     }
     let text = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())? + "\n";
-    aylis_json::load_theme(&text).map_err(|e| format!("o tema não carrega com essa mudança (nada foi gravado): {e}"))?;
+    // Com o projeto: o `base` pode ser outro tema de `themes/`.
+    aylis_project::load_project_theme(&aylis_project::Files::Dir(project.dir()), &file, &text)
+        .map_err(|e| format!("o tema não carrega com essa mudança (nada foi gravado): {e}"))?;
     let path = project.file(&file);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("não consegui criar {}: {e}", dir.display()))?;

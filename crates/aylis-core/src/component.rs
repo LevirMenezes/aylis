@@ -546,6 +546,12 @@ pub trait Component: Any {
         self.inner_mut().and_then(|i| i.child_pointer_mut())
     }
 
+    /// O cursor de texto do próprio componente (veja [`TextCaret`]). O padrão: o do componente
+    /// de dentro.
+    fn text_caret(&self) -> Option<&dyn TextCaret> {
+        self.inner().and_then(|i| i.text_caret())
+    }
+
     /// O comportamento de popup do próprio componente (veja [`Popup`]). O padrão: o do componente
     /// de dentro.
     fn popup(&self) -> Option<&dyn Popup> {
@@ -631,6 +637,14 @@ pub trait AccessibleItems {
     fn access_table_size(&self, _ui: &crate::Ui) -> Option<(usize, usize)> {
         None
     }
+}
+
+/// O cursor de texto de um campo (o `Edit`, o `Memo`): onde ele está, para o que se abre a
+/// partir dele pelo teclado (o menu de contexto pela tecla Menu ou Shift+F10). O componente que
+/// usa devolve `Some(self)` em [`Component::text_caret`]; o padrão repassa ao de dentro.
+pub trait TextCaret {
+    /// O retângulo do cursor, no controle (`None`: sem cursor à vista agora).
+    fn caret_rect(&self, ui: &crate::Ui) -> Option<RectF>;
 }
 
 /// O componente que aparece por cima e some (o popover, o menu, o editor de título): fecha
@@ -1137,10 +1151,18 @@ pub struct ControlBase {
     captures_gesture: bool,
     /// Pode receber o foco do teclado (clique ou Tab).
     can_focus: bool,
+    /// O `can_focus` de um controle que recebe foco foi desligado pela propriedade (o botão de
+    /// barra, o ícone): apertá-lo não mexe no foco, nem o passa ao pai.
+    focus_declined: bool,
     /// Pode ser arrastado (o `drag` diz o que vai junto).
     draggable: bool,
     /// Aceita o que é solto em cima dele (`on_drop`).
     accepts_drops: bool,
+    /// Aceita arquivos do sistema soltos em cima dele (`on_files_enter`, `on_files_over`,
+    /// `on_files_leave`, `on_files_drop`).
+    accepts_files: bool,
+    /// O Ctrl+roda vem a ele antes de virar o zoom do app (a imagem que amplia).
+    captures_zoom_wheel: bool,
     /// O arrasto declarado (sem handler): o que vai (`"cliente:123"`, o tipo antes do primeiro
     /// `:`) e o rótulo que acompanha o mouse; os tipos que este destino aceita (`"cliente;produto"`).
     drag: Option<Box<DragDecl>>,
@@ -1186,6 +1208,9 @@ pub struct ControlBase {
     self_align: SelfAlign,
     /// O tamanho sai do conteúdo: a altura; num Label encaixado à esquerda ou à direita, também a largura.
     auto_size: bool,
+    /// A largura sai dos filhos (desligada: a de sempre). Vale encaixado à esquerda ou à
+    /// direita, ou solto.
+    auto_width: bool,
     /// Quantas colunas ocupa num `GridLayout` (o `colspan`; 1 ou 0: uma).
     column_span: u32,
     /// O lugar fixo num `GridLayout`: linha e coluna (-1: segue a ordem) e
@@ -1206,7 +1231,7 @@ pub struct ControlBase {
     shadow: Option<crate::canvas::Shadow>,
     /// Um número livre para o código (não muda nada na tela).
     tag: i64,
-    /// Os textos que quase nenhum controle usa (o `tag_string`, o `accessible_name`), numa
+    /// O que quase nenhum controle usa (o `tag_string`, o `accessible_name`, o cartão de hover), numa
     /// caixa só, criada quando um deles tem algo: 8 bytes por controle.
     rare: Option<Box<RareTexts>>,
     /// A variante do tema (`primary`, `outline`, `flat`, `card`...): o estilo `Classe.variante`.
@@ -1271,6 +1296,8 @@ impl ControlBase {
         PropInfo::new("can_focus", PropKind::Bool, "Behavior"),
         PropInfo::new("draggable", PropKind::Bool, "Behavior"),
         PropInfo::new("accepts_drops", PropKind::Bool, "Behavior"),
+        PropInfo::new("accepts_files", PropKind::Bool, "Behavior"),
+        PropInfo::new("captures_zoom_wheel", PropKind::Bool, "Behavior"),
         PropInfo::new("drag_data", PropKind::String, "Behavior"),
         PropInfo::new("drag_label", PropKind::String, "Behavior"),
         PropInfo::new("drag_image", PropKind::Component, "Behavior"),
@@ -1291,6 +1318,7 @@ impl ControlBase {
         PropInfo::new("max_height", PropKind::Float, "Layout"),
         PropInfo::new("self_align", PropKind::Enum(<SelfAlign as crate::prop::PropEnum>::NAMES), "Layout").rust_type("SelfAlign"),
         PropInfo::new("auto_size", PropKind::Bool, "Layout"),
+        PropInfo::new("auto_width", PropKind::Bool, "Layout"),
         PropInfo::new("column_span", PropKind::Int, "Layout"),
         PropInfo::new("grid_row", PropKind::Int, "Layout"),
         PropInfo::new("grid_column", PropKind::Int, "Layout"),
@@ -1317,6 +1345,8 @@ impl ControlBase {
         PropInfo::new("tag_string", PropKind::String, "Misc"),
         PropInfo::new("accessible_name", PropKind::String, "Behavior"),
         PropInfo::new("popup_menu", PropKind::Component, "Behavior"),
+        PropInfo::new("hover_card", PropKind::Component, "Behavior"),
+        PropInfo::new("hover_delay", PropKind::Duration, "Behavior"),
         PropInfo::new("on_click", PropKind::Event, "Events").event_arg(crate::EventArg::None),
         PropInfo::new("on_dbl_click", PropKind::Event, "Events").event_arg(crate::EventArg::Pointer),
         PropInfo::new("on_long_press", PropKind::Event, "Events").event_arg(crate::EventArg::Pointer),
@@ -1342,6 +1372,10 @@ impl ControlBase {
         PropInfo::new("on_drag_leave", PropKind::Event, "Events").event_arg(crate::EventArg::Value(PropKind::String)),
         PropInfo::new("on_drag_drop", PropKind::Event, "Events").event_arg(crate::EventArg::Value(PropKind::String)),
         PropInfo::new("on_drag_end", PropKind::Event, "Events").event_arg(crate::EventArg::Value(PropKind::Bool)),
+        PropInfo::new("on_files_enter", PropKind::Event, "Events").event_arg(crate::EventArg::Value(PropKind::List)).rust_type("Vec<String>"),
+        PropInfo::new("on_files_over", PropKind::Event, "Events").event_arg(crate::EventArg::Pointer),
+        PropInfo::new("on_files_leave", PropKind::Event, "Events").event_arg(crate::EventArg::None),
+        PropInfo::new("on_files_drop", PropKind::Event, "Events").event_arg(crate::EventArg::Value(PropKind::List)).rust_type("Vec<String>"),
     ];
 
     pub fn new(width: f32, height: f32) -> Self {
@@ -1363,8 +1397,11 @@ impl ControlBase {
             captures_wheel: false,
             captures_gesture: false,
             can_focus: false,
+            focus_declined: false,
             draggable: false,
             accepts_drops: false,
+            accepts_files: false,
+            captures_zoom_wheel: false,
             drag: None,
             tab_stop: true,
             pan_on_touch: true,
@@ -1384,6 +1421,7 @@ impl ControlBase {
             max_height: 0.0,
             self_align: SelfAlign::Stretch,
             auto_size: false,
+            auto_width: false,
             column_span: 1,
             grid_row: -1,
             grid_column: -1,
@@ -1554,6 +1592,28 @@ impl ControlBase {
         self
     }
 
+    /// Recebe arquivos do sistema (de outro programa, do Explorer): `on_files_enter` com os
+    /// caminhos ao entrar, `on_files_over` com o ponto a cada movimento, `on_files_leave` ao sair
+    /// e `on_files_drop` com os caminhos ao soltar. Desligado por padrão.
+    pub fn accepts_files(&self) -> bool {
+        self.accepts_files
+    }
+
+    pub fn set_accepts_files(&mut self, v: bool) -> &mut Self {
+        self.accepts_files = v;
+        self
+    }
+
+    /// O Ctrl+roda vem a este controle (o `wheel` com o Ctrl) antes de virar o zoom do app.
+    pub fn captures_zoom_wheel(&self) -> bool {
+        self.captures_zoom_wheel
+    }
+
+    pub fn set_captures_zoom_wheel(&mut self, v: bool) -> &mut Self {
+        self.captures_zoom_wheel = v;
+        self
+    }
+
     /// O que vai no arrasto declarado (vazio: só com o `on_drag_start`).
     pub fn drag_data(&self) -> &str {
         self.drag.as_ref().map_or("", |d| d.data.as_str())
@@ -1586,6 +1646,12 @@ impl ControlBase {
 
     pub fn can_focus(&self) -> bool {
         self.can_focus
+    }
+
+    /// O `can_focus` foi desligado pela propriedade num controle que recebia foco: o clique
+    /// nele (ou num filho dele) deixa o foco onde está.
+    pub fn focus_declined(&self) -> bool {
+        self.focus_declined
     }
 
     /// Participa da navegação com Tab (como `TabStop`).
@@ -1798,6 +1864,18 @@ impl ControlBase {
         self
     }
 
+    /// A largura sai dos filhos, como a altura do `auto_size` de um contêiner: a soma dos
+    /// encaixados à esquerda e à direita, mais o maior dos de cima e de baixo (ou dos soltos),
+    /// mais o padding. Vale com `align` `left`, `right` ou `none`. Desligada por padrão.
+    pub fn auto_width(&self) -> bool {
+        self.auto_width
+    }
+
+    pub fn set_auto_width(&mut self, on: bool) -> &mut Self {
+        self.auto_width = on;
+        self
+    }
+
     /// Quantas colunas ocupa num `GridLayout` (pelo menos 1; numa grade com menos colunas,
     /// ocupa a linha inteira).
     pub fn column_span(&self) -> u32 {
@@ -1868,9 +1946,32 @@ impl ControlBase {
     fn rare_mut(&mut self, change: impl FnOnce(&mut RareTexts)) {
         let rare = self.rare.get_or_insert_with(Default::default);
         change(rare);
-        if rare.tag_string.is_empty() && rare.accessible_name.is_empty() {
+        if rare.tag_string.is_empty() && rare.accessible_name.is_empty() && rare.hover_card.is_none() && rare.hover_delay == 0.0 {
             self.rare = None;
         }
+    }
+
+    /// O cartão de hover: o `Popover` que abre ao lado deste controle com o mouse parado em
+    /// cima (como a dica, `hint`), sem tomar o foco, e fecha quando o mouse sai do controle e
+    /// do cartão. `None`: nenhum.
+    pub fn hover_card(&self) -> Option<ComponentId> {
+        self.rare.as_ref().and_then(|r| r.hover_card)
+    }
+
+    pub fn set_hover_card(&mut self, card: Option<ComponentId>) -> &mut Self {
+        self.rare_mut(|r| r.hover_card = card);
+        self
+    }
+
+    /// Quanto o mouse fica parado antes de o cartão abrir, em milissegundos; 0: o atraso da
+    /// dica ([`Ui::hint_delay`](crate::Ui::hint_delay)).
+    pub fn hover_delay(&self) -> f32 {
+        self.rare.as_ref().map_or(0.0, |r| r.hover_delay)
+    }
+
+    pub fn set_hover_delay(&mut self, ms: f32) -> &mut Self {
+        self.rare_mut(|r| r.hover_delay = ms.max(0.0));
+        self
     }
 
     pub fn tag_string(&self) -> &str {
@@ -2165,6 +2266,8 @@ impl ControlBase {
             "can_focus" => self.can_focus.into(),
             "draggable" => self.draggable.into(),
             "accepts_drops" => self.accepts_drops.into(),
+            "accepts_files" => self.accepts_files.into(),
+            "captures_zoom_wheel" => self.captures_zoom_wheel.into(),
             "drag_data" => self.drag_data().into(),
             "drag_label" => self.drag_label().into(),
             "drag_image" => PropValue::Component(self.drag_image()),
@@ -2185,6 +2288,7 @@ impl ControlBase {
             "max_height" => self.max_height.into(),
             "self_align" => PropValue::enum_value(self.self_align),
             "auto_size" => self.auto_size.into(),
+            "auto_width" => self.auto_width.into(),
             "column_span" => (self.column_span() as i64).into(),
             "grid_row" => i64::from(self.grid_row).into(),
             "grid_column" => i64::from(self.grid_column).into(),
@@ -2211,6 +2315,8 @@ impl ControlBase {
             "tag_string" => self.tag_string().to_string().into(),
             "accessible_name" => self.accessible_name().to_string().into(),
             "popup_menu" => PropValue::Component(self.popup_menu),
+            "hover_card" => PropValue::Component(self.hover_card()),
+            "hover_delay" => (self.hover_delay() as f64).into(),
             _ => return None,
         })
     }
@@ -2233,9 +2339,15 @@ impl ControlBase {
             "translate" => self.set_translatable(value.to_bool()?),
             "captures_wheel" => self.set_captures_wheel(value.to_bool()?),
             "captures_gesture" => self.set_captures_gesture(value.to_bool()?),
-            "can_focus" => self.set_can_focus(value.to_bool()?),
+            "can_focus" => {
+                let on = value.to_bool()?;
+                self.focus_declined = !on && (self.can_focus || self.focus_declined);
+                self.set_can_focus(on)
+            }
             "draggable" => self.set_draggable(value.to_bool()?),
             "accepts_drops" => self.set_accepts_drops(value.to_bool()?),
+            "accepts_files" => self.set_accepts_files(value.to_bool()?),
+            "captures_zoom_wheel" => self.set_captures_zoom_wheel(value.to_bool()?),
             "drag_data" => {
                 self.drag_decl().data = value.to_str()?.to_string();
                 self
@@ -2268,6 +2380,7 @@ impl ControlBase {
             "max_height" => self.set_max_height(value.to_f32()?),
             "self_align" => self.set_self_align(value.to_enum()?),
             "auto_size" => self.set_auto_size(value.to_bool()?),
+            "auto_width" => self.set_auto_width(value.to_bool()?),
             "column_span" => self.set_column_span(value.to_f64()?.clamp(1.0, 64.0) as u32),
             "grid_row" => {
                 self.grid_row = value.to_f64()?.clamp(-1.0, 4096.0) as i16;
@@ -2342,6 +2455,8 @@ impl ControlBase {
                 self.popup_menu = value.to_component()?;
                 self
             }
+            "hover_card" => self.set_hover_card(value.to_component()?),
+            "hover_delay" => self.set_hover_delay(value.to_f64()? as f32),
             _ => return Err(Error::UnknownProperty(name.to_string())),
         };
         Ok(())
@@ -2597,4 +2712,9 @@ struct RareTexts {
     /// O nome que o leitor de tela fala, no lugar do texto do controle (um botão só com
     /// ícone, um campo sem rótulo); vazio: o texto do próprio controle.
     accessible_name: Box<str>,
+    /// O painel que abre ao parar o mouse sobre o controle (um cartão com detalhes) e fecha
+    /// quando o mouse sai dos dois.
+    hover_card: Option<ComponentId>,
+    /// Quanto o mouse fica parado antes de abrir o cartão de hover, em ms; 0: o mesmo da dica.
+    hover_delay: f32,
 }

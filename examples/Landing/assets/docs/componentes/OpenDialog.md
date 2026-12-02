@@ -25,7 +25,7 @@ Escolher um arquivo para abrir (diálogo do sistema).
 
 | Propriedade | No Object Inspector | Tipo | O que faz |
 |---|---|---|---|
-| `file_name` | Nome do arquivo | texto | O arquivo escolhido (com `multiple`, os caminhos separados por `;`); antes de abrir, o nome sugerido. |
+| `file_name` | Nome do arquivo | texto | O arquivo escolhido (com `multiple`, o primeiro; todos vão no `on_select`); antes de abrir, o nome sugerido. |
 
 ## Eventos
 

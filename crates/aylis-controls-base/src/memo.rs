@@ -138,6 +138,13 @@ pub struct Memo {
     /// toque longo, que no toque seleciona a palavra (com as alças para ajustar). Só abre
     /// quando nem o campo nem um pai tem `popup_menu`. Ligado por padrão.
     pub text_menu: bool,
+    /// Os caracteres que, no começo de uma palavra, pedem sugestões ao app (`@#`, por
+    /// exemplo): o `on_suggest` leva o trecho do gatilho até o cursor, e o app responde com o
+    /// `show_suggestions`. O `@` no meio de um e-mail não pede. Vazio (o padrão): nenhum.
+    pub suggest_triggers: String,
+    /// As palavras destacadas onde aparecem inteiras (sem diferença de maiúsculas), separadas
+    /// por `;`, no estilo `Memo.highlight` do tema, como o `set_highlights`.
+    pub highlight_words: String,
     /// Cor do cursor; vazio: a cor do texto.
     pub caret_color: Option<aylis_core::Color>,
     /// A largura do cursor, em pontos.
@@ -251,6 +258,8 @@ pub struct Memo {
     /// da faixa e das cores: só o cursor andando não refaz nada.
     minimap_strokes: RefCell<(u64, Rc<Vec<(RectF, aylis_core::Color)>>)>,
     bar_hover: Cell<bool>,
+    /// O cursor do form: a seta sobre as barras, o declarado no resto.
+    cursor: crate::basic::DeclaredCursor,
     /// Editor de código (o que o VS Code tem): pares que fecham, operações de linha,
     /// Ctrl+D, as ocorrências da palavra e os pedidos ao servidor de linguagem.
     pub code_editing: bool,
@@ -289,8 +298,16 @@ pub struct Memo {
     tip: Option<(String, usize)>,
     signature: Option<String>,
     diagnostics: Vec<code::Diagnostic>,
-    /// Os trechos realçados pelo localizar.
+    /// Os trechos destacados pelo app ou pelo localizar (`set_highlights`).
     highlights: Vec<(usize, usize)>,
+    /// Onde estão as `highlight_words`, pela chave do texto e pelas palavras (só refeito
+    /// quando um dos dois muda).
+    word_marks: RefCell<(u64, String, Rc<Vec<(usize, usize)>>)>,
+    /// O trecho do gatilho (onde começa e o texto até o cursor) do último `on_suggest`.
+    trigger: Option<(usize, String)>,
+    /// A seleção aparece também sem o foco (os trechos do `BlockEditor` que a seleção
+    /// atravessa).
+    pub(crate) keep_selection: bool,
     /// A palavra (o começo dela) sob o mouse, para avisar só quando muda.
     hover_word: Option<usize>,
     /// Com Ctrl sobre um nome (código): o trecho sublinhado, com o cursor de mãozinha, que o
@@ -341,6 +358,8 @@ impl Default for Memo {
             language: String::new(),
             keyboard_suggestions: true,
             text_menu: true,
+            suggest_triggers: String::new(),
+            highlight_words: String::new(),
             caret_color: None,
             caret_width: 1.5,
             caret_style: crate::CaretStyle::Line,
@@ -384,6 +403,7 @@ impl Default for Memo {
             painting: RefCell::new(None),
             minimap_strokes: RefCell::new((0, Rc::new(Vec::new()))),
             bar_hover: Cell::new(false),
+            cursor: crate::basic::DeclaredCursor::new(CursorShape::Text),
             origin: Cell::new(PointF::ZERO),
             line_height: Cell::new(20.0),
             text_width: Cell::new(200.0),
@@ -416,6 +436,9 @@ impl Default for Memo {
             signature: None,
             diagnostics: Vec::new(),
             highlights: Vec::new(),
+            word_marks: RefCell::new((0, String::new(), Rc::new(Vec::new()))),
+            trigger: None,
+            keep_selection: false,
             hover_word: None,
             link: None,
             pointer_at: None,
@@ -1315,10 +1338,10 @@ impl Memo {
     }
 
     /// O caractere de `row` mais perto de `x` (pixels a partir do começo do texto da linha).
-    fn index_in_row(&self, ctx: &EventCtx<'_>, row: Row, x: f32) -> usize {
+    fn index_in_row(&self, ui: &aylis_core::Ui, row: Row, x: f32) -> usize {
         let style = self.text_style.borrow().clone();
         let line = self.slice(row.start, row.end).to_string();
-        let width = |n: usize| ctx.ui.measure_text(&expand_tabs(&line[..byte_index(&line, n)]), &style).width;
+        let width = |n: usize| ui.measure_text(&expand_tabs(&line[..byte_index(&line, n)]), &style).width;
         // Numa quebra automática, o fim da linha é o começo da de baixo: fica antes.
         let count = line.chars().count();
         let count = if self.wrap && count > 0 && row.end < self.len() && !self.char_at(row.end).is_some_and(|c| c == '\n') {
@@ -1339,16 +1362,32 @@ impl Memo {
 
     /// Caractere sob um ponto local.
     fn index_at(&self, ctx: &EventCtx<'_>, p: PointF) -> usize {
+        self.index_at_point(ctx.ui, p)
+    }
+
+    /// A âncora e o cursor da seleção, em caracteres (o `BlockEditor`).
+    pub(crate) fn anchor_caret(&self) -> (usize, usize) {
+        (self.anchor, self.caret)
+    }
+
+    /// Quantos caracteres o texto tem.
+    pub(crate) fn char_count(&self) -> usize {
+        self.len()
+    }
+
+    /// Caractere sob um ponto local, sem estar num evento dele (o `BlockEditor` segue o
+    /// arrasto da seleção de um trecho para o outro).
+    pub(crate) fn index_at_point(&self, ui: &aylis_core::Ui, p: PointF) -> usize {
         let origin = self.origin.get();
         let scroll = self.scroll.get();
         let lh = self.line_height.get().max(1.0);
-        let rows = self.rows_ui(ctx);
+        let style = self.text_style.borrow().clone();
+        let rows = self.rows(self.text_width.get(), &mut |s: &str| ui.measure_text(s, &style).width);
         let r = (((p.y - origin.y + scroll.y) / lh).max(0.0) as usize).min(rows.len().saturating_sub(1));
         let Some(row) = rows.get(r) else { return 0 };
-        let style = self.text_style.borrow().clone();
-        let row_width = ctx.ui.measure_text(&expand_tabs(&self.slice(row.start, row.end)), &style).width;
+        let row_width = ui.measure_text(&expand_tabs(&self.slice(row.start, row.end)), &style).width;
         let x = p.x - origin.x + scroll.x - self.shift(row_width);
-        self.index_in_row(ctx, row, x)
+        self.index_in_row(ui, row, x)
     }
 
     /// Sobe ou desce `lines` linhas visuais, mantendo a posição horizontal.
@@ -1360,7 +1399,7 @@ impl Memo {
         let x = ctx.ui.measure_text(&expand_tabs(&self.slice(row.start, self.caret)), &style).width;
         let goal = *self.goal_x.get_or_insert(x);
         let target = (current as isize + lines).clamp(0, rows.len() as isize - 1) as usize;
-        let index = self.index_in_row(ctx, rows.at(target), goal);
+        let index = self.index_in_row(ctx.ui, rows.at(target), goal);
         self.caret = index;
         if !extend {
             self.anchor = index;
@@ -1468,8 +1507,22 @@ impl Memo {
     }
 
     /// Insere `text` no cursor (trocando a seleção), como se fosse digitado.
+    /// Entra no desfazer como um passo próprio (o Ctrl+Z volta ao texto de antes dele), igual
+    /// ao colar pelo teclado.
     pub fn insert_text(&mut self, text: &str) {
-        self.set_sel_text(text.to_string());
+        let history = self.undo_stack.len();
+        self.begin_edit(code::EditKind::Other, 0.0);
+        let changed = {
+            let read_only = std::mem::replace(&mut self.read_only, false);
+            let changed = self.insert(text);
+            self.read_only = read_only;
+            changed
+        };
+        if changed {
+            self.end_edit();
+        } else if self.undo_stack.len() > history {
+            self.undo_stack.pop(); // não mudou nada
+        }
     }
 
     /// A linha do cursor (a partir de 1).
@@ -1672,8 +1725,31 @@ impl Memo {
     }
 }
 
+/// O cursor de texto (o menu de contexto pela tecla Menu abre embaixo dele).
+impl aylis_core::TextCaret for Memo {
+    fn caret_rect(&self, ui: &aylis_core::Ui) -> Option<RectF> {
+        let style = self.text_style.borrow().clone();
+        let measure = |s: &str| ui.measure_text(&expand_tabs(s), &style).width;
+        let rows = self.rows(self.text_width.get(), &mut |s: &str| ui.measure_text(s, &style).width);
+        let r = Self::row_of(&rows, self.caret);
+        let row = rows.get(r)?;
+        let in_row = match self.caret_x_cache.get() {
+            Some((_, c, _, x)) if c == self.caret => x,
+            _ => measure(&self.slice(row.start, self.caret)),
+        };
+        let leading = matches!(self.h_align, TextAlign::Leading | TextAlign::Justify);
+        let row_width = if leading { 0.0 } else { measure(&self.slice(row.start, row.end)) };
+        let (origin, scroll, lh) = (self.origin.get(), self.scroll.get(), self.line_height.get().max(1.0));
+        Some(RectF::new(origin.x - scroll.x + in_row + self.shift(row_width), origin.y + r as f32 * lh - scroll.y, 1.0, lh))
+    }
+}
+
 impl Component for Memo {
     fn layout_hooks(&self) -> Option<&dyn aylis_core::LayoutHooks> {
+        Some(self)
+    }
+
+    fn text_caret(&self) -> Option<&dyn aylis_core::TextCaret> {
         Some(self)
     }
 
@@ -1718,6 +1794,359 @@ impl Component for Memo {
         inside || crate::text_menu::handle_at(self.handles.get(), local).is_some()
     }
 
+    fn props(&self) -> &'static [aylis_core::PropInfo] {
+        // As do `properties!` mais as só de leitura (o macro não as declara).
+        static ALL: std::sync::OnceLock<Vec<aylis_core::PropInfo>> = std::sync::OnceLock::new();
+        ALL.get_or_init(|| {
+            let mut all = <Self as MemoProps>::props(self).to_vec();
+            all.push(aylis_core::PropInfo::new("suggestions_open", aylis_core::PropKind::Bool, "Runtime").runtime().read_only());
+            all
+        })
+    }
+
+    fn get_prop(&self, name: &str) -> Option<aylis_core::PropValue> {
+        match name {
+            "suggestions_open" => Some(self.suggestions_visible().into()),
+            _ => <Self as MemoProps>::get_prop(self, name),
+        }
+    }
+
+    fn set_prop(&mut self, name: &str, value: aylis_core::PropValue) -> aylis_core::Result<()> {
+        match name {
+            "suggestions_open" => Err(aylis_core::Error::ReadOnly(name.to_string())),
+            _ => <Self as MemoProps>::set_prop(self, name, value),
+        }
+    }
+
+    fn methods(&self) -> &'static [aylis_core::MethodInfo] {
+        code::METHODS
+    }
+
+    fn invoke(&mut self, ctx: &mut EventCtx<'_>, method: &str, args: &[aylis_core::PropValue]) -> Result<aylis_core::PropValue, String> {
+        self.invoke_method(ctx, method, args)
+    }
+
+    fn key_down(&mut self, ctx: &mut EventCtx<'_>, event: &KeyEvent) {
+        // Shift+Insert, Ctrl+Insert e Shift+Delete: os atalhos antigos de colar, copiar e recortar.
+        if let Some(alias) = crate::text_menu::clipboard_alias(event, self.has_selection()) {
+            return self.key_down(ctx, &alias);
+        }
+        self.key_down_inner(ctx, event);
+        self.check_trigger(ctx);
+    }
+
+    fn text_input(&mut self, ctx: &mut EventCtx<'_>, text: &str) {
+        self.goal_x = None;
+        self.touch_select = false;
+        if self.code_editing && self.multi_text(ctx, text) {
+            return;
+        }
+        if self.code_editing && self.code_text(ctx, text) {
+            ctx.set_handled();
+            self.check_trigger(ctx);
+            return;
+        }
+        let history = self.undo_stack.len();
+        if !self.read_only {
+            self.begin_edit(code::EditKind::Typing, ctx.ui.time());
+        }
+        if self.insert(text) {
+            self.end_edit();
+            self.changed(ctx);
+            if let Some(c) = text.chars().last() {
+                self.after_typing(ctx, c);
+            }
+        } else if self.undo_stack.len() > history {
+            self.undo_stack.pop();
+        }
+        ctx.set_handled();
+        self.activity(ctx);
+        self.check_trigger(ctx);
+    }
+
+    fn pointer_down(&mut self, ctx: &mut EventCtx<'_>, event: &PointerEvent) {
+        if self.click_suggestion(ctx, event.position) {
+            return;
+        }
+        self.tip = None;
+        if event.button != PointerButton::Primary {
+            return;
+        }
+        // O dedo numa alça: arrasta aquela ponta da seleção (sem rolar o texto).
+        if event.kind == PointerKind::Touch
+            && let Some(start) = crate::text_menu::handle_at(self.handles.get(), event.position)
+        {
+            let (a, b) = self.selection();
+            (self.anchor, self.caret) = if start { (b, a) } else { (a, b) };
+            let pan = self.base.pan_on_touch();
+            self.base.set_pan_on_touch(false);
+            self.handle_drag = Some((start, pan));
+            ctx.set_handled();
+            return;
+        }
+        self.touch_select = false;
+        // A barra de rolagem: pegar o polegar (ou clicar no trilho, que leva o polegar até
+        // ali) rola sem mexer no cursor.
+        if let Some(horizontal) = self.bar_at(event.position) {
+            let (_, thumb, _) = if horizontal { self.hbar.get() } else { self.bar.get() }.unwrap_or_default();
+            let grab = match (horizontal, thumb.contains(event.position)) {
+                (true, true) => event.position.x - thumb.x,
+                (true, false) => thumb.width / 2.0,
+                (false, true) => event.position.y - thumb.y,
+                (false, false) => thumb.height / 2.0,
+            };
+            self.bar_grab = Some((horizontal, grab));
+            self.drag_bar(ctx, event.position);
+            ctx.set_handled();
+            return;
+        }
+        // O minimapa: clicar (ou arrastar) rola até ali.
+        if self.minimap && self.in_minimap(event.position) {
+            self.minimap_drag = true;
+            self.minimap_scroll(event.position);
+            ctx.set_handled();
+            ctx.repaint();
+            return;
+        }
+        self.completion.clear();
+        // Clique na calha dos números: a linha (para ligar um ponto de parada); na coluna
+        // das setas, dobra ou desdobra o bloco.
+        let gutter = self.gutter_width.get();
+        if gutter > 0.0 && event.position.x < self.origin.get().x {
+            let lh = self.line_height.get().max(1.0);
+            let r = ((event.position.y - self.origin.get().y + self.scroll.get().y) / lh).floor().max(0.0) as usize;
+            if let Some(row) = self.rows_ui(ctx).get(r) {
+                let fold_column = self.folding && self.code_editing && event.position.x >= self.origin.get().x - editor::FOLD_WIDTH;
+                if fold_column {
+                    if self.toggle_fold(row.line) {
+                        ctx.repaint();
+                    }
+                } else {
+                    ctx.fire("on_gutter_click", EventArgs::Value(aylis_core::PropValue::Int(row.line as i64 + 1)));
+                }
+            }
+            ctx.set_handled();
+            return;
+        }
+        let index = self.index_at(ctx, event.position);
+        self.goal_x = None;
+        // Alt+clique: mais um cursor (como no VS Code); o clique comum volta a um só.
+        if self.code_editing && event.modifiers.alt && event.click_count == 1 {
+            self.add_cursor(index, index);
+            ctx.set_handled();
+            self.activity(ctx);
+            return;
+        }
+        self.extra.clear();
+        // Ctrl+clique numa palavra: `on_word_click` com ela (a IDE vai para a declaração).
+        if event.click_count == 1 && (event.modifiers.ctrl || event.modifiers.meta) {
+            self.move_to(index, false);
+            let (a, b) = self.word_bounds(index);
+            let word = self.slice(a, b).to_string();
+            if !word.trim().is_empty() {
+                ctx.fire("on_word_click", EventArgs::Text(word));
+            }
+            ctx.set_handled();
+            ctx.repaint();
+            return;
+        }
+        match event.click_count {
+            2 => {
+                let (a, b) = self.word_bounds(index);
+                self.anchor = a;
+                self.caret = b;
+            }
+            n if n >= 3 => {
+                // a linha do texto inteira (de Enter a Enter)
+                let table = self.lines_of(self.text_key());
+                let line = self.line_of(index);
+                self.anchor = table.at(line).0;
+                self.caret = table.get(line + 1).map_or(self.len(), |next| next.0 - 1);
+            }
+            _ => {
+                self.move_to(index, event.modifiers.shift);
+                self.dragging = true;
+            }
+        }
+        self.activity(ctx);
+    }
+
+    fn pointer_move(&mut self, ctx: &mut EventCtx<'_>, event: &PointerEvent) {
+        if let Some((start, _)) = self.handle_drag {
+            // O dedo fica na bolinha, embaixo da linha: a ponta é a da linha de cima dele.
+            let lh = self.line_height.get();
+            let index = self.index_at(ctx, PointF::new(event.position.x, event.position.y - lh));
+            self.caret = crate::text_menu::drag_handle(self.anchor, index, start, self.len());
+            self.activity(ctx);
+            return;
+        }
+        if self.minimap_drag {
+            self.minimap_scroll(event.position);
+            ctx.repaint();
+            return;
+        }
+        if self.bar_grab.is_some() {
+            self.drag_bar(ctx, event.position);
+            return;
+        }
+        // Sobre uma barra: elas ficam mais fortes e o cursor vira a seta.
+        let over = self.bar_at(event.position).is_some();
+        if over != self.bar_hover.replace(over) {
+            self.cursor.show(&mut self.base, over.then_some(CursorShape::Default));
+            ctx.repaint();
+        }
+        self.pointer_at = Some(event.position);
+        if self.dragging {
+            let index = self.index_at(ctx, event.position);
+            self.move_to(index, true);
+            self.activity(ctx);
+        } else if self.code_editing && !over && event.position.x >= self.origin.get().x {
+            let index = self.index_at(ctx, event.position);
+            self.hover_at(ctx, Some(index));
+        }
+        self.update_link(ctx, event.modifiers.ctrl || event.modifiers.meta);
+    }
+
+    fn key_up(&mut self, ctx: &mut EventCtx<'_>, event: &KeyEvent) {
+        if matches!(event.key, Key::Control | Key::Meta) {
+            self.update_link(ctx, false);
+        }
+    }
+
+    fn pointer_up(&mut self, ctx: &mut EventCtx<'_>, _event: &PointerEvent) {
+        self.dragging = false;
+        if let Some((_, pan)) = self.handle_drag.take() {
+            self.base.set_pan_on_touch(pan);
+        }
+        self.minimap_drag = false;
+        if self.bar_grab.take().is_some() {
+            ctx.repaint();
+        }
+        // O clique pode ter tirado o cursor do trecho do gatilho.
+        self.check_trigger(ctx);
+    }
+
+    fn pointer_leave(&mut self, ctx: &mut EventCtx<'_>) {
+        if self.code_editing {
+            self.hover_at(ctx, None);
+        }
+        self.pointer_at = None;
+        self.update_link(ctx, false);
+        if self.bar_hover.replace(false) {
+            self.cursor.show(&mut self.base, None);
+            ctx.repaint();
+        }
+    }
+
+    fn wheel(&mut self, ctx: &mut EventCtx<'_>, event: &WheelEvent) {
+        // De lado: Shift+roda ou o touchpad indo de lado, até onde a barra horizontal deixa.
+        let sideways = event.delta.x.abs() > event.delta.y.abs() || event.modifiers.shift;
+        if sideways {
+            let Some((_, _, hmax)) = self.hbar.get() else { return };
+            let d = if event.delta.x.abs() > event.delta.y.abs() { event.delta.x } else { event.delta.y };
+            let d = if event.touch { d } else { d.signum() * self.line_height.get() * self.wheel_lines.max(1) as f32 };
+            let mut s = self.scroll.get();
+            let next = (s.x - d).clamp(0.0, hmax);
+            if (next - s.x).abs() < 0.5 {
+                return;
+            }
+            s.x = next;
+            self.scroll.set(s);
+            ctx.repaint();
+            ctx.set_handled();
+            return;
+        }
+        let lh = self.line_height.get();
+        let rows = self.rows_ui(ctx).len();
+        let total = rows as f32 * lh;
+        let max = self.scroll_max(total, self.text_height.get(), lh);
+        let mut s = self.scroll.get();
+        // Ctrl + roda: uma página por dente (a altura à vista menos uma linha).
+        let lines = if event.modifiers.ctrl { (self.visible_lines.get() as f32 - 1.0).max(1.0) } else { self.wheel_lines.max(1) as f32 };
+        let dy = if event.touch { event.delta.y } else { event.delta.y.signum() * lh * lines };
+        // Roda com dentes e o deslize ligado: desliza até lá, quadro a quadro (os dentes
+        // seguidos somam ao destino); o dedo e o touchpad acompanham direto.
+        if !event.touch && event.lines && ctx.ui.smooth_scrolling() {
+            let base = self.glide.get().map_or(s.y, |g| g.to);
+            let target = (base - dy).clamp(0.0, max);
+            if (target - base).abs() < 0.5 {
+                return; // no limite: a roda passa para quem está fora
+            }
+            // Um dente seguido muda o destino na velocidade de agora (sem tranco).
+            let (now, ms) = (ctx.ui.time(), ctx.ui.scroll_options().smooth_ms);
+            self.glide.set(Some(match self.glide.get() {
+                Some(g) => g.retarget(target, now, ms),
+                None => crate::wheel_glide::WheelGlide::start(s.y, target, now, ms),
+            }));
+            ctx.ui.request_frames(ctx.id);
+            ctx.set_handled();
+            return;
+        }
+        self.glide.set(None);
+        let next = (s.y - dy).clamp(0.0, max);
+        if (next - s.y).abs() < 0.5 {
+            return; // no limite: a roda passa para quem está fora
+        }
+        let before = s;
+        s.y = next;
+        self.scroll.set(s);
+        self.scrolled_from(ctx, before);
+        ctx.set_handled();
+    }
+
+    fn focus_enter(&mut self, ctx: &mut EventCtx<'_>) {
+        self.activity(ctx);
+    }
+
+    fn property_changed(&mut self, ctx: &mut EventCtx<'_>, name: &str) {
+        // O `char_case` vale também para o texto gravado pelo código (e ao mudar a regra).
+        if matches!(name, "text" | "char_case") && self.char_case != aylis_core::CharCase::Normal {
+            let cased = self.char_case.apply(&self.text.contents());
+            if self.text != cased {
+                self.text = TextBuffer::from(cased);
+                self.text_changed();
+            }
+        }
+        if name == "sel_text" {
+            self.changed(ctx);
+        }
+        // Texto vindo do form, do banco ou do código: sublinha já (sem sugerir).
+        if matches!(name, "text" | "spellcheck" | "language") {
+            self.assist(ctx.ui, false);
+            ctx.repaint();
+        }
+    }
+
+    fn focus_exit(&mut self, ctx: &mut EventCtx<'_>) {
+        self.dragging = false;
+        self.completion.clear();
+        if !self.menu_open {
+            self.touch_select = false;
+        }
+        ctx.repaint();
+    }
+
+    fn paint(&self, canvas: &mut dyn Canvas, ctx: &PaintCtx<'_>) {
+        // O texto não muda durante a pintura: a chave e a tabela das linhas valem até o fim.
+        let key = self.text_key();
+        *self.painting.borrow_mut() = Some(self.lines_of(key));
+        self.paint_text(canvas, ctx, key);
+        *self.painting.borrow_mut() = None;
+        // A composição do IME no cursor.
+        if ctx.state.focused {
+            crate::edit::paint_preedit(canvas, ctx, aylis_core::TextCaret::caret_rect(self, ctx.ui));
+        }
+    }
+}
+
+/// As propriedades declaradas pelo `properties!` (o `Component` junta as só de leitura).
+trait MemoProps {
+    fn props(&self) -> &'static [aylis_core::PropInfo];
+    fn get_prop(&self, name: &str) -> Option<aylis_core::PropValue>;
+    fn set_prop(&mut self, name: &str, value: aylis_core::PropValue) -> aylis_core::Result<()>;
+}
+
+impl MemoProps for Memo {
     properties! {
         overscroll: aylis_core::Overscroll => "Behavior",
         text: TextBuffer => "Data",
@@ -1752,11 +2181,14 @@ impl Component for Memo {
         language: String => "Behavior",
         keyboard_suggestions: bool => "Behavior",
         text_menu: bool => "Behavior",
+        suggest_triggers: String => "Behavior",
+        highlight_words: String as List => "Text",
         caret_color: Option<aylis_core::Color> => "Caret",
         caret_width: f32 => "Caret",
         caret_style: crate::CaretStyle => "Caret",
         caret_blink: u32 as Duration => "Caret";
-        events: on_change: String, on_caret_move: (), on_gutter_click: i64, on_bookmarks_change: (), on_paste: String;
+        events: on_change: String, on_caret_move: (), on_gutter_click: i64, on_bookmarks_change: (), on_paste: String,
+            on_suggest: String, on_suggestion_pick: SuggestionPick;
         computed: sel_start: usize => sel_start / set_sel_start,
             sel_length: usize => sel_length / set_sel_length,
             sel_text: String => sel_text / set_sel_text,
@@ -1764,8 +2196,10 @@ impl Component for Memo {
             caret_column: usize => caret_column / set_caret_column;
         on_set: after_set
     }
+}
 
-    fn key_down(&mut self, ctx: &mut EventCtx<'_>, event: &KeyEvent) {
+impl Memo {
+    fn key_down_inner(&mut self, ctx: &mut EventCtx<'_>, event: &KeyEvent) {
         // Do teclado (o físico ou o do menu): as alças do toque saem, menos no Ctrl+A e no
         // Ctrl+C (a seleção continua a mesma).
         if !(matches!(event.key, Key::Char('a' | 'c')) && (event.modifiers.ctrl || event.modifiers.meta)) {
@@ -1899,19 +2333,9 @@ impl Component for Memo {
                 self.copy(ctx);
                 changed = self.delete_selection();
             }
-            Key::Char('v') if ctrl => {
-                let pasted = aylis_core::clipboard::text(ctx.ui);
-                if let Some(text) = pasted {
-                    // O colado passa pelos mesmos caracteres do digitado.
-                    let text = ctx.ui.filter_text(ctx.id, Some(&self.char_filter()), &text);
-                    changed = self.insert(&text);
-                    // O que entrou pelo colar (o app reconhece a colagem sem contar linhas;
-                    // C22 do Tabernáculo).
-                    if changed {
-                        ctx.fire("on_paste", EventArgs::Text(text));
-                    }
-                }
-            }
+            // Antes de colar, o `on_paste` pergunta (recusado, o app trata ele mesmo).
+            Key::Char('v') if ctrl && !self.read_only && crate::text_menu::may_paste(ctx) => changed = self.paste_text(ctx),
+            Key::Char('v') if ctrl => {}
             Key::Enter | Key::Backspace | Key::Delete => {}
             _ => return,
         }
@@ -1941,301 +2365,6 @@ impl Component for Memo {
             }
         }
         self.activity(ctx);
-    }
-
-    fn text_input(&mut self, ctx: &mut EventCtx<'_>, text: &str) {
-        self.goal_x = None;
-        self.touch_select = false;
-        if self.code_editing && self.multi_text(ctx, text) {
-            return;
-        }
-        if self.code_editing && self.code_text(ctx, text) {
-            ctx.set_handled();
-            return;
-        }
-        let history = self.undo_stack.len();
-        if !self.read_only {
-            self.begin_edit(code::EditKind::Typing, ctx.ui.time());
-        }
-        if self.insert(text) {
-            self.end_edit();
-            self.changed(ctx);
-            if let Some(c) = text.chars().last() {
-                self.after_typing(ctx, c);
-            }
-        } else if self.undo_stack.len() > history {
-            self.undo_stack.pop();
-        }
-        ctx.set_handled();
-        self.activity(ctx);
-    }
-
-    fn pointer_down(&mut self, ctx: &mut EventCtx<'_>, event: &PointerEvent) {
-        if self.click_suggestion(ctx, event.position) {
-            return;
-        }
-        self.tip = None;
-        if event.button != PointerButton::Primary {
-            return;
-        }
-        // O dedo numa alça: arrasta aquela ponta da seleção (sem rolar o texto).
-        if event.kind == PointerKind::Touch
-            && let Some(start) = crate::text_menu::handle_at(self.handles.get(), event.position)
-        {
-            let (a, b) = self.selection();
-            (self.anchor, self.caret) = if start { (b, a) } else { (a, b) };
-            let pan = self.base.pan_on_touch();
-            self.base.set_pan_on_touch(false);
-            self.handle_drag = Some((start, pan));
-            ctx.set_handled();
-            return;
-        }
-        self.touch_select = false;
-        // A barra de rolagem: pegar o polegar (ou clicar no trilho, que leva o polegar até
-        // ali) rola sem mexer no cursor.
-        if let Some(horizontal) = self.bar_at(event.position) {
-            let (_, thumb, _) = if horizontal { self.hbar.get() } else { self.bar.get() }.unwrap_or_default();
-            let grab = match (horizontal, thumb.contains(event.position)) {
-                (true, true) => event.position.x - thumb.x,
-                (true, false) => thumb.width / 2.0,
-                (false, true) => event.position.y - thumb.y,
-                (false, false) => thumb.height / 2.0,
-            };
-            self.bar_grab = Some((horizontal, grab));
-            self.drag_bar(ctx, event.position);
-            ctx.set_handled();
-            return;
-        }
-        // O minimapa: clicar (ou arrastar) rola até ali.
-        if self.minimap && self.in_minimap(event.position) {
-            self.minimap_drag = true;
-            self.minimap_scroll(event.position);
-            ctx.set_handled();
-            ctx.repaint();
-            return;
-        }
-        self.completion.clear();
-        // Clique na calha dos números: a linha (para ligar um ponto de parada); na coluna
-        // das setas, dobra ou desdobra o bloco.
-        let gutter = self.gutter_width.get();
-        if gutter > 0.0 && event.position.x < self.origin.get().x {
-            let lh = self.line_height.get().max(1.0);
-            let r = ((event.position.y - self.origin.get().y + self.scroll.get().y) / lh).floor().max(0.0) as usize;
-            if let Some(row) = self.rows_ui(ctx).get(r) {
-                let fold_column = self.folding && self.code_editing && event.position.x >= self.origin.get().x - editor::FOLD_WIDTH;
-                if fold_column {
-                    if self.toggle_fold(row.line) {
-                        ctx.repaint();
-                    }
-                } else {
-                    ctx.fire("on_gutter_click", EventArgs::Value(aylis_core::PropValue::Int(row.line as i64 + 1)));
-                }
-            }
-            ctx.set_handled();
-            return;
-        }
-        let index = self.index_at(ctx, event.position);
-        self.goal_x = None;
-        // Alt+clique: mais um cursor (como no VS Code); o clique comum volta a um só.
-        if self.code_editing && event.modifiers.alt && event.click_count == 1 {
-            self.add_cursor(index, index);
-            ctx.set_handled();
-            self.activity(ctx);
-            return;
-        }
-        self.extra.clear();
-        // Ctrl+clique numa palavra: `on_word_click` com ela (a IDE vai para a declaração).
-        if event.click_count == 1 && (event.modifiers.ctrl || event.modifiers.meta) {
-            self.move_to(index, false);
-            let (a, b) = self.word_bounds(index);
-            let word = self.slice(a, b).to_string();
-            if !word.trim().is_empty() {
-                ctx.fire("on_word_click", EventArgs::Text(word));
-            }
-            ctx.set_handled();
-            ctx.repaint();
-            return;
-        }
-        match event.click_count {
-            2 => {
-                let (a, b) = self.word_bounds(index);
-                self.anchor = a;
-                self.caret = b;
-            }
-            n if n >= 3 => {
-                // a linha do texto inteira (de Enter a Enter)
-                let table = self.lines_of(self.text_key());
-                let line = self.line_of(index);
-                self.anchor = table.at(line).0;
-                self.caret = table.get(line + 1).map_or(self.len(), |next| next.0 - 1);
-            }
-            _ => {
-                self.move_to(index, event.modifiers.shift);
-                self.dragging = true;
-            }
-        }
-        self.activity(ctx);
-    }
-
-    fn pointer_move(&mut self, ctx: &mut EventCtx<'_>, event: &PointerEvent) {
-        if let Some((start, _)) = self.handle_drag {
-            // O dedo fica na bolinha, embaixo da linha: a ponta é a da linha de cima dele.
-            let lh = self.line_height.get();
-            let index = self.index_at(ctx, PointF::new(event.position.x, event.position.y - lh));
-            self.caret = crate::text_menu::drag_handle(self.anchor, index, start, self.len());
-            self.activity(ctx);
-            return;
-        }
-        if self.minimap_drag {
-            self.minimap_scroll(event.position);
-            ctx.repaint();
-            return;
-        }
-        if self.bar_grab.is_some() {
-            self.drag_bar(ctx, event.position);
-            return;
-        }
-        // Sobre uma barra: elas ficam mais fortes e o cursor vira a seta.
-        let over = self.bar_at(event.position).is_some();
-        if over != self.bar_hover.replace(over) {
-            self.base.set_cursor(if over { CursorShape::Default } else { CursorShape::Text });
-            ctx.repaint();
-        }
-        self.pointer_at = Some(event.position);
-        if self.dragging {
-            let index = self.index_at(ctx, event.position);
-            self.move_to(index, true);
-            self.activity(ctx);
-        } else if self.code_editing && !over && event.position.x >= self.origin.get().x {
-            let index = self.index_at(ctx, event.position);
-            self.hover_at(ctx, Some(index));
-        }
-        self.update_link(ctx, event.modifiers.ctrl || event.modifiers.meta);
-    }
-
-    fn key_up(&mut self, ctx: &mut EventCtx<'_>, event: &KeyEvent) {
-        if matches!(event.key, Key::Control | Key::Meta) {
-            self.update_link(ctx, false);
-        }
-    }
-
-    fn pointer_up(&mut self, ctx: &mut EventCtx<'_>, _event: &PointerEvent) {
-        self.dragging = false;
-        if let Some((_, pan)) = self.handle_drag.take() {
-            self.base.set_pan_on_touch(pan);
-        }
-        self.minimap_drag = false;
-        if self.bar_grab.take().is_some() {
-            ctx.repaint();
-        }
-    }
-
-    fn pointer_leave(&mut self, ctx: &mut EventCtx<'_>) {
-        if self.code_editing {
-            self.hover_at(ctx, None);
-        }
-        self.pointer_at = None;
-        self.update_link(ctx, false);
-        if self.bar_hover.replace(false) {
-            self.base.set_cursor(CursorShape::Text);
-            ctx.repaint();
-        }
-    }
-
-    fn wheel(&mut self, ctx: &mut EventCtx<'_>, event: &WheelEvent) {
-        // De lado: Shift+roda ou o touchpad indo de lado, até onde a barra horizontal deixa.
-        let sideways = event.delta.x.abs() > event.delta.y.abs() || event.modifiers.shift;
-        if sideways {
-            let Some((_, _, hmax)) = self.hbar.get() else { return };
-            let d = if event.delta.x.abs() > event.delta.y.abs() { event.delta.x } else { event.delta.y };
-            let d = if event.touch { d } else { d.signum() * self.line_height.get() * self.wheel_lines.max(1) as f32 };
-            let mut s = self.scroll.get();
-            let next = (s.x - d).clamp(0.0, hmax);
-            if (next - s.x).abs() < 0.5 {
-                return;
-            }
-            s.x = next;
-            self.scroll.set(s);
-            ctx.repaint();
-            ctx.set_handled();
-            return;
-        }
-        let lh = self.line_height.get();
-        let rows = self.rows_ui(ctx).len();
-        let total = rows as f32 * lh;
-        let max = self.scroll_max(total, self.text_height.get(), lh);
-        let mut s = self.scroll.get();
-        // Ctrl + roda: uma página por dente (a altura à vista menos uma linha).
-        let lines = if event.modifiers.ctrl { (self.visible_lines.get() as f32 - 1.0).max(1.0) } else { self.wheel_lines.max(1) as f32 };
-        let dy = if event.touch { event.delta.y } else { event.delta.y.signum() * lh * lines };
-        // Roda com dentes e o deslize ligado: desliza até lá, quadro a quadro (os dentes
-        // seguidos somam ao destino); o dedo e o touchpad acompanham direto.
-        if !event.touch && event.lines && ctx.ui.smooth_scrolling() {
-            let base = self.glide.get().map_or(s.y, |g| g.to);
-            let target = (base - dy).clamp(0.0, max);
-            if (target - base).abs() < 0.5 {
-                return; // no limite: a roda passa para quem está fora
-            }
-            // Um dente seguido muda o destino na velocidade de agora (sem tranco).
-            let (now, ms) = (ctx.ui.time(), ctx.ui.scroll_options().smooth_ms);
-            self.glide.set(Some(match self.glide.get() {
-                Some(g) => g.retarget(target, now, ms),
-                None => crate::wheel_glide::WheelGlide::start(s.y, target, now, ms),
-            }));
-            ctx.ui.request_frames(ctx.id);
-            ctx.set_handled();
-            return;
-        }
-        self.glide.set(None);
-        let next = (s.y - dy).clamp(0.0, max);
-        if (next - s.y).abs() < 0.5 {
-            return; // no limite: a roda passa para quem está fora
-        }
-        let before = s;
-        s.y = next;
-        self.scroll.set(s);
-        self.scrolled_from(ctx, before);
-        ctx.set_handled();
-    }
-
-    fn focus_enter(&mut self, ctx: &mut EventCtx<'_>) {
-        self.activity(ctx);
-    }
-
-    fn property_changed(&mut self, ctx: &mut EventCtx<'_>, name: &str) {
-        // O `char_case` vale também para o texto gravado pelo código (e ao mudar a regra).
-        if matches!(name, "text" | "char_case") && self.char_case != aylis_core::CharCase::Normal {
-            let cased = self.char_case.apply(&self.text.contents());
-            if self.text != cased {
-                self.text = TextBuffer::from(cased);
-                self.text_changed();
-            }
-        }
-        if name == "sel_text" {
-            self.changed(ctx);
-        }
-        // Texto vindo do form, do banco ou do código: sublinha já (sem sugerir).
-        if matches!(name, "text" | "spellcheck" | "language") {
-            self.assist(ctx.ui, false);
-            ctx.repaint();
-        }
-    }
-
-    fn focus_exit(&mut self, ctx: &mut EventCtx<'_>) {
-        self.dragging = false;
-        self.completion.clear();
-        if !self.menu_open {
-            self.touch_select = false;
-        }
-        ctx.repaint();
-    }
-
-    fn paint(&self, canvas: &mut dyn Canvas, ctx: &PaintCtx<'_>) {
-        // O texto não muda durante a pintura: a chave e a tabela das linhas valem até o fim.
-        let key = self.text_key();
-        *self.painting.borrow_mut() = Some(self.lines_of(key));
-        self.paint_text(canvas, ctx, key);
-        *self.painting.borrow_mut() = None;
     }
 }
 
@@ -2563,6 +2692,9 @@ impl Memo {
         let view = (rows.get(first).map_or(0, |r| r.start), rows.get((first + shown).min(rows.len().saturating_sub(1))).map_or(0, |r| r.end));
         let occurrences = if focused { self.occurrences(view.0, view.1) } else { Vec::new() };
         let brackets = if focused && self.code_editing { self.matching_bracket_cached() } else { None };
+        // Os destaques (do app, do localizar e das `highlight_words`) e o estilo deles.
+        let mark_look = code::HighlightLook::of(ctx.theme);
+        let (marked, words) = self.all_highlights();
         // A linha visual de uma linha do texto (com blocos dobrados elas não batem).
         let row_of_line = |line: usize| Some(rows.partition_point(|r| r.line < line)).filter(|&i| rows.get(i).is_some_and(|r| r.line == line));
         if let Some(r) = self.exec_line.and_then(|line| row_of_line(line.saturating_sub(1))) {
@@ -2602,7 +2734,7 @@ impl Memo {
             let x = inner.x - scroll.x + self.shift(row_width);
             let mut selected_rect = None;
             // Com o menu de texto aberto (ele tem o foco), a seleção continua à vista.
-            if (focused || self.menu_open) && self.has_selection() && sel_b > row.start && sel_a <= row.end {
+            if (focused || self.menu_open || self.keep_selection) && self.has_selection() && sel_b > row.start && sel_a <= row.end {
                 let from = width_of(canvas, row.start, sel_a.max(row.start));
                 let to_index = sel_b.min(row.end);
                 let mut to = width_of(canvas, row.start, to_index);
@@ -2647,10 +2779,33 @@ impl Memo {
             };
             let row_text = self.slice(row.start, row.end);
             let marks_line = blocks.as_ref().map(|b| (&b[..], row_text.as_ref()));
-            self.paint_row_marks(canvas, ctx, &text_style, (row.start, row.end), window, marks_line, x, y, lh, &occurrences, brackets);
+            self.paint_row_marks(canvas, ctx, &text_style, (row.start, row.end), window, marks_line, x, y, lh, &occurrences, brackets, (&mark_look, &marked, &words));
             let line = expand_tabs(&row_text).into_owned();
             if line.is_empty() {
                 continue;
+            }
+            // O destaque com outra cor ou outro peso no texto: o texto normal fica fora dos
+            // trechos dele, que são desenhados de novo no estilo do destaque.
+            let restyled: Vec<(f32, f32, usize, usize)> = if mark_look.restyles_text() {
+                marked
+                    .iter()
+                    .chain(words.iter())
+                    .filter(|&&(a, b)| b > row.start && a < row.end && b > window.0 && a < window.1)
+                    .map(|&(a, b)| {
+                        let (a, b) = (a.max(row.start), b.min(row.end));
+                        (x + width_of(canvas, row.start, a), x + width_of(canvas, row.start, b), a, b)
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            if !restyled.is_empty() {
+                canvas.save();
+                let mut outside = aylis_core::Path::new();
+                for &(x1, x2, _, _) in &restyled {
+                    outside.move_to(x1, y).line_to(x2, y).line_to(x2, y + lh).line_to(x1, y + lh).close();
+                }
+                canvas.clip_path(&outside, true);
             }
             // Linha sem trechos: o realce ainda não chegou nela (vai na cor do texto).
             if let Some(line_spans) = spans.as_ref().and_then(|s| s.get(row.line)).filter(|s| !s.is_empty()) {
@@ -2729,6 +2884,31 @@ impl Memo {
                 canvas.draw_text(part, RectF::new(at, y, w + 8.0, lh), &text_style);
             } else {
                 canvas.draw_text(&line, RectF::new(x, y, row_width + 8.0, lh), &text_style);
+            }
+            if !restyled.is_empty() {
+                canvas.restore();
+                let mut ts = text_style.clone();
+                ts.color = mark_look.text.unwrap_or(text_style.color);
+                if let Some(weight) = mark_look.weight {
+                    ts.font.weight = weight;
+                }
+                for &(x1, x2, a, b) in &restyled {
+                    let piece = expand_tabs(&self.slice(a, b)).into_owned();
+                    let width = canvas.measure_text(&piece, &ts).width;
+                    // Mais largo no outro peso: encolhido na largura do texto normal (o cursor e
+                    // a seleção continuam medidos nele).
+                    let room = (x2 - x1).max(1.0);
+                    canvas.save();
+                    canvas.clip_rect(RectF::new(x1, y, room + 1.0, lh));
+                    if width > room + 0.5 {
+                        canvas.translate(x1, y);
+                        canvas.scale(room / width, 1.0);
+                        canvas.draw_text(&piece, RectF::new(0.0, 0.0, width + 8.0, lh), &ts);
+                    } else {
+                        canvas.draw_text(&piece, RectF::new(x1, y, width + 8.0, lh), &ts);
+                    }
+                    canvas.restore();
+                }
             }
             // Tema com a cor do texto selecionado (o branco sobre o azul do Win32): o trecho
             // selecionado da linha de novo, nessa cor. Sem fundo, a seleção é translúcida e o
@@ -2939,7 +3119,7 @@ pub(crate) mod marks;
 pub use marks::Bookmark;
 /// A última linha do bloco que a linha abre (pelo recuo), como no dobrar do `CodeEditor`.
 pub use editor::fold_end as block_end;
-pub use code::{Diagnostic, Suggestion};
+pub use code::{Diagnostic, SUGGESTION, SUGGESTION_PICK, Suggestion, SuggestionPick, TEXT_RANGE, TextRange};
 
 impl Memo {
     /// O filtro de caracteres do próprio campo (para o colar, quando ele está ocupado).

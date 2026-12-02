@@ -170,6 +170,20 @@ impl App {
                         }
                     }
                     self.ui.pointer_move(form, pointer_event(p, Default::default(), PointerKind::Mouse));
+                    // Arquivos pedidos pelo `begin_drag_files` e o mouse saiu da janela com o botão
+                    // apertado: o arrasto do sistema (soltar no Explorer).
+                    #[cfg(windows)]
+                    if self.pointer_down && self.ui.files_drag_pending(form) {
+                        let size = self.windows[index].window.inner_size();
+                        let outside = position.x < 0.0 || position.y < 0.0 || position.x >= f64::from(size.width) || position.y >= f64::from(size.height);
+                        if let Some((source, paths)) = outside.then(|| self.ui.take_files_drag(form)).flatten() {
+                            self.pointer_down = false;
+                            self.ui.pointer_cancel(form);
+                            if let Err(e) = self.ui.drag_files_now(source, &paths) {
+                                eprintln!("aylis: arrastar os arquivos para fora: {e}");
+                            }
+                        }
+                    }
                     // O arrasto saiu desta janela: o destino pode estar em outra janela do app.
                     #[cfg(not(any(web, mobile)))]
                     if self.ui.dragging(form) {
@@ -187,12 +201,11 @@ impl App {
                     self.ui.pointer_leave(form)
                 }
             }
-            // Arquivos arrastados do sistema (um evento por arquivo).
+            // Arquivos arrastados do sistema (um evento por arquivo, todos de uma vez): juntos
+            // no `idle_work` (`flush_dropped_files`), num `on_files_drop` só.
             WindowEvent::DroppedFile(path) => {
                 let p = self.windows[index].pointer;
-                self.hovered_files.clear();
-                self.ui.files_hover(form, p, None);
-                self.ui.drop_files(form, p, vec![path.to_string_lossy().to_string()]);
+                self.dropped_files.push((form, p, path.to_string_lossy().to_string()));
             }
             // Arquivos do sistema passando por cima (um evento por arquivo): a zona sob o mouse
             // se destaca (F03 do Tabernáculo).
@@ -222,15 +235,6 @@ impl App {
                     ElementState::Released => self.ui.pointer_up(form, e),
                 }
             }
-            WindowEvent::MouseWheel { delta: delta_kind, .. } if self.ui.zoom_keys() && modifiers.ctrl => {
-                // Ctrl + roda: o zoom do app, de 10 em 10%.
-                let up = match delta_kind {
-                    MouseScrollDelta::LineDelta(_, y) => *y > 0.0,
-                    MouseScrollDelta::PixelDelta(p) => p.y > 0.0,
-                };
-                let zoom = self.ui.zoom();
-                self.ui.set_zoom(if up { zoom + 0.1 } else { zoom - 0.1 });
-            }
             WindowEvent::MouseWheel { delta: delta_kind, .. } => {
                 // Positivo = rolar para cima / para a esquerda, como no winit.
                 let (delta, lines) = self.wheel_delta(delta_kind, scale);
@@ -240,7 +244,11 @@ impl App {
                     self.windows[index].pointer = p;
                 }
                 let e = WheelEvent { position: self.windows[index].pointer, delta, modifiers, lines, ..Default::default() };
-                self.ui.wheel(form, e);
+                // Ctrl + roda: o controle que pede o zoom pela roda (a imagem que amplia) e, sem
+                // ele, o zoom do app (com as teclas de zoom ligadas); sem nenhum, a roda de sempre.
+                if !(modifiers.ctrl && self.ui.zoom_wheel(form, e)) {
+                    self.ui.wheel(form, e);
+                }
             }
             // Android: o analógico e os botões de um controle de jogo chegam como toque e
             // tecla; viram o estado do `Gamepad` e não chegam à tela.
@@ -298,11 +306,10 @@ impl App {
                     && input::is_pressed(event)
                     && matches!(event.logical_key.to_text(), Some("+" | "=" | "-" | "0")) =>
             {
-                let zoom = self.ui.zoom();
                 match event.logical_key.to_text() {
-                    Some("+" | "=") => self.ui.set_zoom(zoom + 0.1),
-                    Some("-") => self.ui.set_zoom(zoom - 0.1),
-                    _ => self.ui.set_zoom(1.0),
+                    Some("+" | "=") => self.ui.zoom_step(1),
+                    Some("-") => self.ui.zoom_step(-1),
+                    _ => self.ui.zoom_step(0),
                 }
             }
             // Ctrl+Shift+M: o painel de memória (só no app em depuração, que o liga).
@@ -321,6 +328,8 @@ impl App {
                     let shortcut = (modifiers.ctrl != modifiers.alt) || modifiers.meta;
                     if let Some(text) = event.text.as_ref().filter(|t| !shortcut && t.chars().all(|c| !c.is_control())) {
                         self.ui.text_input(form, text);
+                        // Com o IME ligado no desktop, a mesma letra pode vir também no `Commit`.
+                        IME_LAST_KEY.with(|k| *k.borrow_mut() = Some(text.to_string()));
                     }
                     // O emoji que chegou em dois `VK_PACKET` (o winit perde as duas metades).
                     #[cfg(windows)]
@@ -342,8 +351,29 @@ impl App {
                 let e = aylis_core::GestureEvent { phase: gesture_phase(*phase), center: self.windows[index].pointer, scale: 1.0, delta_scale: 1.0, rotation: r, delta_rotation: r, ..Default::default() };
                 self.ui.gesture(form, e);
             }
-            // Texto composto pelo IME (teclado do iOS, acentos e idiomas asiáticos).
-            WindowEvent::Ime(Ime::Commit(text)) => self.ui.text_input(form, text),
+            // Texto composto pelo IME (teclado do iOS, acentos e idiomas asiáticos). A letra que já
+            // veio pela tecla (o IME ligado sem compor) não entra duas vezes.
+            WindowEvent::Ime(Ime::Commit(text)) => {
+                let composed = IME_COMPOSING.with(|c| c.replace(false));
+                let repeated = IME_LAST_KEY.with(|k| k.borrow_mut().take()).is_some_and(|last| &last == text);
+                self.ui.ime_preedit(form, "", None);
+                if composed || !repeated {
+                    self.ui.text_input(form, text);
+                }
+            }
+            // A composição em curso: desenhada sublinhada no cursor do campo.
+            WindowEvent::Ime(Ime::Preedit(text, cursor)) => {
+                IME_COMPOSING.with(|c| c.set(!text.is_empty()));
+                self.ui.ime_preedit(form, text, *cursor);
+            }
+            WindowEvent::Ime(Ime::Disabled) => {
+                IME_COMPOSING.with(|c| c.set(false));
+                self.ui.ime_preedit(form, "", None);
+            }
+            // O tema do sistema mudou (Windows, macOS, a web).
+            WindowEvent::ThemeChanged(theme) => crate::system_events::theme(*theme),
+            // A janela coberta por outras (onde o sistema avisa): para de animar.
+            WindowEvent::Occluded(occluded) => self.ui.set_form_occluded(form, *occluded),
             // Num form em vários monitores, o foco que passa de um pedaço para outro não sai do
             // form: quem perdeu espera o fim da volta do laço (`App::settle_deactivations`).
             WindowEvent::Focused(focused) if self.windows[index].span.is_some() => {
@@ -524,7 +554,28 @@ impl App {
                 }
             }
         }
-        // No desktop o teclado é físico; ligar o IME lá mudaria a entrega das teclas.
+        // No desktop, o IME liga enquanto um campo de texto tem o foco (a composição do japonês,
+        // do chinês, os acentos do macOS), e a janela de candidatos abre no cursor.
+        #[cfg(not(any(web, mobile)))]
+        for w in self.windows.iter().filter(|w| !w.is_extra()) {
+            let wanted = self.ui.wants_text_input(w.form);
+            let was = IME_ON.with(|m| m.borrow_mut().insert(w.form, wanted));
+            if was != Some(wanted) {
+                w.window.set_ime_allowed(wanted);
+            }
+            if wanted {
+                if let Some(r) = self.ui.focused(w.form).and_then(|f| self.ui.text_caret_rect(f)) {
+                    let scale = self.system_scale(self.windows.iter().position(|x| x.form == w.form).unwrap_or(0)) * f64::from(self.ui.form_zoom(w.form));
+                    let at = winit::dpi::PhysicalPosition::new((f64::from(r.x) * scale) as i32, (f64::from(r.y) * scale) as i32);
+                    let size = winit::dpi::PhysicalSize::new((f64::from(r.width.max(1.0)) * scale) as u32, (f64::from(r.height) * scale) as u32);
+                    let key = (at.x, at.y, size.height);
+                    if IME_AREA.with(|m| m.borrow_mut().insert(w.form, key)) != Some(key) {
+                        w.window.set_ime_cursor_area(at, size);
+                    }
+                }
+            }
+        }
+        // No celular, o teclado do sistema.
         if cfg!(mobile) {
             if let Some(w) = self.windows.first() {
                 let wanted = self.ui.wants_text_input(w.form);
@@ -671,4 +722,85 @@ impl App {
         });
         self.ui.window_drag_over(form, over);
     }
+}
+
+impl App {
+    /// Entrega os arquivos soltos desde a última vez: os seguidos do mesmo form (a mesma soltura,
+    /// que o winit manda arquivo por arquivo) vão num `drop_files` só.
+    pub(crate) fn flush_dropped_files(&mut self) {
+        if self.dropped_files.is_empty() {
+            return;
+        }
+        self.hovered_files.clear();
+        for (form, p, paths) in group_drops(std::mem::take(&mut self.dropped_files)) {
+            if self.ui.contains(form) {
+                self.ui.files_hover(form, p, None);
+                self.ui.drop_files(form, p, paths);
+            }
+        }
+        self.after_input();
+    }
+
+    /// Os passos do `IDropTarget` do Windows (`win_drop`): o destaque segue o mouse e a soltura
+    /// chega inteira, no ponto dela.
+    #[cfg(windows)]
+    pub(crate) fn deliver_file_drags(&mut self) {
+        let events = win_drop::take();
+        if events.is_empty() {
+            return;
+        }
+        for e in events {
+            let Some(index) = self.windows.iter().position(|w| win32::hwnd_of(&w.window).is_some_and(|h| h.0 as isize == e.hwnd)) else { continue };
+            let form = self.windows[index].form;
+            let scale = self.input_scale(index);
+            let p = self.window_to_form(index, e.at.0 as f64, e.at.1 as f64, scale);
+            match e.kind {
+                win_drop::DropKind::Hover(paths) => self.ui.files_hover(form, p, Some(paths)),
+                win_drop::DropKind::Leave => self.ui.files_hover(form, p, None),
+                win_drop::DropKind::Drop(paths) => {
+                    self.windows[index].pointer = p;
+                    self.ui.files_hover(form, p, None);
+                    self.ui.drop_files(form, p, paths);
+                }
+            }
+        }
+        self.after_input();
+    }
+}
+
+/// Junta os arquivos seguidos do mesmo form numa soltura só (o ponto é o do primeiro).
+fn group_drops(drops: Vec<(ComponentId, PointF, String)>) -> Vec<(ComponentId, PointF, Vec<String>)> {
+    let mut groups: Vec<(ComponentId, PointF, Vec<String>)> = Vec::new();
+    for (form, p, path) in drops {
+        match groups.last_mut() {
+            Some((f, _, paths)) if *f == form => paths.push(path),
+            _ => groups.push((form, p, vec![path])),
+        }
+    }
+    groups
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// O winit manda a soltura arquivo por arquivo: os seguidos do mesmo form viram uma lista só
+    /// (um `on_files_drop`), e os de outro form, outra.
+    #[test]
+    fn the_files_of_one_drop_go_together() {
+        let (a, b) = (ComponentId::from_u64(1), ComponentId::from_u64(2));
+        let p = PointF::new(3.0, 4.0);
+        let drops = vec![(a, p, "x.txt".to_string()), (a, PointF::ZERO, "y.txt".to_string()), (b, p, "z.txt".to_string())];
+        assert_eq!(group_drops(drops), vec![(a, p, vec!["x.txt".to_string(), "y.txt".to_string()]), (b, p, vec!["z.txt".to_string()])]);
+    }
+}
+
+thread_local! {
+    /// O IME está compondo (houve `Preedit` desde o último `Commit`).
+    static IME_COMPOSING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// O texto da última tecla entregue (o `Commit` igual, sem compor, é a mesma letra).
+    static IME_LAST_KEY: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    /// O IME ligado em cada form e o último lugar dado à janela de candidatos.
+    static IME_ON: std::cell::RefCell<std::collections::HashMap<ComponentId, bool>> = std::cell::RefCell::new(std::collections::HashMap::new());
+    static IME_AREA: std::cell::RefCell<std::collections::HashMap<ComponentId, (i32, i32, u32)>> = std::cell::RefCell::new(std::collections::HashMap::new());
 }

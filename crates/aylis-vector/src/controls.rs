@@ -182,7 +182,9 @@ impl Component for Lottie {
             placeholder(canvas, ctx);
             return;
         };
-        let seconds = if self.playing && self.speed != 0.0 {
+        // Movimento reduzido (o do sistema, ou o que o app forçou): parada na `position`.
+        let playing = self.playing && !ctx.ui.reduced_motion();
+        let seconds = if playing && self.speed != 0.0 {
             let start = self.started.get().unwrap_or_else(|| {
                 let s = ctx.time - (self.position / self.speed) as f64;
                 self.started.set(Some(s));
@@ -198,7 +200,7 @@ impl Component for Lottie {
         canvas.clip_rect(ctx.rect);
         anim.render(canvas, anim.frame_at(seconds, self.repeat), dest);
         canvas.restore();
-        if self.playing && (self.repeat || seconds < anim.duration()) {
+        if playing && (self.repeat || seconds < anim.duration()) {
             ctx.request_frame();
         }
     }

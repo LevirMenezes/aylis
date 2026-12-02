@@ -82,7 +82,7 @@ Campo de data com calendário suspenso. Digite no formato do idioma ou escolha n
 |---|---|---|---|
 | `on_change` | o valor mudou (pelo usuário ou pelo código) | — |  |
 | `on_caret_move` | — | — |  |
-| `on_paste` | — | — |  |
+| `on_paste` | — | — | sim (recusar com a exceção) |
 
 ## Em código
 

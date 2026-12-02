@@ -5,9 +5,10 @@ use std::cell::{Cell, RefCell};
 use std::sync::OnceLock;
 
 use aylis_core::{
-    Brush, Canvas, Component, ControlBase, CursorShape, EventArgs, EventCtx, Key, KeyEvent, PaintCtx, PointF, PointerButton, PointerEvent,
-    RectF, Stroke, TextAlign, WheelEvent, properties,
+    Brush, Canvas, Component, ControlBase, CursorShape, Error, EventArgs, EventCtx, Key, KeyEvent, PaintCtx, PointF, PointerButton,
+    PointerEvent, PropKind, PropValue, RectF, Stroke, TextAlign, TextStyle, Ui, WheelEvent, properties,
 };
+use aylis_core::prop::PropType;
 
 use crate::leaf_control;
 
@@ -48,8 +49,102 @@ pub fn emoji_list() -> &'static [EmojiInfo] {
     })
 }
 
-/// O ícone de cada categoria na barra (o "recentes" é o primeiro).
+/// O ícone de cada categoria na barra (o "recentes" é o primeiro), quando o `group_icons` não
+/// dá outro.
 const GROUP_ICONS: [&str; 10] = ["🕘", "😀", "🧑", "🐻", "🍔", "✈️", "⚽", "💡", "❤️", "🏁"];
+
+/// Quantos resultados a busca mostra, por padrão (o `max_results`).
+pub const EMOJI_MAX_RESULTS: i64 = 200;
+
+/// As seções do seletor como conjunto (o `hidden_groups`): os recentes e os grupos de
+/// [`emoji_groups`], na ordem da barra.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct EmojiGroups(u16);
+
+impl EmojiGroups {
+    pub const NONE: EmojiGroups = EmojiGroups(0);
+    pub const RECENT: EmojiGroups = EmojiGroups(1);
+    pub const SMILEYS: EmojiGroups = EmojiGroups(1 << 1);
+    pub const PEOPLE: EmojiGroups = EmojiGroups(1 << 2);
+    pub const ANIMALS: EmojiGroups = EmojiGroups(1 << 3);
+    pub const FOOD: EmojiGroups = EmojiGroups(1 << 4);
+    pub const TRAVEL: EmojiGroups = EmojiGroups(1 << 5);
+    pub const ACTIVITIES: EmojiGroups = EmojiGroups(1 << 6);
+    pub const OBJECTS: EmojiGroups = EmojiGroups(1 << 7);
+    pub const SYMBOLS: EmojiGroups = EmojiGroups(1 << 8);
+    pub const FLAGS: EmojiGroups = EmojiGroups(1 << 9);
+
+    /// Nomes na mesma ordem dos bits (a das seções).
+    pub const NAMES: [&'static str; 10] = ["recent", "smileys", "people", "animals", "food", "travel", "activities", "objects", "symbols", "flags"];
+
+    pub const fn contains(self, other: EmojiGroups) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    pub const fn union(self, other: EmojiGroups) -> EmojiGroups {
+        EmojiGroups(self.0 | other.0)
+    }
+
+    /// Tem a seção `index` (0: os recentes; daí em diante, o grupo `index - 1` de
+    /// [`emoji_groups`])?
+    pub const fn has_section(self, index: usize) -> bool {
+        index < Self::NAMES.len() && self.0 & (1 << index) != 0
+    }
+
+    pub fn names(self) -> Vec<String> {
+        Self::NAMES.iter().enumerate().filter(|(i, _)| self.has_section(*i)).map(|(_, n)| n.to_string()).collect()
+    }
+
+    /// Monta a partir dos nomes (`"flags"`, `"people"`...). `None` se algum nome for inválido.
+    pub fn from_names<I, S>(names: I) -> Option<EmojiGroups>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let mut bits = 0u16;
+        for name in names {
+            let i = Self::NAMES.iter().position(|n| n.eq_ignore_ascii_case(name.as_ref().trim()))?;
+            bits |= 1 << i;
+        }
+        Some(EmojiGroups(bits))
+    }
+}
+
+impl std::ops::BitOr for EmojiGroups {
+    type Output = EmojiGroups;
+    fn bitor(self, other: EmojiGroups) -> EmojiGroups {
+        self.union(other)
+    }
+}
+
+impl From<EmojiGroups> for PropValue {
+    fn from(v: EmojiGroups) -> Self {
+        PropValue::Set(v.names())
+    }
+}
+
+/// Uma lista de nomes ou um texto separado por vírgulas (`"flags,people"`), como as âncoras.
+impl PropType for EmojiGroups {
+    const KIND: PropKind = PropKind::Set(&EmojiGroups::NAMES);
+    fn to_value(&self) -> PropValue {
+        (*self).into()
+    }
+    fn from_value(value: PropValue) -> aylis_core::Result<Self> {
+        let parsed = match &value {
+            PropValue::Null => Some(EmojiGroups::NONE),
+            PropValue::Set(names) => EmojiGroups::from_names(names),
+            PropValue::String(s) | PropValue::Enum(s) => EmojiGroups::from_names(s.split(',').map(str::trim).filter(|p| !p.is_empty())),
+            _ => return Err(Error::TypeMismatch { property: String::new(), expected: "set", got: value.kind_name() }),
+        };
+        parsed.ok_or_else(|| Error::InvalidValue { property: String::new(), message: format!("grupos inválidos; use: {}", EmojiGroups::NAMES.join(", ")) })
+    }
+}
+
+/// As palavras de um texto já dobrado (sem acento, minúsculas), partidas no que não é letra
+/// nem número.
+fn words_of(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty())
+}
 
 const SEARCH: f32 = 40.0;
 const BAR: f32 = 40.0;
@@ -67,7 +162,23 @@ pub struct EmojiPicker {
     pub recent: String,
     /// Quantos recentes guardar.
     pub max_recent: i64,
+    /// As seções que não aparecem: somem da grade, da barra e da busca.
+    pub hidden_groups: EmojiGroups,
+    /// Quantos resultados a busca mostra (0: todos).
+    pub max_results: i64,
+    /// Esconde o emoji que a fonte do sistema não desenha (o quadradinho, ou a sequência com
+    /// ZWJ que sai em partes). Onde o renderizador não sabe dizer (o navegador), mostra.
+    pub hide_unsupported: bool,
+    /// O ícone de cada seção na barra, separados por `;`, na ordem de [`EmojiGroups::NAMES`]:
+    /// o nome de um ícone do Aylis (`clock`, `material:pets`) ou um texto (um emoji). Vazio: o
+    /// emoji de sempre.
+    pub group_icons: String,
+    /// O texto quando a busca não acha nada (vazio: "Nenhum resultado", traduzido).
+    pub empty_text: String,
     scroll: f32,
+    /// Da fonte de cada emoji de [`emoji_list`]: desenha (`true`) ou não, com a geração das
+    /// fontes registradas em que foi consultado. Consultado na primeira pintura, não a cada uma.
+    supported: RefCell<Option<(u64, Vec<bool>)>>,
     hover: Cell<Option<usize>>,
     /// Da última pintura: (retângulo, emoji) das células e (retângulo, seção) da barra.
     cells: RefCell<Vec<(RectF, &'static str)>>,
@@ -85,7 +196,13 @@ impl Default for EmojiPicker {
             filter: String::new(),
             recent: String::new(),
             max_recent: 24,
+            hidden_groups: EmojiGroups::NONE,
+            max_results: EMOJI_MAX_RESULTS,
+            hide_unsupported: true,
+            group_icons: String::new(),
+            empty_text: String::new(),
             scroll: 0.0,
+            supported: RefCell::default(),
             hover: Cell::new(None),
             cells: RefCell::default(),
             tabs: RefCell::default(),
@@ -95,23 +212,88 @@ impl Default for EmojiPicker {
 }
 
 impl EmojiPicker {
-    /// As seções a mostrar: (título, emojis). Com busca, uma seção só com o que combina.
+    /// As seções a mostrar: (título, emojis). Com busca, uma seção só com o que combina. Os
+    /// títulos saem pelo dicionário do app ([`aylis_core::tr`]), como o resto do controle.
+    ///
+    /// A busca acha o emoji em que cada termo digitado começa uma palavra do nome ou das
+    /// palavras de busca (`cor` acha "coração", não "decorado"), até `max_results`. As seções de
+    /// `hidden_groups` e os emojis que a fonte não desenha (`hide_unsupported`, depois da
+    /// primeira pintura) ficam de fora.
     pub fn sections(&self) -> Vec<(String, Vec<&'static str>)> {
+        self.section_list().into_iter().map(|(_, title, items)| (title, items)).collect()
+    }
+
+    /// As seções com o número de cada uma (0: recentes; 1 em diante: os grupos; a busca,
+    /// `usize::MAX`).
+    fn section_list(&self) -> Vec<(usize, String, Vec<&'static str>)> {
         let list = emoji_list();
+        let supported = self.supported.borrow();
+        let mask = supported.as_ref().filter(|_| self.hide_unsupported).map(|(_, m)| m.as_slice());
+        let shown = |i: usize, e: &EmojiInfo| !self.hidden_groups.has_section(e.group + 1) && mask.is_none_or(|m| m.get(i).copied().unwrap_or(true));
         let query = crate::autocomplete::fold(self.filter.trim());
         if !query.is_empty() {
-            let words: Vec<&str> = query.split_whitespace().collect();
-            let found = list.iter().filter(|e| words.iter().all(|w| e.words.contains(w))).map(|e| e.emoji).collect();
-            return vec![(aylis_core::messages::t("Resultados"), found)];
+            let terms: Vec<&str> = words_of(&query).collect();
+            let limit = if self.max_results > 0 { self.max_results as usize } else { usize::MAX };
+            let found = list
+                .iter()
+                .enumerate()
+                .filter(|(i, e)| shown(*i, e))
+                .filter(|(_, e)| {
+                    if terms.is_empty() {
+                        // Só sinais (o próprio emoji colado): o emoji igual.
+                        e.emoji == self.filter.trim()
+                    } else {
+                        terms.iter().all(|t| words_of(&e.words).any(|w| w.starts_with(t)))
+                    }
+                })
+                .map(|(_, e)| e.emoji)
+                .take(limit)
+                .collect();
+            return vec![(usize::MAX, aylis_core::tr("Resultados"), found)];
         }
         let mut out = Vec::new();
-        let recent: Vec<&'static str> =
-            self.recent.split_whitespace().filter_map(|r| list.iter().find(|e| e.emoji == r).map(|e| e.emoji)).collect();
-        out.push((aylis_core::messages::t("Recentes"), recent));
+        if !self.hidden_groups.has_section(0) {
+            let recent: Vec<&'static str> = self
+                .recent
+                .split_whitespace()
+                .filter_map(|r| list.iter().enumerate().find(|(_, e)| e.emoji == r).filter(|(i, e)| shown(*i, e)).map(|(_, e)| e.emoji))
+                .collect();
+            out.push((0, aylis_core::tr("Recentes"), recent));
+        }
         for (g, title) in emoji_groups().iter().enumerate() {
-            out.push((aylis_core::messages::t(title), list.iter().filter(|e| e.group == g).map(|e| e.emoji).collect()));
+            if self.hidden_groups.has_section(g + 1) {
+                continue;
+            }
+            let items = list.iter().enumerate().filter(|(i, e)| e.group == g && shown(*i, e)).map(|(_, e)| e.emoji).collect();
+            out.push((g + 1, aylis_core::tr(title), items));
         }
         out
+    }
+
+    /// Consulta, uma vez (e de novo só quando o app registra fontes), quais emojis a fonte do
+    /// sistema desenha ([`aylis_core::TextService::has_glyphs`]); sem o serviço ou sem resposta,
+    /// mostra.
+    fn check_fonts(&self, ui: &Ui, style: &TextStyle) {
+        if !self.hide_unsupported {
+            return;
+        }
+        let generation = aylis_core::fonts::generation();
+        if self.supported.borrow().as_ref().is_some_and(|(g, _)| *g == generation) {
+            return;
+        }
+        let Some(service) = ui.services().text.as_deref() else { return };
+        let mask = emoji_list().iter().map(|e| service.has_glyphs(e.emoji, style).unwrap_or(true)).collect();
+        *self.supported.borrow_mut() = Some((generation, mask));
+    }
+
+    /// O ícone da seção `index` na barra: o do `group_icons` ou o emoji de sempre.
+    fn group_icon(&self, index: usize) -> &str {
+        self.group_icons
+            .split(';')
+            .nth(index)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| GROUP_ICONS.get(index).copied().unwrap_or(""))
     }
 
     fn columns(&self) -> usize {
@@ -139,7 +321,12 @@ impl Component for EmojiPicker {
     properties! {
         filter: String => "Data",
         recent: String => "Data",
-        max_recent: i64 => "Behavior";
+        max_recent: i64 => "Behavior",
+        hidden_groups: EmojiGroups => "Behavior",
+        max_results: i64 => "Behavior",
+        hide_unsupported: bool => "Behavior",
+        group_icons: String as List => "Appearance",
+        empty_text: String => "Appearance";
         events: on_select: String
     }
 
@@ -232,7 +419,13 @@ impl Component for EmojiPicker {
         }
 
         // Seções: onde cada uma começa (para a barra e a rolagem).
-        let sections = self.sections();
+        let mut et = ctx.text_style();
+        et.h_align = TextAlign::Center;
+        et.font.size = 28.0;
+        self.check_fonts(ctx.ui, &et);
+        let listed = self.section_list();
+        let ids: Vec<usize> = listed.iter().map(|(id, _, _)| *id).collect();
+        let sections: Vec<(String, Vec<&'static str>)> = listed.into_iter().map(|(_, title, items)| (title, items)).collect();
         let cols = self.columns();
         let mut starts = Vec::with_capacity(sections.len());
         let mut y = 0.0;
@@ -247,19 +440,27 @@ impl Component for EmojiPicker {
         // Barra das categorias (sem busca).
         let mut tabs = Vec::new();
         let bar = RectF::new(r.x, r.y + SEARCH, r.width, BAR);
-        if self.filter.trim().is_empty() {
-            let n = GROUP_ICONS.len().min(sections.len());
+        if self.filter.trim().is_empty() && !ids.is_empty() {
+            let n = ids.len();
             let w = (bar.width - 8.0) / n as f32;
             let current = starts.iter().rposition(|&s| s <= self.scroll + 1.0).unwrap_or(0);
-            let mut et = ctx.text_style();
-            et.h_align = TextAlign::Center;
-            et.font.size = 18.0;
-            for (i, icon) in GROUP_ICONS.iter().enumerate().take(n) {
+            let mut it = ctx.text_style();
+            it.h_align = TextAlign::Center;
+            it.font.size = 18.0;
+            for (i, id) in ids.iter().enumerate() {
                 let cell = RectF::new(bar.x + 4.0 + w * i as f32, bar.y + 4.0, w, BAR - 8.0);
                 if i == current {
                     canvas.fill_rect(cell.inflate(-2.0), 8.0, &Brush::Solid(theme.color("primary").with_opacity(0.15)));
                 }
-                canvas.draw_text(icon, cell, &et);
+                let icon = self.group_icon(*id);
+                // O nome de um ícone do Aylis vira o ícone; o resto (um emoji), texto.
+                if ctx.ui.icon(icon).is_some() {
+                    let color = if i == current { theme.color("primary") } else { theme.color("text_muted") };
+                    let side = 20.0f32.min(cell.height).min(cell.width);
+                    ctx.draw_icon(canvas, icon, RectF::new(cell.x + (cell.width - side) / 2.0, cell.y + (cell.height - side) / 2.0, side, side), color);
+                } else {
+                    canvas.draw_text(icon, cell, &it);
+                }
                 tabs.push((cell, i));
             }
         }
@@ -274,9 +475,6 @@ impl Component for EmojiPicker {
         let mut title = ctx.text_style();
         title.color = theme.color("text_muted");
         title.font.size = (title.font.size - 1.0).max(10.0);
-        let mut et = ctx.text_style();
-        et.h_align = TextAlign::Center;
-        et.font.size = 28.0;
         let hover = self.hover.get();
         for ((name, items), start) in sections.iter().zip(&starts) {
             if items.is_empty() {
@@ -304,7 +502,8 @@ impl Component for EmojiPicker {
             let mut nt = ctx.text_style();
             nt.h_align = TextAlign::Center;
             nt.color = theme.color("text_muted");
-            canvas.draw_text(&ctx.ui.tr("Nenhum resultado"), RectF::new(area.x, area.y + 20.0, area.width, 30.0), &nt);
+            let empty = if self.empty_text.is_empty() { ctx.ui.tr("Nenhum resultado") } else { self.empty_text.clone() };
+            canvas.draw_text(&empty, RectF::new(area.x, area.y + 20.0, area.width, 30.0), &nt);
         }
         canvas.restore();
         *self.cells.borrow_mut() = cells;

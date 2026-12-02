@@ -39,6 +39,8 @@ Todo controle visual (o que tem `ControlBase`) tem estas, além das próprias.
 | `can_focus` | Recebe foco | lógico | Pode receber o foco do teclado (clique ou Tab). |
 | `draggable` | Arrastável | lógico | Pode ser arrastado (o `drag` diz o que vai junto). |
 | `accepts_drops` | Aceita soltar | lógico | Aceita o que é solto em cima dele (`on_drop`). |
+| `accepts_files` | Aceita arquivos | lógico | Aceita arquivos do sistema soltos em cima dele (`on_files_enter`, `on_files_over`, `on_files_leave`, `on_files_drop`). |
+| `captures_zoom_wheel` | Captura o Ctrl+roda | lógico | O Ctrl+roda vem a ele antes de virar o zoom do app (a imagem que amplia). |
 | `drag_data` | Dados do arrasto | texto | O que vai num arrasto que começa nele, sem handler (`"cliente:123"`: o tipo é o que vem antes do primeiro `:`); vazio: o arrasto declarado não leva nada. |
 | `drag_label` | Rótulo do arrasto | texto | O texto que acompanha o mouse durante o arrasto; vazio: sem rótulo. |
 | `drag_image` | Imagem do arrasto | componente | O `DragImage` que acompanha o cursor no arrasto (a imagem e o tamanho). |
@@ -48,6 +50,8 @@ Todo controle visual (o que tem `ControlBase`) tem estas, além das próprias.
 | `hint` | Dica | texto | Dica mostrada com o mouse parado em cima. |
 | `accessible_name` | Nome acessível | texto | O nome que o leitor de tela fala, no lugar do texto do controle (um botão só com ícone, um campo sem rótulo); vazio: o texto do próprio controle. |
 | `popup_menu` | Menu de contexto | componente | Menu de contexto: abre no clique direito. |
+| `hover_card` | Cartão ao passar o mouse | componente | O painel que abre ao parar o mouse sobre o controle (um cartão com detalhes) e fecha quando o mouse sai dos dois. |
+| `hover_delay` | Atraso do cartão (ms) | duração (ms) | Quanto o mouse fica parado antes de abrir o cartão de hover, em ms; 0: o mesmo da dica. |
 
 ### Fonte
 
@@ -81,6 +85,7 @@ Todo controle visual (o que tem `ControlBase`) tem estas, além das próprias.
 | `max_height` | Altura máxima | número | Altura máxima: o layout e o `auto_size` não o deixam mais alto (0 = sem limite; a mínima vence). |
 | `self_align` | Alinhamento próprio | um de: `stretch`, `start`, `center`, `end` | Encaixado: estica na faixa ou fica com o próprio tamanho no começo, meio ou fim. |
 | `auto_size` | Tamanho automático | lógico | O tamanho sai do conteúdo: a altura; num Label encaixado à esquerda ou à direita, também a largura. |
+| `auto_width` | Largura automática | lógico | A largura sai dos filhos (desligada: a de sempre). Vale encaixado à esquerda ou à direita, ou solto. |
 | `column_span` | Colunas ocupadas | inteiro | Quantas colunas ocupa num `GridLayout` (o `colspan`; 1 ou 0: uma). |
 | `grid_row` | Linha na grade | inteiro | O lugar fixo num `GridLayout`: linha e coluna (-1: segue a ordem) e quantas linhas ocupa. O relatório do Tabernáculo, G12. |
 | `grid_column` | Coluna na grade | inteiro | A coluna fixa num `GridLayout`, contando de 0 (-1: segue a ordem); vale junto com o `grid_row`. |
@@ -121,3 +126,7 @@ Todo controle visual (o que tem `ControlBase`) tem estas, além das próprias.
 | `on_drag_leave` | — | — |  |
 | `on_drag_drop` | — | — |  |
 | `on_drag_end` | — | — |  |
+| `on_files_enter` | — | — |  |
+| `on_files_over` | — | — |  |
+| `on_files_leave` | — | — |  |
+| `on_files_drop` | — | — |  |

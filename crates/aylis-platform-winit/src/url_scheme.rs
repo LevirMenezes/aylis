@@ -72,6 +72,37 @@ pub(crate) fn register(scheme: &str, description: &str) -> Result<(), String> {
     set(&format!("{base}\\shell\\open\\command"), "", &format!("\"{exe}\" \"%1\""))
 }
 
+/// O programa de uma linha de comando do registro: entre aspas, ou até o primeiro espaço.
+fn program(command: &str) -> &str {
+    let command = command.trim();
+    match command.strip_prefix('"') {
+        Some(rest) => rest.split('"').next().unwrap_or_default(),
+        None => command.split(' ').next().unwrap_or_default(),
+    }
+}
+
+/// O prefixo abre outro programa que ainda existe? Pela visão juntada do usuário e da máquina
+/// (`HKEY_CLASSES_ROOT`): o registrado pelo instalador de outro app também conta.
+pub(crate) fn taken(scheme: &str) -> bool {
+    use windows::Win32::System::Registry::HKEY_CLASSES_ROOT;
+    let path = HSTRING::from(format!("{scheme}\\shell\\open\\command"));
+    let mut size = 0u32;
+    // SAFETY: como no `get`, na raiz das classes.
+    let command = unsafe {
+        if RegGetValueW(HKEY_CLASSES_ROOT, &path, PCWSTR::null(), RRF_RT_REG_SZ, None, None, Some(&mut size)).is_err() {
+            return false;
+        }
+        let mut buffer = vec![0u16; (size as usize).div_ceil(2)];
+        if RegGetValueW(HKEY_CLASSES_ROOT, &path, PCWSTR::null(), RRF_RT_REG_SZ, None, Some(buffer.as_mut_ptr().cast()), Some(&mut size)).is_err() {
+            return false;
+        }
+        let len = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
+        String::from_utf16_lossy(&buffer[..len])
+    };
+    let program = program(&command);
+    !program.is_empty() && !exe().is_ok_and(|e| e.eq_ignore_ascii_case(program)) && std::path::Path::new(program).exists()
+}
+
 /// O prefixo abre este executável?
 pub(crate) fn registered(scheme: &str) -> bool {
     let (Some(command), Ok(exe)) = (get(&format!("{}\\shell\\open\\command", key(scheme))), exe()) else { return false };

@@ -213,3 +213,23 @@ campos).
   controles) e um DBGrid de 10 milhões de linhas, e conferir que a tela não fica lenta com o
   leitor ligado, que o leitor diz "linha 5 de 10.000.000" no grid (o `row_count` da tabela) e
   que andar pelas linhas com as setas acompanha.
+
+**Os recursos de 01/12 (histórico, seção 30)**
+
+- **Gravar vídeo da câmera:** no Android (o MediaCodec/MediaMuxer) e no macOS/iOS (o
+  AVAssetWriter) a gravação ainda não existe: o `on_error` avisa. Conferir a do navegador
+  (o `MediaRecorder`) num Chrome de verdade.
+- **O `rate` com o tom preservado e o Opus:** no Android e no iOS, tocar um áudio em 1,5× e um
+  `.webm`/`.ogg` com Opus.
+- **As listas de áudio:** no Linux e no macOS, conferir os nomes, o padrão e o `id` (o
+  `is_communications` sai sempre falso fora do Windows).
+- **O tema do sistema e o `reduced_motion`:** trocar claro/escuro e "reduzir movimento" no
+  macOS, no Linux (o portal do GNOME/KDE), no Android e no iOS, com o app aberto.
+- **A janela encoberta:** no macOS e no X11, cobrir a janela inteira com outra e conferir o
+  `on_visibility_change` e a animação parada.
+- **O IME:** no Linux (o IBus/Fcitx) e no macOS, a composição sublinhada e os candidatos no cursor.
+- **Arrastar para fora e os arquivos na área de transferência:** no macOS e no Linux,
+  arrastar um arquivo do app para o Finder/Nautilus e colar arquivos copiados neles.
+- **Iniciar com o sistema com argumentos:** no macOS (o LaunchAgent) e numa VM Linux de
+  verdade (o `.desktop` do autostart), conferir que o app abre com os argumentos.
+- **O id do toast:** no Android, tocar em duas notificações diferentes e conferir o id de cada.

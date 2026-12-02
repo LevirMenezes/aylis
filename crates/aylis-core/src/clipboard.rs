@@ -25,6 +25,9 @@ pub const HTML: &str = "text/html";
 pub const IMAGE: &str = "image";
 /// Os componentes copiados no designer da IDE (o JSON do form, só os nós copiados).
 pub const COMPONENTS: &str = "application/x-aylis-components+json";
+/// Os arquivos copiados (no Explorer, no Finder): a lista de `file://`, um por linha. No
+/// Windows vira o `CF_HDROP`; no navegador, fica no processo.
+pub const FILES: &str = "text/uri-list";
 
 /// Os pixels RGBA (sem pré-multiplicar) de uma imagem: os RGBA como estão, os BGRA
 /// convertidos. Um arquivo codificado fica para quem sabe decodificar (a plataforma, o
@@ -180,6 +183,69 @@ pub fn data(ui: &mut Ui, format: &str) -> Option<Vec<u8>> {
         return Some(bytes.to_vec());
     }
     ui.services_mut().clipboard.as_deref_mut().and_then(|s| s.get_data(format))
+}
+
+/// Os arquivos copiados (vazio: nenhum).
+pub fn files(ui: &mut Ui) -> Vec<String> {
+    data(ui, FILES).map(|bytes| paths_from_uri_list(&String::from_utf8_lossy(&bytes))).unwrap_or_default()
+}
+
+/// Grava os arquivos (o que estava sai): colar no Explorer copia os arquivos.
+pub fn set_files(ui: &mut Ui, paths: &[String]) {
+    set(ui, ClipboardContent::default().with_data(FILES, uri_list(paths)));
+}
+
+/// Os caminhos como `text/uri-list` (`file:///C:/pasta/a%20b.txt`, um por linha).
+pub fn uri_list(paths: &[String]) -> String {
+    paths.iter().map(|p| file_uri(p)).collect::<Vec<_>>().join("\r\n")
+}
+
+/// O `file://` de um caminho (as barras do Windows viram `/`; o que não é letra, número ou
+/// `-._~/:` vai em `%XX`).
+pub fn file_uri(path: &str) -> String {
+    let path = path.replace('\\', "/");
+    let mut out = String::from("file://");
+    if !path.starts_with('/') {
+        out.push('/');
+    }
+    for b in path.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~/:".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// Os caminhos de um `text/uri-list` (as linhas `#` e as que não são `file://` ficam de fora).
+pub fn paths_from_uri_list(text: &str) -> Vec<String> {
+    text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).filter_map(path_of_uri).collect()
+}
+
+/// O caminho de um `file://` (`None` para outro esquema).
+pub fn path_of_uri(uri: &str) -> Option<String> {
+    let rest = uri.strip_prefix("file://")?;
+    // `file://host/...`: o caminho começa na primeira barra depois do host.
+    let rest = if rest.starts_with('/') { rest } else { &rest[rest.find('/')?..] };
+    let mut bytes = Vec::with_capacity(rest.len());
+    let raw = rest.as_bytes();
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i] == b'%' && i + 2 < raw.len() {
+            if let Ok(b) = u8::from_str_radix(&rest[i + 1..i + 3], 16) {
+                bytes.push(b);
+                i += 3;
+                continue;
+            }
+        }
+        bytes.push(raw[i]);
+        i += 1;
+    }
+    let path = String::from_utf8(bytes).ok()?;
+    // `/C:/pasta` é o caminho do Windows `C:\pasta`.
+    let windows = path.len() > 2 && path.as_bytes()[0] == b'/' && path.as_bytes()[2] == b':' && path.as_bytes()[1].is_ascii_alphabetic();
+    Some(if windows { path[1..].replace('/', "\\") } else { path })
 }
 
 /// Se há o formato (`TEXT`, `HTML`, `IMAGE` ou um do app) para colar.

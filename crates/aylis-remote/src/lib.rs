@@ -632,7 +632,9 @@ pub fn execute(ui: &mut Ui, command: &Value) -> Result<Value, String> {
         "components" => {
             let form = target(ui, obj)?;
             let mut out = Vec::new();
-            let mut stack = ui.children(form).to_vec();
+            // Pelo escopo: o que flutua fora do lugar (o Popover aberto na raiz) é do form de
+            // onde veio.
+            let mut stack: Vec<_> = ui.scope_children(form).collect();
             while let Some(id) = stack.pop() {
                 if ui.form_of(id) != form {
                     continue;
@@ -640,7 +642,7 @@ pub fn execute(ui: &mut Ui, command: &Value) -> Result<Value, String> {
                 if let Some(name) = ui.name(id).filter(|n| !n.is_empty()) {
                     out.push(json!({ "name": name, "id": id.to_u64(), "class": ui.class_name(id).unwrap_or_default() }));
                 }
-                stack.extend(ui.children(id).iter().copied());
+                stack.extend(ui.scope_children(id));
             }
             Ok(Value::Array(out))
         }
@@ -1315,6 +1317,8 @@ fn args_to_json(ui: &Ui, args: &EventArgs) -> Value {
             Ok(v @ (Value::Object(_) | Value::Array(_))) => v,
             _ => Value::String(text.clone()),
         },
+        // A lista (os caminhos de arquivos): um array de textos.
+        EventArgs::List(items) => Value::Array(items.iter().cloned().map(Value::String).collect()),
         EventArgs::Value(PropValue::Component(c)) => c.map_or(Value::Null, |id| Value::from(id.to_u64())),
         EventArgs::Value(v) => aylis_json::prop_to_json(ui, v),
         // O `on_intercept` de um EventInterceptor: o evento interceptado (o form, quem

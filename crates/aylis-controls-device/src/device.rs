@@ -164,6 +164,21 @@ impl Permissions {
         }
     }
 
+    /// Quem negou a permissão: a política da empresa (`true`) ou o usuário (`false`). Só com ela
+    /// negada; `false` onde o sistema não diz (no Windows, diz).
+    pub fn denied_by_policy(ui: &Ui, permission: Permission) -> bool {
+        ui.services().permissions.as_ref().and_then(|s| s.denied_by_policy(permission)).unwrap_or(false)
+    }
+
+    /// Abre a tela do sistema em que o usuário libera a permissão (no Windows, a de "Privacidade
+    /// e segurança" certa).
+    pub fn open_settings(ui: &mut Ui, permission: Permission) -> Result<(), String> {
+        match ui.services_mut().permissions.as_mut() {
+            Some(service) => service.open_settings(permission),
+            None => Err(aylis_core::messages::t("As configurações de permissão não existem neste sistema.")),
+        }
+    }
+
     /// Pede todas as de `permissions`.
     pub fn request_all(ui: &mut Ui, id: ComponentId) {
         let list = ui.get::<Permissions>(id).map(|p| Permission::parse_list(&p.permissions)).unwrap_or_default();
@@ -198,6 +213,8 @@ impl Component for Permissions {
                 .types(&["Permission"], "PermissionState"),
             MethodInfo::new("request", &[PropKind::Enum(<aylis_core::platform::Permission as aylis_core::PropEnum>::NAMES)], Some(PropKind::Bool)).params(&["permission"]).types(&["Permission"], ""),
             MethodInfo::new("request_all", &[], Some(PropKind::Bool)),
+            MethodInfo::new("denied_by_policy", &[PropKind::Enum(<aylis_core::platform::Permission as aylis_core::PropEnum>::NAMES)], Some(PropKind::Bool)).params(&["permission"]).types(&["Permission"], ""),
+            MethodInfo::new("open_settings", &[PropKind::Enum(<aylis_core::platform::Permission as aylis_core::PropEnum>::NAMES)], None).params(&["permission"]).types(&["Permission"], ""),
         ];
         METHODS
     }
@@ -215,6 +232,14 @@ impl Component for Permissions {
                 let list = if method == "request" { Permission::parse_list(&text(0)) } else { Permission::parse_list(&self.permissions) };
                 ctx.ui.poster().post(move |ui| Permissions::request(ui, id, &list));
                 Ok(PropValue::Bool(true))
+            }
+            "denied_by_policy" | "open_settings" => {
+                let p = Permission::parse(&text(0)).ok_or_else(|| format!("permissão desconhecida: {}", text(0)))?;
+                if method == "denied_by_policy" {
+                    return Ok(PropValue::Bool(Self::denied_by_policy(ctx.ui, p)));
+                }
+                Self::open_settings(ctx.ui, p)?;
+                Ok(PropValue::Null)
             }
             _ => Err(format!("Permissions não tem o método '{method}'")),
         }

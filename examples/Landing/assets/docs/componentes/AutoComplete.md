@@ -85,7 +85,7 @@ Campo com sugestões. `items` são as opções (separadas por `;`); a lista abre
 | `on_select` | — | — |  |
 | `on_change` | o valor mudou (pelo usuário ou pelo código) | — |  |
 | `on_caret_move` | — | — |  |
-| `on_paste` | — | — |  |
+| `on_paste` | — | — | sim (recusar com a exceção) |
 
 ## Em código
 

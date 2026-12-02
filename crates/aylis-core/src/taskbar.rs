@@ -38,7 +38,21 @@ impl crate::prop::PropEnum for TaskbarProgress {
 pub struct ThumbButton {
     /// O ícone (arquivo PNG/ICO já lido; a plataforma decodifica).
     pub icon: Option<Arc<Vec<u8>>>,
+    /// O ícone do catálogo (`material:play_arrow`, um ícone do Aylis ou do app) quando o `icon`
+    /// não é um arquivo: a plataforma desenha em pixels no tamanho do sistema
+    /// ([`Ui::icon_rgba`]).
+    pub icon_name: String,
     pub tooltip: String,
+    /// Escondido (o lugar dele fica vazio; `THBF_HIDDEN` no Windows).
+    pub hidden: bool,
+    /// Aceita o clique (desligado: cinza, `THBF_DISABLED`).
+    pub enabled: bool,
+}
+
+impl Default for ThumbButton {
+    fn default() -> Self {
+        Self { icon: None, icon_name: String::new(), tooltip: String::new(), hidden: false, enabled: true }
+    }
 }
 
 /// Uma tarefa do clique direito: abre o próprio app com estes argumentos.
@@ -56,6 +70,8 @@ pub struct TaskbarSpec {
     pub value: f32,
     /// Indicador sobre o ícone: vazio, `•` ou um número.
     pub badge: String,
+    /// O que o leitor de tela diz do indicador (vazio: o próprio `badge`).
+    pub badge_description: String,
     pub badge_color: Color,
     pub buttons: Vec<ThumbButton>,
     pub tasks: Vec<JumpTask>,
@@ -67,6 +83,7 @@ impl Default for TaskbarSpec {
             progress: TaskbarProgress::None,
             value: 0.0,
             badge: String::new(),
+            badge_description: String::new(),
             badge_color: Color::rgb(0xE5, 0x39, 0x35),
             buttons: Vec::new(),
             tasks: Vec::new(),

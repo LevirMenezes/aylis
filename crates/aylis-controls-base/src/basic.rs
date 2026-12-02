@@ -44,12 +44,15 @@ pub enum FormPosition {
     TopRight,
     BottomLeft,
     BottomRight,
+    /// No centro do form principal, sem fazer dele o dono,
+    /// dentro da área útil do monitor dele. No celular e no navegador os forms ocupam a tela.
+    MainFormCenter,
 }
 
 impl PropEnum for FormPosition {
-    const NAMES: &'static [&'static str] = &["center", "screen_center", "designed", "default", "top_left", "top_right", "bottom_left", "bottom_right"];
+    const NAMES: &'static [&'static str] = &["center", "screen_center", "designed", "default", "top_left", "top_right", "bottom_left", "bottom_right", "main_form_center"];
     fn from_index(index: usize) -> Option<Self> {
-        [Self::Center, Self::ScreenCenter, Self::Designed, Self::Default, Self::TopLeft, Self::TopRight, Self::BottomLeft, Self::BottomRight].get(index).copied()
+        [Self::Center, Self::ScreenCenter, Self::Designed, Self::Default, Self::TopLeft, Self::TopRight, Self::BottomLeft, Self::BottomRight, Self::MainFormCenter].get(index).copied()
     }
     fn index(self) -> usize {
         self as usize
@@ -641,7 +644,7 @@ impl Component for Form {
         orientation: aylis_core::FormOrientation => "Layout",
         host: Option<ComponentId> => "Behavior",
         dockable: bool => "Behavior";
-        events: on_show: (), on_window_created: (), on_close: (), on_close_query, on_back, on_activate: (), on_deactivate: (), on_minimize: (), on_restore: (), on_navigate: String, on_gpu_change: String, on_dock: Option<ComponentId>, on_undock: (), on_files_drop: Vec<String>, on_view_change: String, on_topmost_lost: TopmostLost, on_scale_change: f64, on_monitor_change: i64, on_resize_end: ();
+        events: on_show: (), on_window_created: (), on_close: (), on_close_query, on_back, on_activate: (), on_deactivate: (), on_minimize: (), on_restore: (), on_navigate: String, on_gpu_change: String, on_dock: Option<ComponentId>, on_undock: (), on_files_drop: Vec<String>, on_view_change: String, on_topmost_lost: TopmostLost, on_scale_change: f64, on_monitor_change: i64, on_resize_end: (), on_visibility_change: aylis_core::FormVisibility;
         computed: client_width: f32 => client_width / set_client_width, client_height: f32 => client_height / set_client_height
     }
 
@@ -650,6 +653,8 @@ impl Component for Form {
         const METHODS: &[MethodInfo] = &[
             MethodInfo::new("move_to_monitor", &[PropKind::Int], None).params(&["monitor"]),
             MethodInfo::new("request_attention", &[PropKind::Bool], None).params(&["critical"]),
+            MethodInfo::new("flash", &[PropKind::Bool, PropKind::Int], None).params(&["critical", "count"]),
+            MethodInfo::new("stop_attention", &[], None),
             MethodInfo::new("bring_to_front", &[], None),
             MethodInfo::new("set_activation_token", &[PropKind::String], None).params(&["token"]),
             MethodInfo::new("window_scale", &[], Some(PropKind::Float)),
@@ -671,7 +676,8 @@ impl Component for Form {
     /// `move_to_monitor(i)`: leva a janela para o monitor `i` (o índice do `Screen`).
     /// `request_attention(critical)`: chama a atenção para a janela sem tomar o foco (no
     /// Windows, o botão na barra de tarefas pisca até o usuário ativá-la; `critical` pisca a
-    /// janela também).
+    /// janela também). `flash(critical, count)`: o mesmo, piscando `count` vezes (0: até a
+    /// janela ganhar o foco; fora do Windows, sem contar). `stop_attention()`: para de piscar.
     fn invoke(&mut self, ctx: &mut EventCtx<'_>, method: &str, args: &[aylis_core::PropValue]) -> Result<aylis_core::PropValue, String> {
         match method {
             "move_to_monitor" => {
@@ -715,6 +721,16 @@ impl Component for Form {
             "request_attention" => {
                 let critical = args.first().and_then(|v| v.to_bool().ok()).unwrap_or(false);
                 ctx.ui.window_command(ctx.id, aylis_core::WindowCommand::RequestAttention(critical));
+                Ok(aylis_core::PropValue::Null)
+            }
+            "flash" => {
+                let critical = args.first().and_then(|v| v.to_bool().ok()).unwrap_or(false);
+                let count = args.get(1).and_then(|v| v.to_i64().ok()).unwrap_or(0).clamp(0, i64::from(u32::MAX)) as u32;
+                ctx.ui.window_command(ctx.id, aylis_core::WindowCommand::Flash { critical, count });
+                Ok(aylis_core::PropValue::Null)
+            }
+            "stop_attention" => {
+                ctx.ui.window_command(ctx.id, aylis_core::WindowCommand::StopAttention);
                 Ok(aylis_core::PropValue::Null)
             }
             // A placa em que a janela desenha agora (vazio: não se sabe, como na CPU).
@@ -1303,6 +1319,9 @@ pub struct Label {
     /// Trecho a destacar (o `v-highlight`): cada ocorrência, sem diferenciar maiúsculas e
     /// acentos, ganha o fundo marcado (cor `highlight` do tema, ou `warning` clara).
     pub highlight: String,
+    /// Como o `highlight` é procurado: `phrase` (o padrão), o trecho inteiro como foi escrito;
+    /// `words`, cada termo separado por espaço, marcado onde aparecer.
+    pub highlight_mode: HighlightMode,
     /// O campo que recebe o foco no Alt+letra do `&` do texto.
     pub focus_control: Option<ComponentId>,
     /// O texto traz marcas simples no meio, que viram estilo em vez de aparecer (os textos com
@@ -1343,6 +1362,7 @@ impl Default for Label {
             wrap: false,
             trimming: Trimming::Character,
             highlight: String::new(),
+            highlight_mode: HighlightMode::Phrase,
             bold: false,
             color: None,
             focus_control: None,
@@ -1374,7 +1394,7 @@ impl Label {
     /// relatório do player de música, 21/11).
     /// `highlight`: a busca e a cor do fundo marcado em cada ocorrência (o `highlight` do
     /// Label, que este caminho não desenhava).
-    fn paint_lines(canvas: &mut dyn Canvas, text: &str, area: RectF, style: &TextStyle, line_height: f32, max_lines: u32, highlight: Option<(&str, Color)>) {
+    fn paint_lines(canvas: &mut dyn Canvas, text: &str, area: RectF, style: &TextStyle, line_height: f32, max_lines: u32, highlight: Option<(&str, Color, HighlightMode)>) {
         let mut one = style.clone();
         one.wrap = false;
         one.v_align = TextAlign::Center;
@@ -1390,14 +1410,14 @@ impl Label {
             TextAlign::Trailing => area.y + (area.height - total).max(0.0),
         };
         for line in &lines {
-            if let Some((query, mark)) = highlight {
+            if let Some((query, mark, mode)) = highlight {
                 let width = canvas.measure_text(line, &one).width;
                 let x = match style.h_align {
                     TextAlign::Leading | TextAlign::Justify => area.x,
                     TextAlign::Center => area.x + (area.width - width) / 2.0,
                     TextAlign::Trailing => area.right() - width,
                 };
-                for (a, b) in find_matches(line, query) {
+                for (a, b) in highlight_ranges(line, query, mode) {
                     let prefix: String = line.chars().take(a).collect();
                     let part: String = line.chars().skip(a).take(b - a).collect();
                     let x0 = x + canvas.measure_text(&prefix, &one).width;
@@ -1452,6 +1472,7 @@ impl Component for Label {
         bold: bool => "Appearance",
         color: Option<Color> => "Appearance",
         highlight: String => "Appearance",
+        highlight_mode: HighlightMode => "Appearance",
         letter_spacing: f32 => "Appearance",
         text_case: TextCase => "Appearance",
         markup: bool => "Appearance",
@@ -1546,7 +1567,7 @@ impl Component for Label {
         if (line_height > 0.0 || self.max_lines > 0) && self.wrap && !self.markup && letter_spacing == 0.0 {
             let (text, _) = crate::mnemonic::caption(&text_case.apply(&self.text));
             let query = self.highlight.trim();
-            let highlight = (!query.is_empty()).then(|| (query, highlight_color(ctx.theme)));
+            let highlight = (!query.is_empty()).then(|| (query, highlight_color(ctx.theme), self.highlight_mode));
             Self::paint_lines(canvas, &text, area, &style, line_height, self.max_lines, highlight);
         } else if self.markup {
             paint_runs(canvas, markup_spans(&self.text), area, &style, letter_spacing, ctx.theme);
@@ -1567,7 +1588,7 @@ impl Component for Label {
             let (text, at) = crate::mnemonic::caption(&text_case.apply(&self.text));
             crate::mnemonic::draw_text(canvas, &text, at, area, &style);
         } else {
-            paint_highlighted(canvas, ctx, &self.text, &self.highlight, area, &style);
+            paint_highlighted(canvas, ctx, &self.text, &self.highlight, self.highlight_mode, area, &style);
         }
     }
 }
@@ -1772,6 +1793,33 @@ pub fn text_baseline(ui: &aylis_core::Ui, id: ComponentId, height: f32, pad: ayl
     top + line * 0.8
 }
 
+/// O cursor de um controle que troca o cursor sozinho em partes dele (a divisa, a barra, a
+/// ferramenta): fora delas, volta ao que o form declarou na propriedade `cursor` (antes ficava
+/// o do controle, e o declarado se perdia no primeiro movimento do mouse).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DeclaredCursor {
+    /// O da propriedade `cursor` (o do form ou o padrão do controle).
+    declared: CursorShape,
+    /// O último que o próprio controle pôs: outro na base é o que o form mudou depois.
+    shown: CursorShape,
+}
+
+impl DeclaredCursor {
+    pub(crate) fn new(cursor: CursorShape) -> Self {
+        Self { declared: cursor, shown: cursor }
+    }
+
+    /// Põe em `base` o cursor `special` da parte sob o mouse ou, sem ele, o declarado.
+    pub(crate) fn show(&mut self, base: &mut ControlBase, special: Option<CursorShape>) {
+        if base.cursor() != self.shown {
+            self.declared = base.cursor();
+        }
+        let cursor = special.unwrap_or(self.declared);
+        base.set_cursor(cursor);
+        self.shown = cursor;
+    }
+}
+
 /// A soma de dois recuos.
 fn add_bounds(a: aylis_core::Bounds, b: aylis_core::Bounds) -> aylis_core::Bounds {
     aylis_core::Bounds { left: a.left + b.left, top: a.top + b.top, right: a.right + b.right, bottom: a.bottom + b.bottom }
@@ -1885,7 +1933,25 @@ fn paint_runs(canvas: &mut dyn Canvas, runs: Vec<MarkupSpan>, area: RectF, style
         *y += h;
         Some(top)
     }).collect();
+    // O deslocamento de cada linha pelo `h_align`: a sobra da largura dela (até o fim da
+    // última palavra ou etiqueta), inteira no fim ou metade no centro.
+    let mut ends = vec![area.x; heights.len()];
+    for &(_, _, x, line, w, _) in &placed {
+        ends[line] = ends[line].max(x + w);
+    }
+    for &(_, _, line, x, w, _) in &boxes {
+        ends[line] = ends[line].max(x + w);
+    }
+    let shifts: Vec<f32> = ends.iter().map(|end| {
+        let room = (area.right() - end).max(0.0);
+        match style.h_align {
+            TextAlign::Leading | TextAlign::Justify => 0.0,
+            TextAlign::Center => room / 2.0,
+            TextAlign::Trailing => room,
+        }
+    }).collect();
     for (fill, border, line, x, w, h) in boxes {
+        let x = x + shifts[line];
         let r = RectF::new(x, tops[line] + (heights[line] - h) * 0.8, w, h);
         canvas.fill_rect(r, tag_radius, &Brush::Solid(fill));
         if let Some(border) = border {
@@ -1895,6 +1961,7 @@ fn paint_runs(canvas: &mut dyn Canvas, runs: Vec<MarkupSpan>, area: RectF, style
     for (word, st, x, line, w, h) in placed {
         // Na base da linha: o trecho menor desce o que falta da altura dela.
         let y = tops[line] + (heights[line] - h) * 0.8;
+        let x = x + shifts[line];
         if spacing == 0.0 {
             canvas.draw_text(&word, RectF::new(x, y, w + 2.0, h), &st);
         } else {
@@ -1989,13 +2056,53 @@ pub fn find_matches(line: &str, query: &str) -> Vec<(usize, usize)> {
     out
 }
 
+/// Como o `highlight` do [`Label`] é procurado.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HighlightMode {
+    /// O trecho inteiro, como foi escrito (com os espaços).
+    #[default]
+    Phrase,
+    /// Cada termo separado por espaço, marcado onde aparecer (a busca por palavras).
+    Words,
+}
+
+impl PropEnum for HighlightMode {
+    const NAMES: &'static [&'static str] = &["phrase", "words"];
+    fn from_index(index: usize) -> Option<Self> {
+        [Self::Phrase, Self::Words].get(index).copied()
+    }
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// Os trechos de `line` a marcar (em caracteres: início, fim), em ordem e sem sobreposição:
+/// `phrase`, os de [`find_matches`]; `words`, os de cada termo, juntando os que se cruzam.
+pub fn highlight_ranges(line: &str, query: &str, mode: HighlightMode) -> Vec<(usize, usize)> {
+    match mode {
+        HighlightMode::Phrase => find_matches(line, query),
+        HighlightMode::Words => {
+            let mut all: Vec<(usize, usize)> = query.split_whitespace().flat_map(|term| find_matches(line, term)).collect();
+            all.sort_unstable();
+            let mut out: Vec<(usize, usize)> = Vec::with_capacity(all.len());
+            for (a, b) in all {
+                match out.last_mut() {
+                    Some(last) if a <= last.1 => last.1 = last.1.max(b),
+                    _ => out.push((a, b)),
+                }
+            }
+            out
+        }
+    }
+}
+
 /// O fundo do trecho destacado: a cor `highlight` do tema, ou `warning` clara.
 fn highlight_color(theme: &aylis_core::Theme) -> Color {
     theme.colors.get("highlight").copied().unwrap_or_else(|| theme.color("warning").with_opacity(0.35))
 }
 
 /// O texto linha a linha, com o fundo marcado onde aparece a busca (o `v-highlight`).
-fn paint_highlighted(canvas: &mut dyn Canvas, ctx: &PaintCtx<'_>, text: &str, query: &str, area: RectF, style: &aylis_core::TextStyle) {
+fn paint_highlighted(canvas: &mut dyn Canvas, ctx: &PaintCtx<'_>, text: &str, query: &str, mode: HighlightMode, area: RectF, style: &aylis_core::TextStyle) {
     let line_h = (style.font.size * 1.35).round();
     let max_lines = if style.wrap { ((area.height / line_h).floor() as usize).max(1) } else { text.split('\n').count() };
     let lines = {
@@ -2020,7 +2127,7 @@ fn paint_highlighted(canvas: &mut dyn Canvas, ctx: &PaintCtx<'_>, text: &str, qu
             TextAlign::Center => area.x + (area.width - width) / 2.0,
             TextAlign::Trailing => area.right() - width,
         };
-        for (a, b) in find_matches(line, query) {
+        for (a, b) in highlight_ranges(line, query, mode) {
             let prefix: String = line.chars().take(a).collect();
             let part: String = line.chars().skip(a).take(b - a).collect();
             let x0 = x + canvas.measure_text(&prefix, style).width;
@@ -2067,6 +2174,9 @@ pub struct Button {
     pub checkable: bool,
     /// Marcado (afundado), com `checkable`; o tema pinta o estado `checked`.
     pub checked: bool,
+    /// Com `checkable`, o clique alterna o `checked` sozinho (o padrão). Desligado, o clique só
+    /// dispara o `on_click` e o app decide se marca (o botão que espera a resposta do backend).
+    pub auto_check: bool,
     /// O Enter seguro repete o clique (a repetição do teclado). Desligado, só o
     /// primeiro Enter clica.
     pub repeat_enter: bool,
@@ -2103,6 +2213,7 @@ impl Default for Button {
             icon_size: 0.0,
             checkable: false,
             checked: false,
+            auto_check: true,
             repeat_enter: true,
             default_button: false,
             cancel_button: false,
@@ -2168,6 +2279,7 @@ impl Component for Button {
         icon_size: f32 => "Appearance",
         checkable: bool => "Behavior",
         checked: bool => "Data",
+        auto_check: bool => "Behavior",
         modal_result: ModalResult => "Behavior",
         repeat_enter: bool => "Behavior",
         default_button: bool => "Behavior",
@@ -2188,7 +2300,7 @@ impl Component for Button {
         // Num grupo, o marcado continua marcado; o novo desmarca os irmãos do grupo (C03 do
         // Tabernáculo).
         let grouped = self.checkable && self.group_index > 0;
-        if self.checkable && !(grouped && self.checked) {
+        if self.checkable && self.auto_check && !(grouped && self.checked) {
             self.checked = !self.checked;
             self.sync("checked");
             ctx.repaint();

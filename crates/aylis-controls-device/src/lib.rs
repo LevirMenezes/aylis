@@ -28,5 +28,5 @@ pub use nfc::{NFC_RECORD, Nfc, NfcRecord, NfcRecordList};
 pub use aylis_core::platform::json_field;
 pub use push::PushNotifications;
 pub use system_bars::SystemBars;
-pub use url_scheme::UrlScheme;
+pub use url_scheme::{SchemeRegister, UrlScheme};
 pub use sensors::{CALL_RECORD, CallRecord, BackgroundService, Battery, Compass, Gamepad, LightSensor, Location, LockScreen, MotionSensor, Network, Phone, ProximitySensor, Screen, Vibration};

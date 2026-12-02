@@ -25,6 +25,7 @@ pub enum Provided<'a> {
     MediaTags(&'a dyn MediaTagsProvider),
     Http(&'a dyn HttpProvider),
     WebSocket(&'a dyn WebSocketProvider),
+    DocumentConverter(&'a dyn DocumentConverterProvider),
 }
 
 // ---------------------------------------------------------------------------
@@ -377,6 +378,99 @@ impl HttpRequest {
     pub fn check_url(&self, url: &str) -> Result<(), String> {
         check_scheme(url, "https", "http", self.allow_http)
     }
+}
+
+static SYSTEM_ROOTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Confere o TLS do HTTP do app (o `HttpClient` e o serviço HTTP da plataforma) pelo verificador
+/// do sistema, com as raízes que a empresa instalou (um proxy que inspeciona o tráfego), em vez
+/// das raízes do Mozilla embutidas, o padrão. O projeto liga pela chave `system_roots` do
+/// `.aylisproj`, lida na partida. Vale no Windows, no macOS e no Linux; no Android (o verificador
+/// de lá exige o JNI) e no iOS não liga nada, e no navegador quem confere é ele.
+pub fn set_system_roots(on: bool) {
+    SYSTEM_ROOTS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// O TLS do HTTP vai pelas raízes do sistema ([`set_system_roots`]).
+pub fn system_roots() -> bool {
+    SYSTEM_ROOTS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// O `User-Agent` de um app sem nome (sem projeto): `aylis/<versão>`.
+pub const DEFAULT_USER_AGENT: &str = concat!("aylis/", env!("CARGO_PKG_VERSION"));
+
+static USER_AGENT: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
+
+/// O `User-Agent` que os pedidos HTTP do app mandam quando o pedido não traz um (o serviço HTTP
+/// da plataforma e o `HttpClient`). A partida põe o nome e a versão do app (`MeuApp/1.2.0`, ou o
+/// `publish.user_agent` do projeto); vazio volta ao [`DEFAULT_USER_AGENT`]. Quebras de linha
+/// e caracteres de controle saem (não viram outro cabeçalho).
+pub fn set_http_user_agent(agent: &str) {
+    let clean: String = agent.trim().chars().filter(|c| !c.is_control()).collect();
+    *USER_AGENT.write().unwrap_or_else(std::sync::PoisonError::into_inner) = clean;
+}
+
+/// O `User-Agent` valendo ([`set_http_user_agent`]).
+pub fn http_user_agent() -> String {
+    let agent = USER_AGENT.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if agent.is_empty() { DEFAULT_USER_AGENT.to_string() } else { agent.clone() }
+}
+
+impl Ui {
+    /// Troca em execução o `User-Agent` dos pedidos HTTP do app ([`set_http_user_agent`]); pelo
+    /// protocolo, o método `set_http_user_agent` do `HttpClient`.
+    pub fn set_http_user_agent(&mut self, agent: &str) {
+        set_http_user_agent(agent);
+    }
+
+    /// O `User-Agent` valendo ([`http_user_agent`]).
+    pub fn http_user_agent(&self) -> String {
+        http_user_agent()
+    }
+}
+
+static APP_VERSION: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
+
+/// A versão do app em execução (a do projeto embutido, já com a da tag do git ou do
+/// `Cargo.toml` quando o projeto pede), posta na partida: o `Updater` compara com a publicada.
+pub fn set_app_version(version: &str) {
+    *APP_VERSION.write().unwrap_or_else(std::sync::PoisonError::into_inner) = version.trim().to_string();
+}
+
+/// A versão do app ([`set_app_version`]); vazia sem projeto.
+pub fn app_version() -> String {
+    APP_VERSION.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+}
+
+static APP_USER_MODEL_ID: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
+
+/// O AppUserModelID do app no Windows (`publish.windows.app_user_model_id`, posto na partida):
+/// a plataforma põe no processo antes da primeira janela, e as notificações usam o mesmo. Vazio:
+/// nenhum (o Windows deriva do executável). Nos outros sistemas, só guardado.
+pub fn set_app_user_model_id(id: &str) {
+    *APP_USER_MODEL_ID.write().unwrap_or_else(std::sync::PoisonError::into_inner) = id.trim().to_string();
+}
+
+/// O AppUserModelID do projeto ([`set_app_user_model_id`]), ou `None`.
+pub fn app_user_model_id() -> Option<String> {
+    let id = APP_USER_MODEL_ID.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+    (!id.is_empty()).then(|| id.clone())
+}
+
+// ---------------------------------------------------------------------------
+// Documentos: o que o `DocViewer` não lê sozinho, convertido para PDF
+
+/// A conversão de um documento para PDF, que roda fora da thread da tela: recebe os bytes e a
+/// extensão (`docx`, sem o ponto) e devolve o PDF.
+pub type PdfConversion = std::sync::Arc<dyn Fn(&[u8], &str) -> Result<Vec<u8>, String> + Send + Sync>;
+
+/// Quem converte documentos para PDF (o Office ou o LibreOffice instalado, por exemplo): o
+/// `DocViewer` com o provedor ligado mostra o PDF em vez do texto que ele mesmo extrai.
+pub trait DocumentConverterProvider {
+    /// As extensões que converte, em minúsculas e sem o ponto.
+    fn extensions(&self) -> Vec<String>;
+    /// A conversão, se o programa estiver instalado; `None`: o visualizador segue sozinho.
+    fn pdf_conversion(&self) -> Option<PdfConversion>;
 }
 
 /// O esquema seguro (`https`/`wss`) sempre; o inseguro (`http`/`ws`) só para este computador

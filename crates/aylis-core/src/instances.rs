@@ -164,7 +164,7 @@ impl Ui {
             if self.instances.slots.get(&form).is_some_and(|s| s.kind == kind) {
                 return Some(form);
             }
-            current = self.parent(form).map(|p| self.form_of(p));
+            current = self.outer_form(form);
         }
         None
     }

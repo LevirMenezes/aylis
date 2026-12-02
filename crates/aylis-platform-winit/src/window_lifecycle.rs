@@ -131,6 +131,27 @@ impl App {
                     PhysicalPosition::new(x, y)
                 })
             }
+            // Sobre o form principal sem fazer dele o dono, na
+            // escala do monitor em que ele está e dentro da área útil desse monitor. Sem a
+            // principal aberta (ou sendo ela), o centro da área útil do monitor principal.
+            "main_form_center" => {
+                let main = self.ui.main_form().filter(|&m| m != form).and_then(|m| self.window_of(m)).map(|w| w.window.clone());
+                let monitor = main.as_ref().and_then(|m| m.current_monitor()).or_else(|| event_loop.primary_monitor());
+                monitor.map(|monitor| {
+                    let work = self.work_rect(&monitor);
+                    let scale = if physical { 1.0 } else { monitor.scale_factor() * zoom };
+                    let size = ((width as f64 * scale) as i32, (height as f64 * scale) as i32);
+                    let over = match main.as_ref() {
+                        #[cfg(windows)]
+                        Some(m) if m.is_minimized() == Some(true) => win32::normal_rect(m).unwrap_or(work),
+                        #[cfg(not(windows))]
+                        Some(m) if m.is_minimized() == Some(true) => work,
+                        Some(m) => m.outer_position().ok().map_or(work, |p| (p, m.outer_size())),
+                        None => work,
+                    };
+                    centered_inside(over, work, size)
+                })
+            }
             choice => {
                 // Centro do dono (se houver, a escolha for "center" e nenhum monitor foi
                 // pedido) ou da área útil do monitor (o pedido ou o principal).
@@ -254,6 +275,10 @@ impl App {
         // tarefas.
         #[cfg(windows)]
         win32::attach(&window, form);
+        // A soltura de arquivos pelo nosso `IDropTarget`: a lista inteira e a posição de cada
+        // movimento.
+        #[cfg(windows)]
+        win_drop::register(&window, self.ui.poster());
         // A escala de agora (o `form_scale`) e, no X11, a janela para o `form_at_screen`.
         self.report_new_window(&window, form);
         // Sempre por cima: o aviso de quando outra janela sempre por cima passa à frente.
@@ -605,6 +630,23 @@ impl App {
         return w.window.is_visible() != Some(false);
     }
 
+    /// O núcleo fica sabendo das janelas escondidas (pelo `Hide` ou pela API do sistema, com o
+    /// form aberto): a animação de um form fora da tela não pede quadro (o minimizado já vem pelo
+    /// `window_resized`).
+    #[cfg(not(any(web, mobile)))]
+    pub(crate) fn sync_hidden_windows(&mut self) {
+        for index in 0..self.windows.len() {
+            if self.windows[index].is_extra() {
+                continue;
+            }
+            let form = self.windows[index].form;
+            let hidden = !self.window_shown(index);
+            if hidden != self.ui.is_hidden(form) {
+                self.ui.set_form_hidden(form, hidden);
+            }
+        }
+    }
+
     /// Aplica as opções que esperavam a janela `index` aparecer (veja `update_window_options`).
     #[cfg(not(any(web, mobile)))]
     pub(crate) fn apply_pending_options(&mut self, index: usize) {
@@ -616,5 +658,44 @@ impl App {
         apply_window_options(&w.window, &self.ui.window_options(w.form));
         #[cfg(windows)]
         self.shape_window(&w.window, w.form);
+    }
+}
+
+/// O canto de uma janela de `size` centrada sobre `over` (a principal) e puxada para dentro
+/// de `work` (a área útil do monitor): a principal perto da borda não leva a janela para fora.
+/// Maior que a área, fica no canto de cima e à esquerda dela.
+fn centered_inside(
+    over: (PhysicalPosition<i32>, PhysicalSize<u32>),
+    work: (PhysicalPosition<i32>, PhysicalSize<u32>),
+    size: (i32, i32),
+) -> PhysicalPosition<i32> {
+    let (o, os) = over;
+    let (w, ws) = work;
+    let x = o.x + (os.width as i32 - size.0) / 2;
+    let y = o.y + (os.height as i32 - size.1) / 2;
+    let x = x.min(w.x + ws.width as i32 - size.0).max(w.x);
+    let y = y.min(w.y + ws.height as i32 - size.1).max(w.y);
+    PhysicalPosition::new(x, y)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn main_form_center_stays_inside_the_work_area() {
+        let work = (PhysicalPosition::new(0, 0), PhysicalSize::new(1920, 1040));
+        // A principal no meio: o centro dela.
+        let over = (PhysicalPosition::new(400, 200), PhysicalSize::new(800, 600));
+        assert_eq!(centered_inside(over, work, (400, 300)), PhysicalPosition::new(600, 350));
+        // A principal encostada à direita e embaixo: a janela volta para dentro da área.
+        let over = (PhysicalPosition::new(1700, 900), PhysicalSize::new(800, 600));
+        assert_eq!(centered_inside(over, work, (400, 300)), PhysicalPosition::new(1520, 740));
+        // Num segundo monitor (à esquerda, origem negativa).
+        let work = (PhysicalPosition::new(-1280, 0), PhysicalSize::new(1280, 984));
+        let over = (PhysicalPosition::new(-1300, -50), PhysicalSize::new(200, 100));
+        assert_eq!(centered_inside(over, work, (400, 300)), PhysicalPosition::new(-1280, 0));
+        // Maior que a área: o canto de cima e à esquerda.
+        assert_eq!(centered_inside(over, work, (2000, 2000)), PhysicalPosition::new(-1280, 0));
     }
 }

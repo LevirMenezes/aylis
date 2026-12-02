@@ -78,6 +78,8 @@ impl Ui {
     }
 
     pub(crate) fn start_transition(&mut self, from: Option<ComponentId>, to: Option<ComponentId>, kind: Transition, duration_ms: f32, close_from: bool) {
+        // Movimento reduzido (o do sistema, ou o que o app forçou): a troca é na hora.
+        let duration_ms = if self.reduced_motion() { 0.0 } else { duration_ms };
         // Uma transição em andamento nos mesmos controles termina na hora.
         let pending: Vec<Running> = self
             .transitions

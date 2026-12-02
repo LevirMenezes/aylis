@@ -10,7 +10,7 @@ O provedor HTTP do Aylis: o `ureq` (rustls) fora do navegador, o `fetch` dentro.
 
 | Propriedade | No Object Inspector | Tipo | O que faz |
 |---|---|---|---|
-| `user_agent` | Identificação do cliente (User-Agent) | texto | O `User-Agent` dos pedidos (vazio: `aylis/<versão>`); no navegador quem manda é ele. |
+| `user_agent` | Identificação do cliente (User-Agent) | texto | O `User-Agent` dos pedidos (vazio: o do app, `MeuApp/1.2.0`, do `publish` do projeto ou do `Ui::set_http_user_agent`); no navegador quem manda é ele. |
 
 ## Em código
 

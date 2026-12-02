@@ -208,3 +208,45 @@ fn opened_by_the_user_the_sources_are_editable() {
     drop(ide);
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// Um fonte com CRLF: o `read_code` entrega o texto com `\n` (inteiro ou um trecho) e diz a quebra
+/// do arquivo; o `edit_code` acha um trecho de várias linhas escrito com `\n` (ou com `\r\n`), e o
+/// `new` entra com a quebra da linha trocada. Antes, o trecho que atravessava um CRLF não era
+/// achado, e o `new` entrava com LF, deixando o arquivo misto.
+#[test]
+fn edit_code_keeps_the_line_endings_of_a_crlf_source() {
+    let base = temp("crlf");
+    let file = base.join("crlf.rs");
+    std::fs::write(&file, "/// Primeira linha.\r\npub mod a;\r\npub mod b;\r\n").unwrap();
+    let state = shared(Document::new());
+    let mut ide = app::build(state.clone());
+    ide.ui.show(ide.form).unwrap();
+    let path = file.display().to_string();
+    let call = |ide: &mut app::Ide, tool: &str, args: serde_json::Value| aylis_ide::mcp::run_tool(&mut ide.ui, &state, &ide.ids, tool, &args);
+
+    let read = call(&mut ide, "read_code", json!({ "file": path })).unwrap();
+    assert_eq!(read["text"], "/// Primeira linha.\npub mod a;\npub mod b;\n", "{read}");
+    assert_eq!(read["eol"], "crlf", "{read}");
+    let part = call(&mut ide, "read_code", json!({ "file": path, "start_line": 2, "end_line": 3 })).unwrap();
+    assert_eq!(part["text"], "pub mod a;\npub mod b;", "{part}");
+
+    // Duas linhas, atravessando um CRLF, como o read_code entregou.
+    let edited = call(&mut ide, "edit_code", json!({ "file": path, "old": "/// Primeira linha.\npub mod a;", "new": "/// Primeira linha (nova).\npub mod a;\n\n/// Outra.\npub mod c;" }));
+    assert_eq!(edited.as_ref().map(|v| v["replaced"].clone()), Ok(json!(1)), "{edited:?}");
+    assert_eq!(codewindow::text_of(&ide.ui, &file).unwrap(), "/// Primeira linha (nova).\r\npub mod a;\r\n\r\n/// Outra.\r\npub mod c;\r\npub mod b;\r\n");
+
+    // O `old` com `\r\n` também acha.
+    let edited = call(&mut ide, "edit_code", json!({ "file": path, "old": "pub mod c;\r\npub mod b;", "new": "pub mod b;" }));
+    assert!(edited.is_ok(), "{edited:?}");
+    assert_eq!(codewindow::text_of(&ide.ui, &file).unwrap(), "/// Primeira linha (nova).\r\npub mod a;\r\n\r\n/// Outra.\r\npub mod b;\r\n");
+
+    // Num fonte LF, nada muda.
+    let lf = base.join("lf.rs");
+    std::fs::write(&lf, "a\nb\n").unwrap();
+    let lf_path = lf.display().to_string();
+    assert_eq!(call(&mut ide, "read_code", json!({ "file": lf_path })).unwrap()["eol"], "lf");
+    assert!(call(&mut ide, "edit_code", json!({ "file": lf_path, "old": "a\nb", "new": "a\nx\nb" })).is_ok());
+    assert_eq!(codewindow::text_of(&ide.ui, &lf).unwrap(), "a\nx\nb\n");
+    drop(ide);
+    let _ = std::fs::remove_dir_all(&base);
+}

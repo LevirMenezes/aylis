@@ -46,6 +46,11 @@ impl LinkService for DesktopLinks {
     }
 
     #[cfg(windows)]
+    fn scheme_taken(&mut self, scheme: &str) -> bool {
+        aylis_core::platform::check_scheme(scheme).is_ok_and(|s| crate::url_scheme::taken(&s))
+    }
+
+    #[cfg(windows)]
     fn receive_links(&mut self, on_link: Box<dyn Fn(String) + Send>) {
         crate::url_scheme::receive(on_link);
     }
@@ -69,6 +74,11 @@ impl LinkService for DesktopLinks {
     #[cfg(target_os = "linux")]
     fn scheme_registered(&mut self, scheme: &str) -> bool {
         aylis_core::platform::check_scheme(scheme).is_ok_and(|s| crate::url_scheme_linux::registered(&s))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn scheme_taken(&mut self, scheme: &str) -> bool {
+        aylis_core::platform::check_scheme(scheme).is_ok_and(|s| crate::url_scheme_linux::taken(&s))
     }
 
     #[cfg(target_os = "linux")]
