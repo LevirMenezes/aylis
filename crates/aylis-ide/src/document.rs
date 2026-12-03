@@ -310,7 +310,7 @@ impl Document {
             palette: Vec::new(),
             project_themes: Vec::new(),
             frame_source: None,
-            show_hidden: false,
+            show_hidden: true,
             locked: false,
             guides: Vec::new(),
             uses: Vec::new(),

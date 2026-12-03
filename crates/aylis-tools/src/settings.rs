@@ -15,7 +15,8 @@
 //! `ios_profile` (o `.mobileprovision`) e `ios_sign_identity` (o certificado). E a compilação dos projetos em Rust: `target_dir` (a pasta de
 //! compilação de todos os projetos), `cleanup_project_days` e `cleanup_shared_days` (os dias
 //! da limpeza, veja [`crate::cleanup`]). E as origens dos pacotes de ferramentas
-//! ([`crate::toolpacks`]): `package_dirs` e `package_mirrors`, listas.
+//! ([`crate::toolpacks`]): `package_dirs` e `package_mirrors`, listas. E a ponte do MCP:
+//! `mcp_headless` (abre a IDE sem janela para o agente, [`MCP_HEADLESS`]).
 
 use std::path::{Path, PathBuf};
 
@@ -177,6 +178,41 @@ pub fn set_list(key: &str, values: &[String]) -> Result<(), String> {
     std::fs::write(&path, text + "\n").map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// A ponte do MCP (`aylis-tool mcp`) abre uma IDE sem janela para a sessão do agente
+/// (`aylis-ide --headless`), que fecha quando a sessão termina, e não usa a IDE com janela que o
+/// usuário abriu (`mcp_headless`; desligado por padrão). Opções da IDE → MCP.
+pub const MCP_HEADLESS: &str = "mcp_headless";
+
+/// A ponte do MCP abre a IDE sem janela ([`MCP_HEADLESS`]).
+pub fn mcp_headless() -> bool {
+    flag_in(&read(), MCP_HEADLESS)
+}
+
+/// Uma opção liga/desliga: `true`, ou o texto `on`/`true`/`1`/`sim`; o resto é desligado.
+fn flag_in(map: &Map<String, Value>, key: &str) -> bool {
+    match map.get(key) {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::String(s)) => matches!(s.trim().to_ascii_lowercase().as_str(), "on" | "true" | "1" | "sim"),
+        _ => false,
+    }
+}
+
+/// Grava uma opção liga/desliga (desligada sai do arquivo: é o padrão), mantendo o resto.
+pub fn set_flag(key: &str, on: bool) -> Result<(), String> {
+    let path = path().ok_or("sem pasta de dados do usuário")?;
+    let mut map = read();
+    if on {
+        map.insert(key.to_string(), Value::Bool(true));
+    } else {
+        map.remove(key);
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let text = serde_json::to_string_pretty(&Value::Object(map)).map_err(|e| e.to_string())?;
+    std::fs::write(&path, text + "\n").map_err(|e| format!("{}: {e}", path.display()))
+}
+
 /// Um número gravado (`cleanup_project_days`, `cleanup_shared_days`), se for válido.
 pub fn number(key: &str) -> Option<u64> {
     match read().get(key)? {
@@ -221,6 +257,19 @@ mod tests {
         assert!(!migrate(&old, &new), "o novo já existe: fica como está");
         assert_eq!(std::fs::read_to_string(&new).unwrap(), "{}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A IDE sem janela para o agente nasce desligada; ligada pelas Opções (`true`) ou à mão.
+    #[test]
+    fn the_headless_bridge_is_off_by_default() {
+        let mut map = Map::new();
+        assert!(!flag_in(&map, MCP_HEADLESS));
+        map.insert(MCP_HEADLESS.into(), Value::Bool(true));
+        assert!(flag_in(&map, MCP_HEADLESS));
+        for (text, on) in [("on", true), ("Sim", true), ("1", true), ("off", false), ("", false), ("não", false)] {
+            map.insert(MCP_HEADLESS.into(), Value::String(text.into()));
+            assert_eq!(flag_in(&map, MCP_HEADLESS), on, "{text}");
+        }
     }
 
     #[test]

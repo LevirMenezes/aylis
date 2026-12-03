@@ -882,3 +882,5 @@ register_mode	Modo de registro	Register mode	Modo de registro	Mode d'enregistrem
 available_version	Versão disponível	Available version	Versión disponible	Version disponible	Verfügbare Version	Доступная версия	可用版本	利用可能なバージョン	الإصدار المتاح	উপলব্ধ সংস্করণ	उपलब्ध संस्करण	Versi tersedia
 current_version	Versão atual	Current version	Versión actual	Version actuelle	Aktuelle Version	Текущая версия	当前版本	現在のバージョン	الإصدار الحالي	বর্তমান সংস্করণ	वर्तमान संस्करण	Versi saat ini
 manifest_url	Endereço do manifesto	Manifest URL	URL del manifiesto	URL du manifeste	Manifest-URL	URL манифеста	清单地址	マニフェストの URL	عنوان البيان	ম্যানিফেস্টের ঠিকানা	मैनिफ़ेस्ट का पता	URL manifes
+show_list	Lista das abas	Tab list	Lista de pestañas	Liste des onglets	Registerkartenliste	Список вкладок	标签页列表	タブの一覧	قائمة علامات التبويب	ট্যাবের তালিকা	टैब सूची	Daftar tab
+tab_menu	Menu da aba	Tab menu	Menú de pestaña	Menu de l’onglet	Registerkartenmenü	Меню вкладки	标签页菜单	タブのメニュー	قائمة علامة التبويب	ট্যাবের মেনু	टैब मेनू	Menu tab

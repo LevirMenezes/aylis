@@ -165,16 +165,31 @@ fn config_path() -> Option<PathBuf> {
     Some(PathBuf::from(base).join("aylis-ide").join("config.json"))
 }
 
+/// Exibir → Mostrar componentes escondidos, guardado na configuração (sem a chave: ligado).
+pub const SHOW_HIDDEN_OPTION: &str = "show_hidden_components";
+
+/// Liga ou desliga os escondidos translúcidos no designer e guarda a escolha.
+pub fn set_show_hidden(state: &Shared, on: bool) {
+    state.borrow_mut().show_hidden = on;
+    update_config(SHOW_HIDDEN_OPTION, Value::Bool(on));
+}
+
 /// Lê os arquivos recentes guardados.
 pub fn load_config(state: &Shared) {
     let Some(path) = config_path() else { return };
     let Ok(text) = std::fs::read_to_string(path) else { return };
     let Ok(value) = serde_json::from_str::<Value>(&text) else { return };
+    if let Some(on) = value[SHOW_HIDDEN_OPTION].as_bool() {
+        state.borrow_mut().show_hidden = on;
+    }
     if let Some(list) = value["recent"].as_array() {
         state.borrow_mut().recent = list.iter().filter_map(Value::as_str).map(PathBuf::from).filter(|p| p.exists()).collect();
     }
     if let Some(language) = value["language"].as_str() {
         state.borrow_mut().language = language.to_string();
+    }
+    if let Some(live) = value[crate::mcp::MCP_LIVE_OPTION].as_bool() {
+        state.borrow_mut().mcp_live = live;
     }
 }
 
@@ -1717,8 +1732,17 @@ pub fn close_tab(ui: &mut Ui, state: &Shared, ids: &Ids, index: usize) {
     }
     let state2 = state.clone();
     let name = state.borrow().tab(index).map(Document::form_name).unwrap_or_default();
+    let path = state.borrow().tab(index).and_then(|d| d.path.clone());
+    // A resposta chega depois: a aba é achada de novo pelo arquivo (ou pelo nome do form novo),
+    // porque fechar várias de uma vez (o menu da aba) muda o índice das outras.
     confirm(ui, state, ids, &format!("Descartar as alterações de {name}?"), move |_| {
-        close_tab_now(&state2, index);
+        let now = {
+            let st = state2.borrow();
+            (0..st.tab_count()).find(|&i| st.tab(i).is_some_and(|d| if path.is_some() { d.path == path } else { d.path.is_none() && d.form_name() == name }))
+        };
+        if let Some(i) = now {
+            close_tab_now(&state2, i);
+        }
     });
 }
 

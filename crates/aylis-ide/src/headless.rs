@@ -12,6 +12,12 @@
 //! O laço da interface é o daqui: roda o que as chamadas do MCP agendam, os timers e a bomba da
 //! IDE ([`crate::actions::pump_with`]: as compilações, o app em execução), e termina quando o
 //! stdin fecha e não há chamada em andamento.
+//!
+//! `aylis-ide --headless` (sem `--mcp-stdio`, [`run_mcp_port`]) é a IDE sem janela da ponte
+//! `aylis-tool mcp` (a opção `mcp_headless`): o servidor MCP numa porta, com o token de sempre,
+//! como a IDE com janela; entra no registro das IDEs (marcada como sem janela: o duplo clique não
+//! manda projeto para ela) e termina quando a sessão que a abriu acaba (a ponte avisa ao sair, ou
+//! o processo dela some).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -80,12 +86,20 @@ pub fn run_mcp_stdio(mut ide: Ide) -> Result<(), String> {
         });
     }
 
+    run_loop(&mut ide, &woke, || busy.load(Ordering::Acquire) > 0, || closed.load(Ordering::Acquire) && busy.load(Ordering::Acquire) == 0);
+    server.stop();
+    Ok(())
+}
+
+/// O laço sem janela: o que as chamadas do MCP agendam, os timers e a bomba da IDE, até `done`.
+/// `busy`: há chamada em andamento (o laço volta logo).
+fn run_loop(ide: &mut Ide, woke: &Arc<AtomicBool>, busy: impl Fn() -> bool, mut done: impl FnMut() -> bool) {
     let waker = std::task::Waker::from(Arc::new(Flag(woke.clone())));
     let mut pump = crate::actions::pump_with(ide.state.clone(), ide.ids.clone(), waker);
     let started = std::time::Instant::now();
     ide.ui.layout();
     loop {
-        if closed.load(Ordering::Acquire) && busy.load(Ordering::Acquire) == 0 {
+        if done() {
             break;
         }
         ide.ui.set_time(started.elapsed().as_secs_f64());
@@ -94,9 +108,38 @@ pub fn run_mcp_stdio(mut ide: Ide) -> Result<(), String> {
         pump(&mut ide.ui);
         ide.ui.layout();
         // Parado, dorme mais; com trabalho (uma chamada, uma tarefa que andou), volta logo.
-        let active = ran > 0 || woke.swap(false, Ordering::AcqRel) || busy.load(Ordering::Acquire) > 0;
+        let active = ran > 0 || woke.swap(false, Ordering::AcqRel) || busy();
         std::thread::sleep(std::time::Duration::from_millis(if active { 2 } else { 20 }));
     }
-    server.stop();
+}
+
+/// Roda a IDE sem janela para a ponte do MCP: o servidor numa porta (a do `AYLIS_IDE_MCP`, ligado
+/// ao montar a IDE, ou a padrão), no registro das IDEs, até não sobrar sessão de agente viva.
+pub fn run_mcp_port(mut ide: Ide) -> Result<(), String> {
+    // A foto do designer (`screenshot`, `designer_snapshot`) sai pelo Skia, sem janela.
+    let renderer = aylis_skia::SkiaRenderer::new();
+    ide.ui.services_mut().text = Some(Box::new(renderer.text_service()));
+    if ide.state.borrow().mcp.is_none() {
+        crate::actions::set_mcp(&mut ide.ui, &ide.state, true, 0, false);
+    }
+    if ide.state.borrow().mcp.is_none() {
+        return Err(format!("o servidor MCP não ligou: {}", ide.state.borrow().status));
+    }
+    crate::instance::start(&mut ide.ui, &ide.state, &ide.ids, true);
+    let woke = Arc::new(AtomicBool::new(true));
+    // As sessões são conferidas a cada segundo (a ponte que sai avisa pelo `aylis/session`; a
+    // encerrada à força, pelo processo que sumiu).
+    let mut checked = std::time::Instant::now();
+    run_loop(&mut ide, &woke, || false, || {
+        if checked.elapsed() < std::time::Duration::from_secs(1) {
+            return false;
+        }
+        checked = std::time::Instant::now();
+        crate::instance::live_sessions().is_empty()
+    });
+    if let Some(server) = ide.state.borrow_mut().mcp.take() {
+        server.stop();
+    }
+    crate::instance::stop();
     Ok(())
 }

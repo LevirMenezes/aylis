@@ -1329,6 +1329,20 @@ foram aprovados os itens 38, 41, 48, 59 e 67. Os números dos itens continuam os
 
      *Esperado:* tudo como descrito, sem mudar a aparência dos forms que não usam os recursos novos.
 
+243. **A IDE de 02/12** (o agente e as abas). Na IDE:
+     - um botão com `visible: false` continua translúcido depois de clicar noutro componente;
+       desligando Exibir → "Mostrar componentes escondidos", some até ser selecionado;
+     - na lista do projeto, um clique num fonte só seleciona; Enter ou duplo clique abrem;
+     - com vários forms abertos, a seta na ponta das abas lista todos e troca de aba; o botão
+       direito numa aba fecha as outras, as da direita ou as da esquerda (pergunta antes de
+       perder o que não foi salvo);
+     - nas Opções → MCP, desligue "Mostrar ao vivo": um agente mexendo noutro form não troca a
+       sua aba nem a seleção, e a mudança aparece quando você abre o form dele;
+     - ligue "Abrir uma IDE sem janela para cada agente" e comece uma sessão nova do agente: ele
+       trabalha sem abrir janela, a IDE dele aparece no `ide_list` como "sem janela" e some do
+       Gerenciador de Tarefas quando a sessão termina.
+     *Esperado:* tudo como descrito.
+
 ## Os ajustes de 08/11 que faltam conferir
 
 Cada um tem, nos pendentes ("Conferência de 08/11/2026" e "Achados e feitos na conferência de 08/11

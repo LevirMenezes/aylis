@@ -470,11 +470,12 @@ pub fn build(state: Shared) -> Ide {
     add_item(&mut ui, view_menu, "Componentes não visuais…", "", Some(|ui, s, i| {
         crate::nonvisual::open(ui, s, i);
     }), &ids);
-    // Os escondidos (popups, avisos, o que só aparece em certas situações): por padrão só
-    // o selecionado aparece, para não ficar tudo um por cima do outro.
+    // Os escondidos (popups, avisos, o que só aparece em certas situações): por padrão
+    // aparecem translúcidos, selecionados ou não (pedido do autor em 02/12: sumiam ao perder a
+    // seleção); desligado, só o selecionado aparece. A escolha fica guardada.
     ids.mi_hidden = add_item(&mut ui, view_menu, "Mostrar componentes escondidos", "", Some(|_, s, _| {
-        let mut st = s.borrow_mut();
-        st.show_hidden = !st.show_hidden;
+        let on = !s.borrow().show_hidden;
+        crate::actions::set_show_hidden(s, on);
     }), &ids);
     add_item(&mut ui, view_menu, "Propriedades", "F11", Some(|_, s, _| s.borrow_mut().events_tab = false), &ids);
     add_item(&mut ui, view_menu, "Eventos", "Shift+F11", Some(|_, s, _| s.borrow_mut().events_tab = true), &ids);

@@ -675,23 +675,39 @@ pub fn project(ui: &mut Ui, state: &Shared, ids: &Ids) {
         t.set_nodes(nodes);
         t.set_selected_path(selected);
     }
-    // Clique: o form abre no designer (a variante, na aba dela); o fonte, no editor de código.
+    // Clique: o form abre no designer (a variante, na aba dela); o fonte só fica escolhido, e
+    // abre no editor de código com Enter ou duplo clique (pedido do autor em 02/12: o clique
+    // abria uma janela de código a cada fonte percorrido).
     {
         let (state, ids) = (state.clone(), *ids);
         ui.on(tree, "on_change", move |ui, sender, _| {
             let data = ui.get::<TreeView>(sender).and_then(|t| t.selected()).map(|n| n.data.clone()).unwrap_or_default();
-            if let Some(form) = data.strip_prefix("form:") {
-                actions::open_project_form(&state, form);
-            } else if let Some((form, variant)) = data.strip_prefix("variant:").and_then(|v| v.split_once('|')) {
-                actions::open_project_variant(&state, form, Some(variant));
-            } else if let Some(file) = data.strip_prefix("file:") {
-                if let Err(e) = crate::codewindow::open(ui, std::path::Path::new(file), 0) {
-                    state.borrow_mut().status = format!("⚠ {e}");
-                }
-            } else {
+            if !data.starts_with("file:") && open_project_node(ui, &state, &data) {
+                refresh(ui, &state, &ids);
+            }
+        });
+    }
+    {
+        let (state, ids) = (state.clone(), *ids);
+        ui.on(tree, "on_dbl_click", move |ui, sender, _| {
+            let data = ui.get::<TreeView>(sender).and_then(|t| t.selected()).map(|n| n.data.clone()).unwrap_or_default();
+            if open_project_node(ui, &state, &data) {
+                refresh(ui, &state, &ids);
+            }
+        });
+    }
+    {
+        let (state, ids) = (state.clone(), *ids);
+        ui.on(tree, "on_key_down", move |ui, sender, args| {
+            let aylis_core::EventArgs::Key(k) = args else { return };
+            if k.key != aylis_core::Key::Enter || k.modifiers.ctrl || k.modifiers.alt || k.modifiers.shift {
                 return;
             }
-            refresh(ui, &state, &ids);
+            let data = ui.get::<TreeView>(sender).and_then(|t| t.selected()).map(|n| n.data.clone()).unwrap_or_default();
+            // Só o fonte: no form e na pasta, o Enter segue para a árvore (abre e fecha).
+            if data.starts_with("file:") && open_project_node(ui, &state, &data) {
+                refresh(ui, &state, &ids);
+            }
         });
     }
     // Abrir e fechar pastas fica guardado (o painel é refeito a cada mudança).
@@ -746,6 +762,23 @@ pub fn project(ui: &mut Ui, state: &Shared, ids: &Ids) {
             refresh(ui, &state, &ids);
         });
     }
+}
+
+/// Abre o que um nó da árvore do projeto aponta: o form no designer (a variante, na aba dela) ou
+/// o fonte no editor de código. Devolve se o nó abre algo (as pastas não).
+pub fn open_project_node(ui: &mut Ui, state: &Shared, data: &str) -> bool {
+    if let Some(form) = data.strip_prefix("form:") {
+        actions::open_project_form(state, form);
+    } else if let Some((form, variant)) = data.strip_prefix("variant:").and_then(|v| v.split_once('|')) {
+        actions::open_project_variant(state, form, Some(variant));
+    } else if let Some(file) = data.strip_prefix("file:") {
+        if let Err(e) = crate::codewindow::open(ui, std::path::Path::new(file), 0) {
+            state.borrow_mut().status = format!("⚠ {e}");
+        }
+    } else {
+        return false;
+    }
+    true
 }
 
 /// Os nós do painel do projeto: os forms nas pastas deles (a de `forms/`), com as
@@ -1134,6 +1167,10 @@ fn strip_of(ui: &mut Ui, state: &Shared, ids: &Ids) -> ComponentId {
     s.show_add = false;
     s.auto_close = false;
     s.max_tab_width = 220.0;
+    // Com muitas abas: o ▾ lista todas, e o botão direito numa aba fecha as outras, as da
+    // direita ou as da esquerda (pedido do autor em 02/12).
+    s.show_list = true;
+    s.tab_menu = true;
     let strip = ui.add(s, ids.tabs);
     ui.control_mut(strip).unwrap().set_align(Align::Client);
     let kind_at = |args: &EventArgs| -> Option<TabKind> {

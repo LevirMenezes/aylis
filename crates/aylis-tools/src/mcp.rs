@@ -210,7 +210,8 @@ pub fn bridge() -> Result<(), String> {
                 writeln!(stdout, "{reply}").and_then(|_| stdout.flush()).map_err(|e| e.to_string())?;
                 continue;
             }
-            let ides: Vec<crate::instances::Instance> = crate::instances::list().into_iter().filter(|i| i.mcp_port.is_some()).collect();
+            let headless = crate::settings::mcp_headless();
+            let ides: Vec<crate::instances::Instance> = crate::instances::list().into_iter().filter(|i| serves(i, headless)).collect();
             match route_call(&name, project.as_deref(), &ides) {
                 Route::Ide(pid) => pinned = Some(pid),
                 Route::Default => {}
@@ -407,7 +408,8 @@ fn tell_pid(pid: u32, session: &str, client: &str, title: &str, connected: bool)
 /// projeto; senão, a fixada, se só esta sessão a usa; senão, uma livre na tela inicial ou uma
 /// nova, só desta sessão.
 fn route_project(pinned: &mut Option<u32>, session: &str, path: &Path) -> Result<(), String> {
-    let mut ides: Vec<crate::instances::Instance> = crate::instances::list().into_iter().filter(|i| i.mcp_port.is_some()).collect();
+    let headless = crate::settings::mcp_headless();
+    let mut ides: Vec<crate::instances::Instance> = crate::instances::list().into_iter().filter(|i| serves(i, headless)).collect();
     forget_dead_sessions(&mut ides);
     if let Some(i) = ides.iter().find(|i| i.project.as_ref().is_some_and(|p| crate::instances::same_path(p, path))) {
         *pinned = Some(i.pid);
@@ -423,7 +425,7 @@ fn route_project(pinned: &mut Option<u32>, session: &str, path: &Path) -> Result
     }
     *pinned = Some(match ides.iter().find(|i| usable(i)) {
         Some(i) => i.pid,
-        None => open_ide(session, Some(path))?.pid,
+        None => open_ide(session, Some(path), headless)?.pid,
     });
     Ok(())
 }
@@ -540,9 +542,10 @@ fn recalled(what: &str) -> Option<Value> {
 /// (pedido do autor em 08/11: "caso o Aylis não esteja aberto o MCP deve abri-lo para a sessão
 /// do Claude que pediu").
 fn target_port(pinned: &mut Option<u32>, session: &str, launch: bool, project: Option<&Path>) -> Result<u16, String> {
-    let ides: Vec<crate::instances::Instance> = crate::instances::list().into_iter().filter(|i| i.mcp_port.is_some()).collect();
+    let all: Vec<crate::instances::Instance> = crate::instances::list().into_iter().filter(|i| i.mcp_port.is_some()).collect();
+    // A fixada vale mesmo de outro modo (o `ide_select` escolheu); o resto, só as do modo da ponte.
     if let Some(pid) = *pinned {
-        if let Some(port) = ides.iter().find(|i| i.pid == pid).and_then(|i| i.mcp_port) {
+        if let Some(port) = all.iter().find(|i| i.pid == pid).and_then(|i| i.mcp_port) {
             return Ok(port);
         }
         // A IDE da sessão fechou: na próxima chamada de ferramenta, abre outra.
@@ -551,7 +554,8 @@ fn target_port(pinned: &mut Option<u32>, session: &str, launch: bool, project: O
             return Err("a IDE desta sessão fechou; a próxima chamada de ferramenta abre outra".into());
         }
     }
-    let mut ides = ides;
+    let headless = crate::settings::mcp_headless();
+    let mut ides: Vec<crate::instances::Instance> = all.into_iter().filter(|i| serves(i, headless)).collect();
     forget_dead_sessions(&mut ides);
     if let Some(i) = ides.iter().find(|i| i.sessions.iter().any(|s| s == session)) {
         *pinned = Some(i.pid);
@@ -570,9 +574,23 @@ fn target_port(pinned: &mut Option<u32>, session: &str, launch: bool, project: O
     if !launch {
         return Err("a IDE do Aylis ainda não está aberta: a primeira chamada de ferramenta abre ela".into());
     }
-    let ide = open_ide(session, project)?;
+    let ide = open_ide(session, project, headless)?;
     *pinned = Some(ide.pid);
     Ok(ide.mcp_port.unwrap_or_default())
+}
+
+/// A IDE serve à ponte no modo dela: com o servidor MCP ligado e, com `headless` (a opção
+/// `mcp_headless`), só a IDE sem janela que uma ponte abriu; sem, só as com janela. A ponte no modo
+/// sem janela não pega a IDE que o usuário abriu, e a de sempre não pega a sem janela de outra
+/// sessão (que fecha quando a sessão dela termina).
+fn serves(ide: &crate::instances::Instance, headless: bool) -> bool {
+    ide.mcp_port.is_some() && ide.headless == headless
+}
+
+/// Os argumentos com que a ponte abre a IDE: sem janela (`--headless`: o servidor MCP numa porta,
+/// no registro das IDEs, até a sessão terminar) ou com.
+fn ide_args(headless: bool) -> &'static [&'static str] {
+    if headless { &["--headless"] } else { &[] }
 }
 
 /// Onde procurar a IDE, em ordem: ao lado deste `aylis-tool`; a instalação para a qual o projeto
@@ -603,8 +621,8 @@ fn ide_candidates(beside: Option<&Path>, project: Option<&Path>, local_app_data:
 
 /// Abre a IDE (a primeira de [`ide_candidates`] que existe) com o MCP ligado e a marca da sessão,
 /// e espera ela aparecer no registro das IDEs com o servidor pronto. `project`: o da chamada, para
-/// achar a instalação que ele usa.
-fn open_ide(session: &str, project: Option<&Path>) -> Result<crate::instances::Instance, String> {
+/// achar a instalação que ele usa; `headless`: sem janela ([`ide_args`]).
+fn open_ide(session: &str, project: Option<&Path>, headless: bool) -> Result<crate::instances::Instance, String> {
     let beside = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf));
     let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
     let candidates = ide_candidates(beside.as_deref(), project, local.as_deref());
@@ -616,6 +634,7 @@ fn open_ide(session: &str, project: Option<&Path>) -> Result<crate::instances::I
     let before: Vec<u32> = crate::instances::list().iter().map(|i| i.pid).collect();
     let mut command = std::process::Command::new(&exe);
     command
+        .args(ide_args(headless))
         .env("AYLIS_IDE_MCP", "0")
         .env("AYLIS_IDE_MCP_SESSION", session)
         .stdin(std::process::Stdio::null())
@@ -642,7 +661,7 @@ fn open_ide(session: &str, project: Option<&Path>) -> Result<crate::instances::I
     command.spawn().map_err(|e| format!("não consegui abrir a IDE ({}): {e}", exe.display()))?;
     let deadline = std::time::Instant::now() + Duration::from_secs(90);
     while std::time::Instant::now() < deadline {
-        if let Some(ide) = crate::instances::list().into_iter().find(|i| i.sessions.iter().any(|s| s == session) && !before.contains(&i.pid) && i.mcp_port.is_some()) {
+        if let Some(ide) = crate::instances::list().into_iter().find(|i| i.sessions.iter().any(|s| s == session) && !before.contains(&i.pid) && serves(i, headless)) {
             return Ok(ide);
         }
         std::thread::sleep(Duration::from_millis(250));
@@ -659,8 +678,9 @@ fn new_session() -> String {
     format!("{}-{random}", std::process::id())
 }
 
-/// A ponte da sessão ainda roda (uma marca sem pid conta como viva).
-fn session_alive(session: &str) -> bool {
+/// A ponte da sessão ainda roda (uma marca sem pid conta como viva). A IDE sem janela confere as
+/// dela para fechar quando a última acaba.
+pub fn session_alive(session: &str) -> bool {
     session.split_once('-').and_then(|(pid, _)| pid.parse::<u32>().ok()).is_none_or(crate::dap::process_alive)
 }
 
@@ -724,7 +744,7 @@ fn own_tool(request: &Value, pinned: &mut Option<u32>) -> Option<String> {
     let ides: Vec<crate::instances::Instance> = crate::instances::list().into_iter().filter(|i| i.mcp_port.is_some()).collect();
     let describe = |i: &crate::instances::Instance| i.project.as_ref().map_or_else(|| "(sem projeto)".to_string(), |p| p.display().to_string());
     // Com o processo de cada uma: duas IDEs com o mesmo projeto se distinguem (M03).
-    let with_pid = |i: &crate::instances::Instance| format!("{}  (pid {})", describe(i), i.pid);
+    let with_pid = |i: &crate::instances::Instance| format!("{}  (pid {}{})", describe(i), i.pid, if i.headless { ", sem janela" } else { "" });
     let text = if name == "ide_list" {
         // As abertas com o MCP desligado também aparecem (sem elas, uma IDE que perdeu o
         // vínculo parecia ter sumido; relatório do RTSPlayer, 10/11).
@@ -946,7 +966,7 @@ pub fn ide_tools() -> Vec<Value> {
     let s = |d: &str| json!({ "type": "string", "description": d });
     vec![
         tool("project_info", "O projeto aberto: nome, linguagem, forms (principal, criados no início, DataModules, variantes, uses) e o form aberto.", json!({}), &[]),
-        tool("open_form", "Abre um form (ou DataModule) do projeto no designer; `variant` abre a variante de uma plataforma (android, desktop...).", json!({ "name": s("nome do form"), "variant": s("variante, opcional") }), &["name"]),
+        tool("open_form", "Abre um form (ou DataModule) do projeto no designer; `variant` abre a variante de uma plataforma (android, desktop...). Com `ide.mcp_live` desligado, abre na sua aba sem trocar a do usuário.", json!({ "name": s("nome do form"), "variant": s("variante, opcional") }), &["name"]),
         tool("list_components", "A árvore de componentes do form aberto: uma linha por componente, `nome Classe`, recuada dois espaços por nível.", json!({}), &[]),
         tool("get_component", "As propriedades de um componente do form aberto (como no layout JSON). Vazio: o form.", json!({ "component": s("nome do componente") }), &[]),
         tool("set_properties", "Muda várias propriedades em vários componentes do form aberto numa chamada (cada propriedade, um passo do desfazer). `properties` é {\"propriedade\": valor}, com os valores como no set_property; sem `components`, o form.", json!({ "components": { "type": "array", "items": { "type": "string" }, "description": "nomes dos componentes" }, "properties": { "type": "object", "description": "propriedade → valor" } }), &["properties"]),
@@ -1063,7 +1083,7 @@ pub fn ide_tools() -> Vec<Value> {
         tool("remove_form", "Tira um form do projeto (o arquivo continua no disco).", json!({ "name": s("nome do form") }), &["name"]),
         tool("set_main_form", "Define o form principal do projeto (o que abre primeiro).", json!({ "name": s("nome do form") }), &["name"]),
         tool("project_settings", "A configuração do projeto aberto (o .aylisproj): nome, linguagem, forms, pasta de saída (`output`), publicação (`publish`), renderizador, temas...", json!({}), &[]),
-        tool("set_project_setting", "Muda uma chave da configuração do projeto (como Projeto → Opções) e salva. `key` com pontos para dentro (`output.dir`, `publish.version`); `value` é o JSON.", json!({ "key": s("a chave (output.dir, publish.app_name...)"), "value": { "description": "o valor JSON" } }), &["key", "value"]),
+        tool("set_project_setting", "Muda uma chave da configuração do projeto (como Projeto → Opções) e salva. `key` com pontos para dentro (`output.dir`, `publish.version`); `value` é o JSON. Da IDE, não do projeto: `ide.mcp_live` (false: você trabalha nos seus forms sem trocar a aba do usuário) e `ide.mcp_headless` (a ponte abre a IDE sem janela).", json!({ "key": s("a chave (output.dir, publish.app_name...)"), "value": { "description": "o valor JSON" } }), &["key", "value"]),
         tool("targets", "Os alvos (desktop, linux, android, web, ios) e o escolhido para Executar e Compilar.", json!({}), &[]),
         tool("set_target", "Escolhe o alvo do Executar (desktop, linux, android, web, ios).", json!({ "target": s("o alvo") }), &["target"]),
         tool("build", "Compilar (Ctrl+F9), sem executar (`release` true: otimizado). Espera até `max_wait`: a resposta diz se compilou, com os erros e as últimas linhas, ou \"ainda compilando\" (a primeira compilação leva minutos): aí build_wait. `wait` false só começa.", json!({ "release": { "type": "boolean" }, "wait": { "type": "boolean" }, "max_wait": max_wait() }), &[]),
@@ -1318,6 +1338,20 @@ mod bridge_tests {
         assert!(session_alive("sem-pid"), "marca sem pid conta como viva");
     }
 
+    /// Com `mcp_headless`, a ponte abre a IDE com `--headless` e só usa as sem janela (não pega a
+    /// que o usuário abriu); sem, só as com janela (não pega a sem janela de outra sessão).
+    #[test]
+    fn the_headless_option_picks_the_ide_and_how_to_open_it() {
+        let ide = |headless: bool, port: Option<u16>| crate::instances::Instance { pid: 1, project: None, mcp_port: port, control_port: 1, secret: "s".into(), focused_at: 0.0, sessions: Vec::new(), headless };
+        assert!(serves(&ide(false, Some(7341)), false));
+        assert!(!serves(&ide(false, Some(7341)), true), "a IDE com janela do usuário não serve à ponte sem janela");
+        assert!(serves(&ide(true, Some(7400)), true));
+        assert!(!serves(&ide(true, Some(7400)), false), "a sem janela de outra sessão não serve à ponte de sempre");
+        assert!(!serves(&ide(true, None), true), "sem o servidor MCP, nenhuma serve");
+        assert_eq!(ide_args(true), ["--headless"]);
+        assert!(ide_args(false).is_empty());
+    }
+
     /// A lista da IDE ganha `session_title`, `ide_list` e `ide_select`; a ponte responde as duas
     /// últimas sem a IDE.
     #[test]
@@ -1348,6 +1382,7 @@ mod bridge_tests {
             secret: "s".into(),
             focused_at: 0.0,
             sessions: vec!["1-a".into()],
+            headless: false,
         };
         let ides = [ide(1, Some("C:/git/noobs/NoOBS.aylisproj")), ide(2, Some("C:/git/RTSPlayer/client/RTSPlayer.aylisproj"))];
         // Pelo nome ou pelo caminho, cada chamada vai para a IDE do projeto dela.

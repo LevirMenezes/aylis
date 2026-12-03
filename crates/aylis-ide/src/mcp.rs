@@ -227,7 +227,7 @@ fn call_tool(name: &str, args: Value, poster: &Poster) -> Value {
     // que o agente vê (relatório do InsightDB, 11/11: não havia captura do designer nem como
     // comparar com a tela de antes).
     if name == "designer_snapshot" {
-        return match on_ui(poster, |_, state, _| designer_png(state)) {
+        return match on_ui(poster, |_, state, _| on_agent_form(state, || designer_png(state))) {
             Ok(Ok(png)) => image_result("o form aberto no designer", &png),
             Ok(Err(e)) | Err(e) => text_result(e, true),
         };
@@ -388,7 +388,7 @@ fn screenshot(args: &Value, poster: &Poster) -> Value {
         };
     }
     let variant = arg(args, "variant").to_string();
-    match on_ui(poster, move |_, state, _| crate::mcp_project::form_png(state, &form, &variant)) {
+    match on_ui(poster, move |_, state, _| on_agent_form(state, || crate::mcp_project::form_png(state, &form, &variant))) {
         Ok(Ok((title, png))) => image_result(&format!("o form {title} no designer"), &png),
         Ok(Err(e)) | Err(e) => text_result(e, true),
     }
@@ -1120,8 +1120,119 @@ fn component(state: &Shared, name: &str) -> Result<aylis_core::ComponentId, Stri
     st.doc.ui.find_in(st.doc.root, name).ok_or_else(|| format!("o form aberto não tem o componente '{name}'"))
 }
 
-/// Uma ferramenta, na thread da interface.
+/// A chave da configuração da IDE (e do `set_project_setting` como `ide.mcp_live`): o agente
+/// "ao vivo" (o padrão), no form que o usuário vê; desligada, nos forms dele, sem trocar a aba
+/// nem a seleção ([`on_agent_form`]).
+pub const MCP_LIVE_OPTION: &str = "mcp_live";
+
+/// As ferramentas que agem no form aberto (`st.doc`): fora do modo ao vivo, no form do agente.
+const AGENT_FORM_TOOLS: &[&str] = &[
+    "project_info", "open_form", "list_components", "get_component", "set_property", "set_properties", "add_component", "move_component", "delete_component",
+    "get_layout", "set_layout", "patch_layout", "save", "undo", "redo", "select", "read_code", "edit_code", "new_form", "new_frame",
+];
+
+/// Liga ou desliga o modo ao vivo e guarda na configuração (as Opções e o `ide.mcp_live`).
+pub fn set_live(state: &Shared, on: bool) {
+    state.borrow_mut().mcp_live = on;
+    crate::actions::update_config(MCP_LIVE_OPTION, Value::from(on));
+}
+
+/// O que o usuário está vendo, para voltar a ele depois de uma ferramenta do agente.
+struct UserView {
+    path: Option<std::path::PathBuf>,
+    active: usize,
+    pending: Option<String>,
+    code_view: bool,
+}
+
+/// A aba do form `path` do agente; fechada pelo usuário, abre de novo sem ativar (sem form
+/// nenhum na tela, ela é a única e fica à vista).
+fn agent_tab(st: &mut crate::state::State, path: &std::path::Path) -> Option<usize> {
+    if let Some(i) = st.find_tab_path(path) {
+        return Some(i);
+    }
+    let project = st.project.clone()?;
+    let same = |file: &str| aylis_tools::instances::same_path(&project.file(file), path);
+    let (form, variant) = project.forms.iter().find_map(|f| {
+        if same(&f.file) {
+            return Some((f.name.clone(), None));
+        }
+        project.variants_of(&f.name).into_iter().find(|v| same(&aylis_project::variant_file(&f.file, v))).map(|v| (f.name.clone(), Some(v)))
+    })?;
+    let mut doc = crate::actions::project_document(&project, &form, variant.as_deref()).ok()?;
+    doc.set_dark(st.doc.dark);
+    if st.no_form {
+        return Some(st.open_tab(doc));
+    }
+    st.tabs.push(Some(doc));
+    Some(st.tabs.len() - 1)
+}
+
+/// Roda `f` no form do agente. Ao vivo, é o da tela (nada muda). Fora dele, a aba do agente
+/// vira a ativa só durante `f` (as ferramentas são as mesmas, sem cópia) e a do usuário volta
+/// depois, com a seleção de cada form como estava: o agente não troca a aba, a seleção nem a
+/// vista (designer ou código) de quem usa a IDE. O form em que `f` terminar (o que o
+/// `open_form` ou o `new_form` abriu) passa a ser o do agente; sem nenhum ainda, é o da tela.
+pub(crate) fn on_agent_form<R>(state: &Shared, f: impl FnOnce() -> R) -> R {
+    if state.borrow().mcp_live {
+        return f();
+    }
+    let (user, before) = {
+        let mut st = state.borrow_mut();
+        let user = UserView { path: st.doc.path.clone(), active: st.active, pending: st.pending.clone(), code_view: st.code_view };
+        let wanted = st.agent_form.clone();
+        match wanted.and_then(|p| agent_tab(&mut st, &p)) {
+            Some(i) => st.switch_to(i),
+            None => st.agent_form = None,
+        }
+        let before = (st.doc.path.clone(), selection_names(&st.doc));
+        (user, before)
+    };
+    let result = f();
+    let mut st = state.borrow_mut();
+    if !st.no_form {
+        // A seleção do form em que o agente mexeu fica como estava (a do usuário, se for o mesmo),
+        // pelos nomes: o desfazer e o `set_layout` refazem os componentes.
+        let (path, names) = before;
+        if st.doc.path == path && selection_names(&st.doc) != names {
+            let doc = &mut st.doc;
+            let ids: Vec<ComponentId> = names.iter().filter_map(|n| if n.is_empty() { Some(doc.root) } else { doc.ui.find_in(doc.root, n) }).collect();
+            doc.selection = ids.last().copied();
+            doc.selected = ids;
+            doc.sync_reveal();
+        }
+        st.agent_form = st.doc.path.clone();
+    }
+    let back = match &user.path {
+        Some(p) => st.find_tab_path(p),
+        None => (user.active < st.tab_count() && st.tab(user.active).is_some_and(|d| d.path.is_none())).then_some(user.active),
+    };
+    if let Some(i) = back {
+        st.switch_to(i);
+    }
+    st.pending = user.pending;
+    st.code_view = user.code_view;
+    result
+}
+
+/// Os nomes dos selecionados, o principal por último (o form é `""`).
+fn selection_names(doc: &crate::document::Document) -> Vec<String> {
+    let name = |id: ComponentId| if id == doc.root { String::new() } else { doc.ui.name(id).unwrap_or_default().to_string() };
+    let mut names: Vec<String> = doc.selected.iter().copied().filter(|&id| Some(id) != doc.selection).map(name).collect();
+    names.extend(doc.selection.map(name));
+    names
+}
+
+/// Uma ferramenta, na thread da interface (fora do modo ao vivo, as de form no form do agente:
+/// [`on_agent_form`]).
 pub fn run_tool(ui: &mut Ui, state: &Shared, ids: &Ids, name: &str, args: &Value) -> Result<Value, String> {
+    if AGENT_FORM_TOOLS.contains(&name) {
+        return on_agent_form(state, || run_tool_on(ui, state, ids, name, args));
+    }
+    run_tool_on(ui, state, ids, name, args)
+}
+
+fn run_tool_on(ui: &mut Ui, state: &Shared, ids: &Ids, name: &str, args: &Value) -> Result<Value, String> {
     // O que mudou no disco por fora entra nos abertos antes de qualquer ferramenta; com
     // alteração dos dois lados, o agente recebe o diff e decide (`resolve_conflict`), e nada
     // mais roda até lá (o relatório do Tabernáculo, M13).
@@ -1153,7 +1264,8 @@ pub fn run_tool(ui: &mut Ui, state: &Shared, ids: &Ids, name: &str, args: &Value
         }
         "project_info" => {
             let st = state.borrow();
-            let open = json!({ "form": st.doc.form_name(), "file": st.doc.path.as_ref().map(|p| p.display().to_string()), "modified": st.doc.modified });
+            // Fora do modo ao vivo, o aberto é o form do agente (`live` diz qual vale).
+            let open = json!({ "form": st.doc.form_name(), "file": st.doc.path.as_ref().map(|p| p.display().to_string()), "modified": st.doc.modified, "live": st.mcp_live });
             let Some(p) = &st.project else { return Ok(json!({ "project": null, "open": open })) };
             let forms: Vec<Value> = p
                 .forms
@@ -1758,6 +1870,8 @@ pub fn run_tool(ui: &mut Ui, state: &Shared, ids: &Ids, name: &str, args: &Value
             let p = st.project.as_ref().ok_or("abra um projeto antes (open_project)")?;
             let mut v = serde_json::to_value(p).map_err(|e| e.to_string())?;
             v["path"] = Value::from(p.path.display().to_string());
+            // As opções da IDE (não do projeto) que o `set_project_setting` muda com `ide.`.
+            v["ide"] = ide_options(&st);
             Ok(v)
         }
         "set_project_setting" => {
@@ -1766,6 +1880,9 @@ pub fn run_tool(ui: &mut Ui, state: &Shared, ids: &Ids, name: &str, args: &Value
                 return Err("falta `key`".into());
             }
             let value = args.get("value").cloned().unwrap_or(Value::Null);
+            if let Some(option) = key.strip_prefix("ide.") {
+                return set_ide_option(state, option, &value);
+            }
             let mut st = state.borrow_mut();
             let p = st.project.as_ref().ok_or("abra um projeto antes (open_project)")?;
             let with = |value: Value| -> Result<aylis_project::Project, String> {
@@ -1854,6 +1971,10 @@ pub fn run_tool(ui: &mut Ui, state: &Shared, ids: &Ids, name: &str, args: &Value
         "select" => {
             let names: Vec<String> = args.get("components").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
             let found = names.iter().map(|n| component(state, n)).collect::<Result<Vec<_>, _>>()?;
+            // Fora do modo ao vivo, a seleção é do usuário: o agente só confere os nomes.
+            if !state.borrow().mcp_live {
+                return Ok(Value::String(format!("{} achado(s); com ide.mcp_live desligado a seleção da IDE não muda", names.len())));
+            }
             state.borrow_mut().doc.select_many(found);
             Ok(Value::String(format!("{} selecionado(s)", names.len())))
         }
@@ -1876,6 +1997,35 @@ pub fn run_tool(ui: &mut Ui, state: &Shared, ids: &Ids, name: &str, args: &Value
         // Frame, tema, traduções, ícone, verificação e testes (M18 e M19 do Tabernáculo).
         _ => crate::mcp_project::run(ui, state, ids, name, args).unwrap_or_else(|| Err(format!("ferramenta desconhecida: {name}"))),
     }
+}
+
+/// As opções da IDE que valem pelo MCP (`ide.<chave>` no `set_project_setting`).
+fn ide_options(st: &crate::state::State) -> Value {
+    let mut options = serde_json::Map::new();
+    options.insert(MCP_LIVE_OPTION.into(), Value::Bool(st.mcp_live));
+    options.insert(aylis_tools::settings::MCP_HEADLESS.into(), Value::Bool(aylis_tools::settings::mcp_headless()));
+    Value::Object(options)
+}
+
+/// `set_project_setting` com `ide.<chave>`: uma opção da IDE (as mesmas das Opções → MCP).
+fn set_ide_option(state: &Shared, option: &str, value: &Value) -> Result<Value, String> {
+    let on = match value {
+        Value::Bool(b) => *b,
+        Value::String(t) => match t.trim().to_ascii_lowercase().as_str() {
+            "true" | "on" | "1" | "sim" => true,
+            "false" | "off" | "0" | "não" | "nao" => false,
+            _ => return Err(format!("ide.{option}: use true ou false")),
+        },
+        _ => return Err(format!("ide.{option}: use true ou false")),
+    };
+    match option {
+        MCP_LIVE_OPTION => set_live(state, on),
+        aylis_tools::settings::MCP_HEADLESS => aylis_tools::settings::set_flag(aylis_tools::settings::MCP_HEADLESS, on)?,
+        _ => return Err(format!("a IDE não tem a opção '{option}' (as que valem: ide.{MCP_LIVE_OPTION}, ide.{})", aylis_tools::settings::MCP_HEADLESS)),
+    }
+    let text = format!("ide.{option}: {on}");
+    state.borrow_mut().status = text.clone();
+    Ok(Value::String(text))
 }
 
 /// `output`: as últimas linhas do histórico das mensagens, cada uma com a origem e o nível

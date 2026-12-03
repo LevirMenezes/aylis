@@ -13,6 +13,13 @@ leitor NFC, um aparelho Bluetooth, um controle, um Mac, uma placa NVIDIA, outro 
 depois; os itens feitos que só esperam a confirmação dele são conferidos primeiro, pelo
 [roteiro de conferência](roteiro-de-conferencia.md), e saem daqui para os concluídos.
 
+**A IDE de 02/12/2026: o agente e as abas**
+
+Feito, sem commit, esperando a conferência (roteiro, item 243; o porquê no histórico, seção 31):
+os escondidos translúcidos por padrão, o fonte que abre com Enter ou duplo clique, a opção do
+MCP sem "ao vivo", a lista e o menu de contexto das abas (`TabStrip.show_list`/`tab_menu`) e a
+IDE sem janela para cada agente (`mcp_headless`).
+
 **Correções de 01/12/2026: 36 defeitos de layout, texto, temas, foco e Windows**
 
 Conferidos no fonte da 0.15.0, sem mudar comportamento além do que o defeito pedia. Feito, sem

@@ -1,9 +1,9 @@
 {
   "_": "aylis-tool test-all: o resultado de cada alvo de teste do workspace (sem os tempos: duas rodadas boas dão o mesmo arquivo).",
   "summary": {
-    "targets": 420,
+    "targets": 422,
     "failed": 0,
-    "tests": 2129
+    "tests": 2142
   },
   "targets": {
     "abas/arrastar": {
@@ -668,7 +668,7 @@
     },
     "aylis-controls/scroll_box": {
       "status": "ok",
-      "passed": 5,
+      "passed": 6,
       "failed": 0,
       "ignored": 0
     },
@@ -735,6 +735,12 @@
     "aylis-controls/tab_strip_drag": {
       "status": "ok",
       "passed": 6,
+      "failed": 0,
+      "ignored": 0
+    },
+    "aylis-controls/tab_strip_list_menu": {
+      "status": "ok",
+      "passed": 5,
       "failed": 0,
       "ignored": 0
     },
@@ -1542,15 +1548,21 @@
       "failed": 0,
       "ignored": 0
     },
-    "aylis-ide/hidden": {
+    "aylis-ide/headless_port": {
       "status": "ok",
       "passed": 1,
       "failed": 0,
       "ignored": 0
     },
+    "aylis-ide/hidden": {
+      "status": "ok",
+      "passed": 2,
+      "failed": 0,
+      "ignored": 0
+    },
     "aylis-ide/ide": {
       "status": "ok",
-      "passed": 58,
+      "passed": 60,
       "failed": 0,
       "ignored": 0
     },
@@ -1568,7 +1580,7 @@
     },
     "aylis-ide/mcp": {
       "status": "ok",
-      "passed": 4,
+      "passed": 5,
       "failed": 0,
       "ignored": 0
     },
@@ -2168,7 +2180,7 @@
     },
     "aylis-tools/lib": {
       "status": "ok",
-      "passed": 196,
+      "passed": 198,
       "failed": 0,
       "ignored": 1
     },

@@ -36,6 +36,9 @@ pub struct Instance {
     /// saem pelo `aylis/session`. Vazia: a IDE está livre para a próxima sessão. Várias: sessões
     /// no mesmo projeto, que ficam todas na IDE dele (decidido com o autor em 08/11).
     pub sessions: Vec<String>,
+    /// A IDE sem janela que a ponte abriu para uma sessão (`aylis-ide --headless`, com a opção
+    /// `mcp_headless`): o duplo clique não manda projeto para ela, e a ponte só a usa nesse modo.
+    pub headless: bool,
 }
 
 fn dir() -> Option<PathBuf> {
@@ -73,6 +76,7 @@ impl Instance {
             "secret": self.secret,
             "focused_at": self.focused_at,
             "sessions": self.sessions,
+            "headless": self.headless,
         })
     }
 
@@ -85,6 +89,7 @@ impl Instance {
             secret: v["secret"].as_str()?.to_string(),
             focused_at: v["focused_at"].as_f64().unwrap_or(0.0),
             sessions: v["sessions"].as_array().map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_string)).collect()).unwrap_or_default(),
+            headless: v["headless"].as_bool().unwrap_or(false),
         })
     }
 
@@ -151,7 +156,8 @@ pub fn list() -> Vec<Instance> {
 /// Abrir `path` (um `.aylisproj`) numa IDE já aberta: a que tem esse projeto vem para a frente;
 /// senão, uma na tela inicial abre ele. `true` se alguma aceitou (quem pediu pode fechar).
 pub fn send(path: &Path) -> bool {
-    let others: Vec<Instance> = list().into_iter().filter(|i| i.pid != std::process::id()).collect();
+    // A IDE sem janela de um agente não aparece para o usuário: o projeto abre numa com janela.
+    let others: Vec<Instance> = list().into_iter().filter(|i| i.pid != std::process::id() && !i.headless).collect();
     allow_foreground();
     if let Some(i) = others.iter().find(|i| i.project.as_ref().is_some_and(|p| same_path(p, path))) {
         return i.send(json!({ "focus": true }));
@@ -229,7 +235,7 @@ mod tests {
             let _ = tx.send(c);
         })
         .unwrap();
-        let me = Instance { pid: 1, project: None, mcp_port: None, control_port: port, secret, focused_at: 0.0, sessions: Vec::new() };
+        let me = Instance { pid: 1, project: None, mcp_port: None, control_port: port, secret, focused_at: 0.0, sessions: Vec::new(), headless: false };
         assert!(me.send(json!({ "open": "C:/x/App.aylisproj" })));
         assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), Command::Open(PathBuf::from("C:/x/App.aylisproj")));
         let wrong = Instance { secret: "outro".into(), ..me.clone() };
@@ -240,9 +246,10 @@ mod tests {
     /// As sessões ligadas a uma IDE (várias no mesmo projeto) vão e voltam do arquivo dela.
     #[test]
     fn the_sessions_of_an_ide_round_trip() {
-        let me = Instance { pid: 7, project: Some(PathBuf::from("C:/x/App.aylisproj")), mcp_port: Some(7341), control_port: 1, secret: "s".into(), focused_at: 1.0, sessions: vec!["1-a".into(), "2-b".into()] };
+        let me = Instance { pid: 7, project: Some(PathBuf::from("C:/x/App.aylisproj")), mcp_port: Some(7341), control_port: 1, secret: "s".into(), focused_at: 1.0, sessions: vec!["1-a".into(), "2-b".into()], headless: true };
         assert_eq!(Instance::from_json(&me.to_json()), Some(me));
         let none = Instance::from_json(&json!({ "pid": 1, "control_port": 2, "secret": "s" })).unwrap();
         assert!(none.sessions.is_empty());
+        assert!(!none.headless, "sem a marca: uma IDE com janela");
     }
 }

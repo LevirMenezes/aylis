@@ -126,6 +126,13 @@ pub struct State {
     /// entraram: a marca da sessão, o programa cliente e o título que o agente deu à conversa.
     /// Aparecem na barra da janela; mais de uma quando várias trabalham no mesmo projeto.
     pub agents: Vec<(String, String, String)>,
+    /// O agente trabalha "ao vivo" (o padrão): as ferramentas de form do MCP agem no form que o
+    /// usuário vê, e o `open_form` troca a aba. Desligado, o agente fica no form dele
+    /// ([`State::agent_form`]) sem trocar a aba nem a seleção ([`crate::mcp::MCP_LIVE_OPTION`]).
+    pub mcp_live: bool,
+    /// O arquivo do form em que o agente trabalha fora do modo ao vivo (a aba dele, que não fica
+    /// ativa). `None`: o agente ainda não abriu nenhum; a primeira chamada fica com o da tela.
+    pub agent_form: Option<PathBuf>,
     /// O último aviso de letras de `&` repetidas no form aberto (só avisa quando muda).
     pub mnemonic_warning: String,
     /// O servidor de linguagem do editor de código (sugestões, definição, erros).
@@ -140,7 +147,8 @@ pub struct State {
     pub trace_events: bool,
     /// Painel de mensagens aberto.
     pub show_messages: bool,
-    /// Exibir → Mostrar componentes escondidos (vale para todos os forms abertos).
+    /// Exibir → Mostrar componentes escondidos (vale para todos os forms abertos; ligado por
+    /// padrão: os escondidos ficam translúcidos, selecionados ou não).
     pub show_hidden: bool,
     /// Propriedades expandidas no Object Inspector (margins, padding).
     pub expanded: std::collections::HashSet<String>,
@@ -219,6 +227,8 @@ impl Default for State {
             dev: None,
             mcp: None,
             agents: Vec::new(),
+            mcp_live: true,
+            agent_form: None,
             mnemonic_warning: String::new(),
             intel: crate::intel::Intel::default(),
             breakpoints: Default::default(),
@@ -226,7 +236,7 @@ impl Default for State {
             debugger: Default::default(),
             trace_events: false,
             show_messages: false,
-            show_hidden: false,
+            show_hidden: true,
             expanded: Default::default(),
             quit_confirmed: false,
             leave_warned: false,

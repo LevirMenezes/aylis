@@ -290,3 +290,108 @@ fn an_agent_edits_the_code_through_the_ide_editor() {
     server.stop();
     let _ = std::fs::remove_dir_all(base);
 }
+
+/// Com `ide.mcp_live` desligado, o agente trabalha no form dele: o `new_form`, o `open_form` e as
+/// mudanças não trocam a aba nem a seleção do usuário, e a aba do form do agente (que não fica
+/// ativa) recebe tudo; o usuário vê quando abre aquela aba. Ligado de novo, como sempre: o
+/// `open_form` traz o form para a tela.
+#[test]
+fn an_agent_not_live_works_in_its_own_form() {
+    let base = temp("mcp_not_live");
+    let project = aylis_project::create(&base, "Loja", aylis_project::Language::Rust).unwrap();
+    let state = shared(Document::new());
+    let mut ide = app::build(state.clone());
+    actions::open_project(&mut ide.ui, &state, &ide.ids, &project.path);
+    actions::open_project_form(&state, "frmPrincipal");
+    let server = mcp::start(ide.ui.poster(), 0, TOKEN.into()).unwrap();
+    let port = server.port();
+    let ui = &mut ide.ui;
+
+    // O usuário, no principal, põe um botão e fica com ele selecionado.
+    let mine = {
+        let mut st = state.borrow_mut();
+        assert_eq!(st.doc.form_name(), "frmPrincipal");
+        let id = st.doc.add_in("Button", None, None).unwrap();
+        st.doc.rename_component(id, "btnUsuario").unwrap();
+        st.doc.select(Some(id));
+        id
+    };
+    let user_view = |state: &aylis_ide::state::Shared| {
+        let st = state.borrow();
+        (st.doc.form_name(), st.active, st.doc.selected.clone(), st.code_view)
+    };
+    let before = user_view(&state);
+
+    // Desligado pelo nome (o mesmo das Opções → MCP).
+    let (err, msg) = call(ui, port, "set_project_setting", json!({ "key": "ide.mcp_live", "value": false }));
+    assert!(!err, "{msg}");
+    assert!(!state.borrow().mcp_live);
+    let (_, settings) = call(ui, port, "project_settings", json!({}));
+    assert!(settings.contains("\"mcp_live\":false"), "{settings}");
+    let (err, msg) = call(ui, port, "set_project_setting", json!({ "key": "ide.nao_existe", "value": true }));
+    assert!(err && msg.contains("mcp_live"), "{msg}");
+
+    // O agente cria um form, põe um botão e muda o texto: a tela do usuário fica como estava.
+    let (err, msg) = call(ui, port, "new_form", json!({ "name": "frmAgente" }));
+    assert!(!err, "{msg}");
+    let (err, name) = call(ui, port, "add_component", json!({ "class": "Button", "name": "btnAgente" }));
+    assert!(!err && name == "btnAgente", "{name}");
+    assert!(!call(ui, port, "set_property", json!({ "component": "btnAgente", "property": "text", "value": "Do agente" })).0);
+    let (err, msg) = call(ui, port, "select", json!({ "components": ["btnAgente"] }));
+    assert!(!err && msg.contains("não muda"), "{msg}");
+    assert_eq!(user_view(&state), before, "a aba, a seleção e a vista do usuário não mudaram");
+    assert!(state.borrow().doc.ui.find_in(state.borrow().doc.root, "btnAgente").is_none(), "o form da tela não ganhou o botão do agente");
+    let (_, tree) = call(ui, port, "list_components", json!({}));
+    assert!(tree.contains("btnAgente") && !tree.contains("btnUsuario"), "o agente lê o form dele: {tree}");
+    let (_, info) = call(ui, port, "project_info", json!({}));
+    assert!(info.contains("\"form\":\"frmAgente\"") && info.contains("\"live\":false"), "{info}");
+    {
+        let st = state.borrow();
+        let tab = st.find_tab("frmAgente").expect("a aba do form do agente existe");
+        assert_ne!(tab, st.active, "e não é a ativa");
+        let doc = st.tab(tab).unwrap();
+        let id = doc.ui.find_in(doc.root, "btnAgente").expect("a aba do agente recebeu o botão");
+        assert!(doc.props_json(id).get("text").is_some_and(|t| t == "Do agente"));
+        assert!(doc.modified && doc.can_undo());
+    }
+
+    // Salvar grava o form do agente, não o da tela.
+    assert!(!call(ui, port, "save", json!({})).0);
+    let file = project.dir().join(state.borrow().agent_form.clone().unwrap());
+    assert!(std::fs::read_to_string(&file).unwrap().contains("btnAgente"));
+    assert!(state.borrow().doc.modified, "o principal do usuário segue sem salvar");
+    assert_eq!(user_view(&state), before);
+
+    // O agente no form que o usuário vê: as mudanças aparecem, e a seleção continua a dele.
+    assert!(!call(ui, port, "open_form", json!({ "name": "frmPrincipal" })).0);
+    assert!(!call(ui, port, "set_property", json!({ "component": "btnUsuario", "property": "text", "value": "Mudado" })).0);
+    assert!(state.borrow().doc.props_json(mine).get("text").is_some_and(|t| t == "Mudado"));
+    assert!(!call(ui, port, "delete_component", json!({ "component": "btnUsuario" })).0);
+    assert!(!call(ui, port, "undo", json!({})).0);
+    assert_eq!(state.borrow().doc.form_name(), "frmPrincipal");
+
+    // De volta ao form do agente; o usuário fechou a aba dele: abre de novo, sem ficar ativa.
+    let before = user_view(&state);
+    assert!(!call(ui, port, "open_form", json!({ "name": "frmAgente" })).0);
+    {
+        let mut st = state.borrow_mut();
+        let tab = st.find_tab("frmAgente").unwrap();
+        st.close_tab(tab);
+    }
+    let before_tabs = state.borrow().tab_count();
+    let (err, props) = call(ui, port, "get_component", json!({ "component": "btnAgente" }));
+    assert!(!err && props.contains("Do agente"), "{props}");
+    assert_eq!(state.borrow().tab_count(), before_tabs + 1, "a aba do agente voltou");
+    assert_eq!(user_view(&state).0, before.0, "sem trocar a aba do usuário");
+
+    // Ligado de novo: o `open_form` troca a aba, como sempre.
+    let (err, msg) = call(ui, port, "set_project_setting", json!({ "key": "ide.mcp_live", "value": "true" }));
+    assert!(!err, "{msg}");
+    assert!(!call(ui, port, "open_form", json!({ "name": "frmAgente" })).0);
+    assert_eq!(state.borrow().doc.form_name(), "frmAgente");
+    assert!(!call(ui, port, "select", json!({ "components": ["btnAgente"] })).0);
+    let selected = state.borrow().doc.selection.and_then(|id| state.borrow().doc.ui.name(id).map(str::to_string));
+    assert_eq!(selected.as_deref(), Some("btnAgente"));
+    server.stop();
+    let _ = std::fs::remove_dir_all(base);
+}

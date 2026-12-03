@@ -9,6 +9,8 @@
 //!                [--recording arquivo.aylisrec]  ou o visualizador de uma gravação
 //! aylis-ide --format-forms projeto.aylisproj    regrava os forms no formato que a IDE salva
 //! aylis-ide --headless --mcp-stdio [projeto]    a IDE sem janela, com o MCP no stdin/stdout
+//! aylis-ide --headless [projeto]                a IDE sem janela, com o MCP numa porta, para a
+//!                                             sessão da ponte (`AYLIS_IDE_MCP_SESSION`)
 //! ```
 
 // Programa de janela no Windows: abrir com dois cliques não traz um console junto.
@@ -70,8 +72,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Dois cliques num projeto já aberto em outra IDE (ou com uma na tela inicial): ele vai
     // para lá e esta não abre. `--new-window` (Arquivo → Nova janela) abre sempre.
     let headless = args.iter().any(|a| a == "--headless");
-    if headless && !args.iter().any(|a| a == "--mcp-stdio") {
-        return Err("--headless só existe com --mcp-stdio (a IDE sem janela comandada pelo MCP no stdio)".into());
+    let mcp_stdio = args.iter().any(|a| a == "--mcp-stdio");
+    // Sem o stdio, a IDE sem janela é a da ponte do MCP (a opção `mcp_headless`): vive enquanto a
+    // sessão que a abriu vive, e sem sessão fecharia na hora.
+    let session = std::env::var("AYLIS_IDE_MCP_SESSION").is_ok_and(|s| !s.trim().is_empty());
+    if headless && !mcp_stdio && !session {
+        return Err("--headless sem --mcp-stdio é a IDE sem janela da ponte do MCP (aylis-tool mcp): precisa da sessão em AYLIS_IDE_MCP_SESSION".into());
     }
     if let Some(target) = &target
         && !args.iter().any(|a| a == "--new-window")
@@ -108,8 +114,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // A IDE sem janela, com o MCP no stdio (aylis_ide::headless): na CI, por um agente ou pelo
     // `aylis-tool ide-script`.
     #[cfg(feature = "desktop")]
-    if headless {
+    if headless && mcp_stdio {
         return aylis_ide::headless::run_mcp_stdio(ide).map_err(Into::into);
+    }
+    // A sem janela da ponte do MCP: o servidor numa porta, no registro das IDEs, até a sessão
+    // terminar.
+    #[cfg(feature = "desktop")]
+    if headless {
+        return aylis_ide::headless::run_mcp_port(ide).map_err(Into::into);
     }
 
     if let Some(out) = png {
@@ -175,7 +187,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         aylis_ide::reportview::offer_after_crash(&mut ide.ui, &ide.state, &ide.ids, crash);
     }
     // No registro das IDEs abertas (o duplo clique e o MCP acham esta).
-    aylis_ide::instance::start(&mut ide.ui, &ide.state, &ide.ids);
+    aylis_ide::instance::start(&mut ide.ui, &ide.state, &ide.ids, false);
     // Versão nova do Aylis: a consulta do dia (fora das medições e das capturas).
     if !diagnostics {
         aylis_ide::updates::start(&mut ide.ui);

@@ -622,3 +622,15 @@ ou era recurso, decidido item a item.
 | Centrar uma janela sobre a principal sem ser dona | `"position": "main_form_center"`, como o `poMainFormCenter` do Delphi; o lugar por instância o app põe no `show`. |
 | A janela encoberta | Só onde o sistema avisa (o `Occluded` do winit); no Windows, sem detecção própria. |
 | O alinhamento por parágrafo no `markup` do `Label` | Não; é coisa de editor rico. |
+
+## 31. A IDE com o agente e as abas (02/12)
+
+Cinco pedidos para a IDE, decididos com o autor.
+
+| Pedido | Decisão |
+|---|---|
+| Componente com `visible: false` some ao perder a seleção | "Mostrar componentes escondidos" nasce ligado e fica gravado nas configurações da IDE: o escondido continua translúcido no designer, selecionado ou não. Desligado, volta o de antes (aparece só selecionado). Em execução, some como sempre. |
+| Clicar num fonte na lista do projeto abre o fonte | O clique só seleciona; Enter ou duplo clique abrem. Forms e variantes continuam abrindo no clique. |
+| O MCP "ao vivo" atrapalha quem usa a IDE junto | Opção "Mostrar ao vivo o que o agente faz" (ligada por padrão, `ide.mcp_live` no `set_project_setting`). Desligada, o agente trabalha nos forms dele sem trocar a aba nem a seleção de quem usa a IDE; as mudanças aparecem quando o form é aberto. O código, os menus e o editor continuam na tela. |
+| Ver tudo o que está aberto nas abas e fechar as outras | No framework, no `TabStrip`: `show_list` (a lista das abas na ponta) e `tab_menu` (o menu de contexto com Fechar, Fechar as outras, as da direita e as da esquerda), desligados por padrão; os métodos `select_tab` e `close_tabs`. A IDE liga os dois nas abas dos forms e do código. |
+| Trabalhar com o MCP sem abrir a IDE | Opção do `aylis-tool mcp` (`mcp_headless` no `tools.json`, desligada por padrão): cada sessão do agente abre uma IDE sem janela (`aylis-ide --headless`), que aparece na lista das IDEs abertas e fecha quando a sessão termina. |

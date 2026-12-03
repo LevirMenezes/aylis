@@ -17,8 +17,9 @@ thread_local! {
     static TARGET: RefCell<Option<(Shared, Ids)>> = const { RefCell::new(None) };
 }
 
-/// Anota esta IDE e liga o canal de controle.
-pub fn start(ui: &mut Ui, state: &Shared, ids: &Ids) {
+/// Anota esta IDE e liga o canal de controle. `headless`: a IDE sem janela que a ponte do MCP
+/// abriu para uma sessão (`aylis-ide --headless`).
+pub fn start(ui: &mut Ui, state: &Shared, ids: &Ids, headless: bool) {
     TARGET.with(|t| *t.borrow_mut() = Some((state.clone(), *ids)));
     let secret = aylis_tools::instances::new_secret();
     let poster = ui.poster();
@@ -30,7 +31,7 @@ pub fn start(ui: &mut Ui, state: &Shared, ids: &Ids) {
     let mcp_port = state.borrow().mcp.as_ref().map(|s| s.port());
     // Aberta pela ponte do MCP para uma sessão de agente: a marca dela (a ponte espera esta IDE).
     let sessions = std::env::var("AYLIS_IDE_MCP_SESSION").ok().filter(|s| !s.is_empty()).into_iter().collect();
-    let mut me = Instance { pid: std::process::id(), project: None, mcp_port, control_port, secret, focused_at: 0.0, sessions };
+    let mut me = Instance { pid: std::process::id(), project: None, mcp_port, control_port, secret, focused_at: 0.0, sessions, headless };
     me.touch();
     ME.with(|m| *m.borrow_mut() = Some(me));
     // Ganhar o foco conta para o MCP escolher esta IDE.
@@ -90,6 +91,21 @@ pub fn set_session(session: &str, connected: bool) {
             let _ = me.save();
         }
     });
+}
+
+/// As sessões de agente desta IDE que ainda rodam: as de pontes encerradas à força (sem avisar)
+/// saem do registro. A IDE sem janela fecha quando não sobra nenhuma.
+pub fn live_sessions() -> Vec<String> {
+    ME.with(|m| {
+        let mut me = m.borrow_mut();
+        let Some(me) = me.as_mut() else { return Vec::new() };
+        let before = me.sessions.len();
+        me.sessions.retain(|s| aylis_tools::mcp::session_alive(s));
+        if me.sessions.len() != before {
+            let _ = me.save();
+        }
+        me.sessions.clone()
+    })
 }
 
 fn focused() {

@@ -29,6 +29,12 @@
 //! título de baixo arrastar a janela); a aba solta ali chega pela barra, com
 //! [`TabStrip::receive_drag`].
 //!
+//! Muitas abas: `show_list` põe um ▾ na ponta da faixa com a lista de todas (escolher uma vai
+//! até ela), e `tab_menu` dá o menu do botão direito numa aba: Fechar, Fechar as outras, Fechar
+//! as da direita e Fechar as da esquerda. Cada aba fechada pelo menu passa pelo `on_close`,
+//! da última para a primeira (o índice das que faltam não muda), como o ×; os métodos
+//! `select_tab` e `close_tabs` fazem o mesmo pelo código. Os dois nascem desligados.
+//!
 //! Com páginas ([`TabStrip::add_page`]: cada aba com o seu conteúdo) a faixa cuida de tudo:
 //! mostra só a página da aba escolhida, leva a página junto para a outra faixa, abre a janela
 //! nova (com uma faixa igual, os mesmos handlers e a página) onde a aba foi solta, e fecha a
@@ -39,6 +45,8 @@
 //! (`ui.refuse`) impede a janela nova.
 
 use std::cell::{Cell, RefCell};
+
+use aylis_core::messages::t;
 
 use aylis_core::{
     Align, Brush, Canvas, Color, Component, ComponentId, ControlBase, CursorShape, DragEnd, DragVisual, EventArgs, EventCtx, PaintCtx, Path, PointF,
@@ -151,6 +159,7 @@ struct Hits {
     tabs: Vec<RectF>,
     closes: Vec<RectF>,
     add: Option<RectF>,
+    list: Option<RectF>,
 }
 
 pub struct TabStrip {
@@ -185,6 +194,14 @@ pub struct TabStrip {
     /// que está embaixo (a `TitleBar`, que arrasta a janela). A aba solta na parte vazia chega
     /// pelo `on_drop` de quem está embaixo, que a entrega com [`TabStrip::receive_drag`].
     pub hit_tabs_only: bool,
+    /// O ▾ na ponta da faixa, com a lista de todas as abas (escolher uma vai até ela).
+    pub show_list: bool,
+    /// O menu do botão direito numa aba: Fechar, Fechar as outras, as da direita e as da
+    /// esquerda (só com `closable`; o `popup_menu` do app vence).
+    pub tab_menu: bool,
+    /// O `PopupMenu` da lista e do menu da aba (filho da faixa, refeito a cada abertura).
+    menu: Option<ComponentId>,
+    hover_list: Cell<bool>,
     /// A miniatura de cada página que já esteve à vista (para o `hover_preview`).
     previews: Vec<(ComponentId, aylis_core::Image)>,
     /// A prévia na tela (no form) e o aviso que espera o mouse parar.
@@ -251,6 +268,10 @@ impl Default for TabStrip {
             accept_forms: false,
             hover_preview: false,
             hit_tabs_only: false,
+            show_list: false,
+            tab_menu: false,
+            menu: None,
+            hover_list: Cell::new(false),
             previews: Vec::new(),
             preview_popup: None,
             preview_timer: None,
@@ -283,9 +304,28 @@ impl Default for TabStrip {
 /// Os cantos de cima da aba ativa e as curvas da base.
 const RADIUS: f32 = 8.0;
 const ADD_SIZE: f32 = 30.0;
+/// O ▾ da lista das abas.
+const LIST_SIZE: f32 = 28.0;
 const MIN_TAB: f32 = 44.0;
 
 impl TabStrip {
+    /// As abas que o `close_tabs` (e o menu da aba) fecha, a partir da aba `index`, da última
+    /// para a primeira: fechar uma não muda o índice das que faltam. `which`: `this`, `others`,
+    /// `right` ou `left`.
+    pub fn tabs_to_close(count: usize, index: usize, which: &str) -> Result<Vec<usize>, String> {
+        if index >= count {
+            return Err(format!("o TabStrip não tem a aba {index}"));
+        }
+        let list: Vec<usize> = match which {
+            "this" => vec![index],
+            "others" => (0..count).filter(|&i| i != index).collect(),
+            "right" => (index + 1..count).collect(),
+            "left" => (0..index).collect(),
+            other => return Err(format!("close_tabs: '{other}' não vale (this, others, right ou left)")),
+        };
+        Ok(list.into_iter().rev().collect())
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -437,6 +477,77 @@ impl TabStrip {
             }
         }
         ctx.repaint();
+    }
+
+    /// Fecha as abas de [`tabs_to_close`], uma a uma pelo `on_close` (como o ×).
+    fn close_many(&mut self, ctx: &mut EventCtx<'_>, list: &[usize]) {
+        for &i in list {
+            if i < self.tabs.len() {
+                self.close(ctx, i);
+            }
+        }
+    }
+
+    /// O `PopupMenu` da faixa, vazio.
+    fn menu_slot(&mut self, ctx: &mut EventCtx<'_>) -> ComponentId {
+        let menu = match self.menu.filter(|&m| ctx.ui.contains(m)) {
+            Some(m) => m,
+            None => {
+                let m = ctx.ui.add(crate::PopupMenu::default(), ctx.id);
+                self.menu = Some(m);
+                m
+            }
+        };
+        let children = ctx.ui.children(menu).to_vec();
+        ctx.ui.free_many(&children);
+        menu
+    }
+
+    /// Abre o menu `menu` no ponto `at` da faixa.
+    fn popup_at(&self, ctx: &mut EventCtx<'_>, menu: ComponentId, at: PointF) {
+        let origin = ctx.ui.to_form(ctx.id, self.base.bounds()).origin();
+        crate::PopupMenu::popup(ctx.ui, menu, PointF::new(origin.x + at.x, origin.y + at.y));
+    }
+
+    /// A lista de todas as abas (o ▾): a escolhida vai à frente.
+    fn open_list(&mut self, ctx: &mut EventCtx<'_>, at: PointF) {
+        let menu = self.menu_slot(ctx);
+        let strip = ctx.id;
+        let active = self.tab_index;
+        for (i, tab) in self.tabs.iter().enumerate() {
+            let title = if tab.modified { format!("● {}", tab.title) } else { tab.title.clone() };
+            let item = ctx.ui.add(crate::MenuItem::new(title), menu);
+            if i as i64 == active {
+                let _ = ctx.ui.set_prop(item, "checked", true);
+            }
+            ctx.ui.on_click(item, move |ui, _| {
+                let _ = ui.invoke(strip, "select_tab", &[PropValue::Int(i as i64)]);
+            });
+        }
+        self.popup_at(ctx, menu, at);
+    }
+
+    /// O menu do botão direito na aba `index`.
+    fn open_tab_menu(&mut self, ctx: &mut EventCtx<'_>, index: usize, at: PointF) {
+        let menu = self.menu_slot(ctx);
+        let strip = ctx.id;
+        let n = self.tabs.len();
+        let items: [(&str, &str, bool); 4] = [
+            ("Fechar", "this", true),
+            ("Fechar as outras", "others", n > 1),
+            ("Fechar as da direita", "right", index + 1 < n),
+            ("Fechar as da esquerda", "left", index > 0),
+        ];
+        for (text, which, enabled) in items {
+            let item = ctx.ui.add(crate::MenuItem::new(t(text)), menu);
+            if !enabled {
+                let _ = ctx.ui.set_prop(item, "enabled", false);
+            }
+            ctx.ui.on_click(item, move |ui, _| {
+                let _ = ui.invoke(strip, "close_tabs", &[PropValue::Int(index as i64), PropValue::String(which.into())]);
+            });
+        }
+        self.popup_at(ctx, menu, at);
     }
 
     /// Guarda a miniatura da página que está à vista (vai sair): a prévia do `hover_preview`.
@@ -856,7 +967,7 @@ impl TabStrip {
     fn plain_window(&self, ui: &mut Ui, id: ComponentId, form: ComponentId, title: &str) -> (ComponentId, ComponentId, Option<ComponentId>) {
         let bounds = ui.control(form).map(|c| c.bounds()).unwrap_or(RectF::new(0.0, 0.0, 900.0, 600.0));
         let window = ui.add_root(crate::Form::new(title, bounds.width, bounds.height));
-        let mut strip = TabStrip { closable: self.closable, show_add: self.show_add, auto_close: self.auto_close, max_tab_width: self.max_tab_width, tear_off: self.tear_off, drop_group: self.drop_group.clone(), close_empty: self.close_empty, ..Default::default() };
+        let mut strip = TabStrip { closable: self.closable, show_add: self.show_add, auto_close: self.auto_close, max_tab_width: self.max_tab_width, tear_off: self.tear_off, drop_group: self.drop_group.clone(), close_empty: self.close_empty, show_list: self.show_list, tab_menu: self.tab_menu, ..Default::default() };
         strip.base.set_align(Align::Top).set_height(self.base.height()).set_style(self.base.style().to_string());
         let new_strip = ui.add(strip, window);
         let host = ui.add(crate::Layout::default(), window);
@@ -961,14 +1072,20 @@ impl Component for TabStrip {
         close_empty: bool => "Behavior",
         accept_forms: bool => "Behavior",
         hover_preview: bool => "Behavior",
-        hit_tabs_only: bool => "Behavior";
+        hit_tabs_only: bool => "Behavior",
+        show_list: bool => "Behavior",
+        tab_menu: bool => "Behavior";
         events: on_change: i64, on_close: i64, on_add: (), on_reorder: TabMove, on_tear_off: i64, on_tab_drop: TabMove, on_new_window: Option<aylis_core::ComponentId>;
         computed: tabs: String as RecordList(&TAB_STRIP_ITEM) => tabs_text / set_tabs_text
     }
 
     fn methods(&self) -> &'static [aylis_core::MethodInfo] {
         use aylis_core::{MethodInfo, PropKind};
-        const METHODS: &[MethodInfo] = &[MethodInfo::new("receive_drag", &[PropKind::String, PropKind::Int], Some(PropKind::Bool)).params(&["data", "slot"])];
+        const METHODS: &[MethodInfo] = &[
+            MethodInfo::new("receive_drag", &[PropKind::String, PropKind::Int], Some(PropKind::Bool)).params(&["data", "slot"]),
+            MethodInfo::new("select_tab", &[PropKind::Int], None).params(&["index"]),
+            MethodInfo::new("close_tabs", &[PropKind::Int, PropKind::String], None).params(&["index", "which"]),
+        ];
         METHODS
     }
 
@@ -985,6 +1102,25 @@ impl Component for TabStrip {
                 self.accept_drag(ctx, &data, slot);
                 Ok(PropValue::Bool(true))
             }
+            // Vai até a aba `index` (a lista do ▾ usa este).
+            "select_tab" => {
+                let index = args.first().and_then(|v| v.to_i64().ok()).unwrap_or(-1);
+                if index < 0 || index as usize >= self.tabs.len() {
+                    return Err(format!("o TabStrip não tem a aba {index}"));
+                }
+                self.select(ctx, index as usize);
+                ctx.repaint();
+                Ok(PropValue::Null)
+            }
+            // Fecha a aba `index` (`this`), as outras, as da direita ou as da esquerda, cada uma
+            // pelo `on_close` (o menu da aba usa este).
+            "close_tabs" => {
+                let index = args.first().and_then(|v| v.to_i64().ok()).unwrap_or(-1);
+                let which = args.get(1).and_then(|v| v.to_str().ok()).unwrap_or("this").to_string();
+                let list = Self::tabs_to_close(self.tabs.len(), index.max(0) as usize, &which).and_then(|l| if index < 0 { Err(format!("o TabStrip não tem a aba {index}")) } else { Ok(l) })?;
+                self.close_many(ctx, &list);
+                Ok(PropValue::Null)
+            }
             _ => Err(format!("TabStrip não tem o método '{method}'")),
         }
     }
@@ -996,7 +1132,18 @@ impl Component for TabStrip {
             return inside;
         }
         let hits = self.hits.borrow();
-        hits.tabs.iter().any(|r| r.contains(local)) || hits.add.is_some_and(|r| r.contains(local))
+        hits.tabs.iter().any(|r| r.contains(local)) || hits.add.is_some_and(|r| r.contains(local)) || hits.list.is_some_and(|r| r.contains(local))
+    }
+
+    /// O menu da aba (`tab_menu`): Fechar, as outras, as da direita e as da esquerda.
+    fn context_menu(&mut self, ctx: &mut EventCtx<'_>, at: PointF, _touch: bool) -> bool {
+        if !self.tab_menu || !self.closable {
+            return false;
+        }
+        let Some(index) = self.tab_at(at) else { return false };
+        self.hide_preview(ctx.ui);
+        self.open_tab_menu(ctx, index, at);
+        true
     }
 
     fn notification(&mut self, freed: ComponentId) {
@@ -1006,6 +1153,9 @@ impl Component for TabStrip {
         self.previews.retain(|(p, _)| *p != freed);
         if self.preview_popup == Some(freed) {
             self.preview_popup = None;
+        }
+        if self.menu == Some(freed) {
+            self.menu = None;
         }
         for t in &mut self.tabs {
             if t.page == Some(freed) {
@@ -1021,6 +1171,13 @@ impl Component for TabStrip {
     fn pointer_down(&mut self, ctx: &mut EventCtx<'_>, event: &PointerEvent) {
         let p = event.position;
         self.hide_preview(ctx.ui);
+        let hit_list = self.hits.borrow().list;
+        if event.button == PointerButton::Primary && hit_list.is_some_and(|r| r.contains(p)) {
+            let r = hit_list.unwrap_or_default();
+            self.open_list(ctx, PointF::new(r.x, r.bottom()));
+            ctx.set_handled();
+            return;
+        }
         let hit_add = self.hits.borrow().add.is_some_and(|r| r.contains(p));
         if event.button == PointerButton::Primary && hit_add {
             ctx.fire("on_add", EventArgs::None);
@@ -1095,7 +1252,8 @@ impl Component for TabStrip {
         let over = self.tab_at(p);
         let over_close = over.is_some_and(|i| self.hits.borrow().closes.get(i).is_some_and(|r| r.contains(p)));
         let over_add = self.hits.borrow().add.is_some_and(|r| r.contains(p));
-        if (over != self.hover.replace(over)) | (over_close != self.hover_close.replace(over_close)) | (over_add != self.hover_add.replace(over_add)) {
+        let over_list = self.hits.borrow().list.is_some_and(|r| r.contains(p));
+        if (over != self.hover.replace(over)) | (over_close != self.hover_close.replace(over_close)) | (over_add != self.hover_add.replace(over_add)) | (over_list != self.hover_list.replace(over_list)) {
             let hint = over.and_then(|i| self.tabs.get(i)).map(|t| if t.hint.is_empty() { t.title.clone() } else { t.hint.clone() }).unwrap_or_default();
             // Com a prévia da aba, a miniatura faz as vezes da dica.
             let previewed = self.hover_preview && over.is_some_and(|i| self.preview_of(i).is_some());
@@ -1128,7 +1286,7 @@ impl Component for TabStrip {
         if std::mem::take(&mut self.width_held) && self.width_now.is_some() {
             self.start_frames(ctx);
         }
-        if self.hover.replace(None).is_some() | self.hover_close.replace(false) | self.hover_add.replace(false) {
+        if self.hover.replace(None).is_some() | self.hover_close.replace(false) | self.hover_add.replace(false) | self.hover_list.replace(false) {
             ctx.repaint();
         }
     }
@@ -1144,7 +1302,8 @@ impl Component for TabStrip {
         let mut hits = Hits::default();
         let n = self.tabs.len();
         let left = r.x + 8.0;
-        let add_w = if self.show_add { ADD_SIZE + 8.0 } else { 0.0 };
+        let list_w = if self.show_list { LIST_SIZE + 4.0 } else { 0.0 };
+        let add_w = if self.show_add { ADD_SIZE + 8.0 } else { 0.0 } + list_w;
         let room = (r.width - 16.0 - add_w).max(0.0);
         // Todas da mesma largura, com o nome inteiro (até o `max_tab_width`): com muitas abas, elas
         // não encolhem até "fr…" (relatado pelo autor em 08/11); passando da faixa, a roda rola.
@@ -1285,7 +1444,7 @@ impl Component for TabStrip {
         if self.show_add {
             // O "+" vem logo depois da aba mais à direita na tela: a empurrada leva ele junto (com
             // a faixa rolando, fica na ponta).
-            let ax = (rightmost + 6.0).min(r.right() - 8.0 - ADD_SIZE);
+            let ax = (rightmost + 6.0).min(r.right() - 8.0 - list_w - ADD_SIZE);
             let add = RectF::new(ax, top + (bottom - top - ADD_SIZE) / 2.0, ADD_SIZE, ADD_SIZE);
             if self.hover_add.get() {
                 canvas.fill_rect(add, 6.0, &Brush::Solid(text.with_opacity(0.08)));
@@ -1295,6 +1454,19 @@ impl Component for TabStrip {
             canvas.draw_line(PointF::new(c.x - 6.0, c.y), PointF::new(c.x + 6.0, c.y), &st);
             canvas.draw_line(PointF::new(c.x, c.y - 6.0), PointF::new(c.x, c.y + 6.0), &st);
             hits.add = Some(add);
+        }
+        if self.show_list {
+            // O ▾ fica na ponta direita da faixa, fora da rolagem.
+            let list = RectF::new(r.right() - 6.0 - LIST_SIZE, top + (bottom - top - LIST_SIZE) / 2.0, LIST_SIZE, LIST_SIZE);
+            canvas.fill_rect(RectF::new(list.x - 2.0, r.y, r.right() - list.x + 2.0, r.height), 0.0, &Brush::Solid(s.fill));
+            if self.hover_list.get() {
+                canvas.fill_rect(list, 6.0, &Brush::Solid(text.with_opacity(0.08)));
+            }
+            let c = PointF::new(list.x + list.width / 2.0, list.y + list.height / 2.0);
+            let st = Stroke::new(text, 1.4);
+            canvas.draw_line(PointF::new(c.x - 5.0, c.y - 2.5), PointF::new(c.x, c.y + 2.5), &st);
+            canvas.draw_line(PointF::new(c.x, c.y + 2.5), PointF::new(c.x + 5.0, c.y - 2.5), &st);
+            hits.list = Some(list);
         }
         // Uma aba arrastada está sobre a faixa: a marca de onde ela entra.
         if let Some(slot) = self.drop_at.get() {

@@ -493,6 +493,16 @@ pub fn open_at(ui: &mut Ui, state: &Shared, ids: &Ids, tab: &str) {
     ui.control_mut(agent_lock).unwrap().set_align(Align::Top).set_height(30.0);
     let _ = ui.set_prop(agent_lock, "checked", crate::actions::config_flag(crate::codewindow::AGENT_READ_ONLY_OPTION, true));
     let _ = ui.set_prop(agent_lock, "hint", "Evita mexer no que o agente está editando; o \"Liberar edição\" do editor destrava o fonte");
+    // Ao vivo (o padrão): o agente mexe no form da tela e troca a aba; desligado, nos forms dele.
+    let live = ui.add(CheckBox::new("Mostrar ao vivo o que o agente faz (ele troca a aba e mexe no form da tela)"), mcp);
+    ui.control_mut(live).unwrap().set_align(Align::Top).set_height(30.0);
+    let _ = ui.set_prop(live, "checked", state.borrow().mcp_live);
+    let _ = ui.set_prop(live, "hint", "Desligado, o agente trabalha nos forms dele sem trocar a sua aba nem a seleção; as mudanças aparecem quando você abre o form");
+    // A ponte do MCP abre uma IDE sem janela para o agente (aylis_tools::settings::MCP_HEADLESS).
+    let headless = ui.add(CheckBox::new("Abrir uma IDE sem janela para cada agente (aylis-tool mcp)"), mcp);
+    ui.control_mut(headless).unwrap().set_align(Align::Top).set_height(30.0);
+    let _ = ui.set_prop(headless, "checked", aylis_tools::settings::mcp_headless());
+    let _ = ui.set_prop(headless, "hint", "O agente não usa esta janela: a IDE dele fecha quando a sessão termina. Vale para as sessões que começarem depois");
     let buttons = ui.add(Layout::default(), mcp);
     ui.control_mut(buttons).unwrap().set_align(Align::Top).set_height(34.0).set_margins([0.0, 8.0, 0.0, 0.0]);
     let code = ui.add(Button::new("Configurar o Claude Code"), buttons);
@@ -550,7 +560,7 @@ pub fn open_at(ui: &mut Ui, state: &Shared, ids: &Ids, tab: &str) {
             if !errors.is_empty() {
                 state2.borrow_mut().status = format!("⚠ {}", errors.join("; "));
             }
-            apply(ui, &state2, &ids2, &fields, [record, mask, splash, agent_lock], &build, mcp_on, port);
+            apply(ui, &state2, &ids2, &fields, [record, mask, splash, agent_lock, live, headless], &build, mcp_on, port);
         }
         state2.borrow_mut().sources_view = None;
         ui.free(form);
@@ -559,10 +569,11 @@ pub fn open_at(ui: &mut Ui, state: &Shared, ids: &Ids, tab: &str) {
 }
 
 /// O OK: grava tudo. `general` são as caixas da aba Geral (gravar o uso, mascarar o editor e
-/// a tela de abertura) e a dos fontes só leitura com a IDE aberta por um agente (aba MCP).
+/// a tela de abertura) e as da aba MCP (os fontes só leitura com a IDE aberta por um agente, o
+/// agente ao vivo e a IDE sem janela para o agente).
 #[allow(clippy::too_many_arguments)]
-fn apply(ui: &mut Ui, state: &Shared, ids: &Ids, fields: &[(&'static str, ComponentId, ComponentId)], general: [ComponentId; 4], build: &BuildFolder, mcp_on: ComponentId, port: ComponentId) {
-    let [record, mask, splash, agent_lock] = general;
+fn apply(ui: &mut Ui, state: &Shared, ids: &Ids, fields: &[(&'static str, ComponentId, ComponentId)], general: [ComponentId; 6], build: &BuildFolder, mcp_on: ComponentId, port: ComponentId) {
+    let [record, mask, splash, agent_lock, live, headless] = general;
     let checked = |ui: &Ui, id| ui.get_prop(id, "checked").ok().and_then(|v| v.to_bool().ok()).unwrap_or(false);
     let mut errors = Vec::new();
     for (key, edit, _) in fields {
@@ -582,6 +593,16 @@ fn apply(ui: &mut Ui, state: &Shared, ids: &Ids, fields: &[(&'static str, Compon
     crate::splash::set_enabled(checked(ui, splash));
     // Vale para os fontes que abrirem daqui em diante (os abertos ficam como estão).
     crate::actions::update_config(crate::codewindow::AGENT_READ_ONLY_OPTION, serde_json::Value::from(checked(ui, agent_lock)));
+    let on = checked(ui, live);
+    if on != state.borrow().mcp_live {
+        crate::mcp::set_live(state, on);
+    }
+    let on = checked(ui, headless);
+    if on != aylis_tools::settings::mcp_headless() {
+        if let Err(e) = aylis_tools::settings::set_flag(aylis_tools::settings::MCP_HEADLESS, on) {
+            errors.push(e);
+        }
+    }
     let port: u16 = crate::dialogs::text_of(ui, port).parse().unwrap_or(aylis_tools::mcp::DEFAULT_PORT);
     let old_port = aylis_tools::mcp::access().map(|a| a.port).unwrap_or(aylis_tools::mcp::DEFAULT_PORT);
     if port != old_port {

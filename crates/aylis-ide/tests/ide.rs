@@ -798,12 +798,16 @@ fn an_invisible_component_shows_in_the_designer_only_while_selected() {
     assert_eq!(doc.component_at(PointF::new(r.x + 5.0, r.y + 5.0)), Some(button));
     assert_eq!(doc.ui.get_prop(button, "visible").unwrap(), PropValue::Bool(false));
 
-    // Salvo como invisível; aberto de novo no designer, some (como no app) até ser
-    // selecionado.
+    // Salvo como invisível; aberto de novo no designer, aparece (translúcido) com a opção
+    // "Mostrar componentes escondidos", que nasce ligada.
     let text = doc.to_json().unwrap();
     assert!(text.contains("\"visible\": false"), "{text}");
     let mut back = Document::from_json(&text).unwrap();
     let id = back.ui.find(doc.ui.name(button).unwrap()).unwrap();
+    assert!(back.ui.control(id).unwrap().visible());
+    // Com a opção desligada, some (como no app) até ser selecionado.
+    back.show_hidden = false;
+    back.sync_reveal();
     assert!(!back.ui.control(id).unwrap().visible());
     back.select(Some(id));
     assert!(back.ui.control(id).unwrap().visible());
@@ -2102,4 +2106,95 @@ fn a_markdown_file_shows_formatted_in_design_and_as_text_in_code() {
     assert!(visible(&ide, ide.ids.md_view), "o link abre formatado");
     assert!(text_of(&ide.ui, ide.ids.md_view).starts_with("# Guia"));
     let _ = std::fs::remove_dir_all(base);
+}
+
+/// O fonte na árvore do projeto: o clique só escolhe; Enter ou duplo clique abrem no editor.
+/// Pedido do autor em 02/12: percorrer os fontes abria uma janela de código a cada clique.
+#[test]
+fn a_source_in_the_project_tree_opens_only_with_enter_or_double_click() {
+    use aylis_controls::TreeView;
+    use aylis_core::EventArgs;
+    let base = temp("fonte_enter");
+    let project = aylis_project::create(&base, "Agenda", aylis_project::Language::Rust).unwrap();
+    aylis_project::codegen::generate(&project).unwrap();
+    let state = shared(Document::new());
+    let mut ide = app::build(state.clone());
+    actions::open_recent(&mut ide.ui, &state, &ide.ids, &project.path);
+    app::refresh(&mut ide.ui, &state, &ide.ids);
+    let tree = ide.ui.children(ide.ids.project).iter().copied().find(|&c| ide.ui.get::<TreeView>(c).is_some()).expect("árvore do projeto");
+    fn path_to(nodes: &[aylis_controls::TreeNode], suffix: &str, prefix: &mut Vec<usize>) -> Option<(Vec<usize>, String)> {
+        for (i, n) in nodes.iter().enumerate() {
+            prefix.push(i);
+            if n.data.starts_with("file:") && n.data.ends_with(suffix) {
+                return Some((prefix.clone(), n.data["file:".len()..].to_string()));
+            }
+            if let Some(found) = path_to(&n.children, suffix, prefix) {
+                return Some(found);
+            }
+            prefix.pop();
+        }
+        None
+    }
+    let form_source = aylis_project::codegen::form_source(&project, &project.main_form).unwrap();
+    let unit = form_source.file_name().unwrap().to_string_lossy().to_string();
+    for (suffix, how) in [("main.rs", "enter"), (unit.as_str(), "dbl")] {
+        let (path, file) = path_to(ide.ui.get::<TreeView>(tree).unwrap().nodes(), suffix, &mut Vec::new()).unwrap_or_else(|| panic!("{suffix} na árvore"));
+        let file = std::path::PathBuf::from(file);
+        ide.ui.get_mut::<TreeView>(tree).unwrap().set_selected_path(Some(path));
+        ide.ui.fire(tree, "on_change", &EventArgs::None);
+        assert!(!aylis_ide::codewindow::is_open(&ide.ui, &file), "{suffix}: o clique só escolhe");
+        match how {
+            "enter" => {
+                ide.ui.fire(tree, "on_key_down", &EventArgs::Key(KeyEvent { key: Key::Enter, ..Default::default() }));
+            }
+            _ => {
+                ide.ui.fire(tree, "on_dbl_click", &EventArgs::None);
+            }
+        }
+        assert!(aylis_ide::codewindow::is_open(&ide.ui, &file), "{suffix}: {how} abre");
+    }
+}
+
+/// As abas da IDE com a lista de todas (▾) e o menu do botão direito: Fechar as outras, as da
+/// direita e as da esquerda (pedido do autor em 02/12).
+#[test]
+fn the_ide_tabs_close_the_others_the_right_and_the_left() {
+    use aylis_controls::TabStrip;
+    let state = shared(Document::new());
+    let mut ide = app::build(state.clone());
+    // Com arquivo: um form sem arquivo e intocado é a aba vazia do início (o próximo toma o lugar).
+    let form = |name: &str| {
+        let mut d = Document::from_json(&json!({ "aylis": 1, "root": { "class": "Form", "name": name, "width": 300, "height": 200 } }).to_string()).unwrap();
+        d.path = Some(PathBuf::from(format!("C:/projeto/forms/{name}.json")));
+        d
+    };
+    {
+        let mut st = state.borrow_mut();
+        st.doc = form("frmA");
+        for name in ["frmB", "frmC", "frmD", "frmE"] {
+            st.open_tab(form(name));
+        }
+        st.home = false;
+    }
+    app::refresh(&mut ide.ui, &state, &ide.ids);
+    let strip = ide.ui.children(ide.ids.tabs).iter().copied().find(|&c| ide.ui.get::<TabStrip>(c).is_some()).expect("a faixa de abas");
+    let names = |state: &aylis_ide::state::Shared| {
+        let st = state.borrow();
+        (0..st.tab_count()).filter_map(|i| st.tab(i).map(|d| d.form_name())).collect::<Vec<_>>()
+    };
+    assert_eq!(names(&state), ["frmA", "frmB", "frmC", "frmD", "frmE"]);
+    {
+        let s = ide.ui.get::<TabStrip>(strip).unwrap();
+        assert!(s.show_list && s.tab_menu, "a lista e o menu ligados");
+    }
+    let close = |ui: &mut Ui, index: i64, which: &str| {
+        ui.invoke(strip, "close_tabs", &[PropValue::Int(index), PropValue::String(which.into())]).unwrap();
+        ui.process_events();
+    };
+    close(&mut ide.ui, 3, "right");
+    assert_eq!(names(&state), ["frmA", "frmB", "frmC", "frmD"]);
+    close(&mut ide.ui, 2, "left");
+    assert_eq!(names(&state), ["frmC", "frmD"]);
+    close(&mut ide.ui, 1, "others");
+    assert_eq!(names(&state), ["frmD"]);
 }

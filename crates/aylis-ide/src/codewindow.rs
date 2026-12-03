@@ -713,6 +713,9 @@ fn create(ui: &mut Ui, host: Option<ComponentId>) -> ComponentId {
     // IDE (form e código juntos: `panels::tabs`) e esta faixa fica escondida.
     let mut strip = TabStrip::new();
     strip.auto_close = false;
+    // A lista das abas (▾) e o menu de fechar as outras, como nas abas da IDE.
+    strip.show_list = true;
+    strip.tab_menu = true;
     let tab_bar = ui.add(strip, form);
     ui.control_mut(tab_bar).unwrap().set_align(Align::Top).set_height(38.0).set_visible(!embedded);
     ui.on(tab_bar, "on_change", |ui, sender, args| {
