@@ -22,7 +22,7 @@ opus = ["dep:opus-rs", "symphonia/mkv"]
 real-input = []
 
 [dependencies]
-aylis-core = { version = "0.16.0", path = "../aylis-core" }
+aylis-core = { version = "0.16.1", path = "../aylis-core" }
 symphonia = { version = "0.5", default-features = false, features = ["mp3", "aac", "isomp4", "flac", "vorbis", "ogg", "wav", "pcm", "adpcm"] }
 cpal = "0.18"
 # Foto da câmera em PNG.
