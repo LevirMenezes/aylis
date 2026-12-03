@@ -52,7 +52,7 @@ impl std::ops::AddAssign for Cleanup {
 pub const DEFAULT_DAYS: u64 = 7;
 /// Dias que o que é só de um projeto fica depois da última compilação dele.
 pub const DEFAULT_PROJECT_DAYS: u64 = 14;
-/// Dias que o compartilhado (o aylis, as dependências) fica depois do último projeto que usou.
+/// Dias que o compartilhado (o Aylis, as dependências) fica depois do último projeto que usou.
 pub const DEFAULT_SHARED_DAYS: u64 = 30;
 /// Uma unidade do índice que nenhum projeto quer mais ainda fica este tempo depois do último
 /// uso no disco (o cargo de fora do aylis pode estar usando).

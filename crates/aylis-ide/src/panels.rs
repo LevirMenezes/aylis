@@ -117,7 +117,7 @@ pub fn palette(ui: &mut Ui, state: &Shared, ids: &Ids) {
 }
 
 /// As abas de plataforma da paleta e as versões de cada uma (as famílias de tema). A aba
-/// "aylis" é a paleta por categoria, sem tema próprio.
+/// "Aylis" é a paleta por categoria, sem tema próprio.
 pub const PLATFORM_TABS: [(&str, &[&str]); 4] = [
     ("Windows", &["WinUI 3", "Windows 11", "Windows 10", "Win32", "Windows 7", "Windows Phone"]),
     ("Apple", &["iOS 26", "iOS 13", "iOS 7"]),
@@ -126,10 +126,10 @@ pub const PLATFORM_TABS: [(&str, &[&str]); 4] = [
     ("Web", &aylis_core::themes::web::FAMILIES),
 ];
 
-/// As abas Windows / Apple / Android / Web / aylis em cima da lista.
+/// As abas Windows / Apple / Android / Web / Aylis em cima da lista.
 fn palette_tabs(ui: &mut Ui, state: &Shared, ids: &Ids, current: &str) {
     clear(ui, ids.palette_tabs);
-    let names = PLATFORM_TABS.iter().map(|(n, _)| *n).chain(["aylis"]);
+    let names = PLATFORM_TABS.iter().map(|(n, _)| *n).chain(["Aylis"]);
     for name in names {
         // A largura pelo texto: as cinco cabem na largura da paleta.
         let t = tab(ui, ids.palette_tabs, name, name == current, (name.chars().count() as f32 * 6.5 + 10.0).max(34.0));

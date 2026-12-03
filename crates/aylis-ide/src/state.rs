@@ -37,7 +37,7 @@ pub struct State {
     /// Os grupos do Object Inspector recolhidos (Identidade, Posição e tamanho...), pela
     /// categoria: valem para todos os componentes.
     pub inspector_closed: std::collections::HashSet<String>,
-    /// A aba da paleta: "aylis" ou uma plataforma ("Windows", "Apple", "Android").
+    /// A aba da paleta: "Aylis" ou uma plataforma ("Windows", "Apple", "Android").
     pub palette_tab: String,
     /// Itens de menu e botões que só valem com um projeto aberto (desabilitados sem).
     pub project_only: Vec<aylis_core::ComponentId>,
@@ -184,7 +184,7 @@ impl Default for State {
             palette_filter: String::new(),
             palette_open: Default::default(),
             inspector_closed: Default::default(),
-            palette_tab: "aylis".into(),
+            palette_tab: "Aylis".into(),
             project_only: Vec::new(),
             zoom: 1.0,
             status: String::new(),

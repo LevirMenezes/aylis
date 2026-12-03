@@ -145,7 +145,7 @@ pub fn open(ui: &mut Ui, state: &Shared, ids: &Ids) -> ComponentId {
     form
 }
 
-/// A aba, a versão (a família de tema; vazia na aba aylis) e a busca da galeria.
+/// A aba, a versão (a família de tema; vazia na aba Aylis) e a busca da galeria.
 struct View {
     tab: String,
     family: String,
@@ -157,7 +157,7 @@ struct View {
 }
 
 impl View {
-    /// O tema da versão escolhida pelo nome completo ("iOS 26 Light"); `None` na aba aylis.
+    /// O tema da versão escolhida pelo nome completo ("iOS 26 Light"); `None` na aba Aylis.
     fn theme_name(&self) -> Option<String> {
         (!self.family.is_empty()).then(|| aylis_core::themes::of_family(&self.family, self.dark).map_or(self.family.clone(), |t| t.name.clone()))
     }
@@ -182,8 +182,8 @@ fn header(ui: &mut Ui, ctx: &Ctx, render: &Rc<RefCell<Option<Rc<dyn Fn(&mut Ui)>
             f(ui);
         }
     };
-    for name in PLATFORM_TABS.iter().map(|(n, _)| *n).chain(["aylis"]) {
-        let t = tab(ui, ctx.tabs, name, name == current, if name == "aylis" { 54.0 } else { 80.0 });
+    for name in PLATFORM_TABS.iter().map(|(n, _)| *n).chain(["Aylis"]) {
+        let t = tab(ui, ctx.tabs, name, name == current, if name == "Aylis" { 54.0 } else { 80.0 });
         let (view, render, name) = (ctx.view.clone(), render.clone(), name.to_string());
         ui.on_click(t, move |ui, _| {
             {

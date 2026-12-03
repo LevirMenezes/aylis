@@ -171,7 +171,7 @@ fn build_folder(ui: &mut Ui, state: &Shared, page: ComponentId) -> BuildFolder {
     let about = label(
         ui,
         page,
-        "O que é só de um projeto (o código dele, os testes e os exemplos compilados) sai depois desses dias sem compilar o projeto (cada projeto pode ter o seu prazo em Projeto → Opções); o compartilhado (o aylis, as dependências), depois do último projeto que o usou. O que nenhum projeto usa mais (outra versão do Rust ou de uma dependência, um projeto apagado) sai na limpeza automática, uma vez por hora.",
+        "O que é só de um projeto (o código dele, os testes e os exemplos compilados) sai depois desses dias sem compilar o projeto (cada projeto pode ter o seu prazo em Projeto → Opções); o compartilhado (o Aylis, as dependências), depois do último projeto que o usou. O que nenhum projeto usa mais (outra versão do Rust ou de uma dependência, um projeto apagado) sai na limpeza automática, uma vez por hora.",
         Align::Top,
         66.0,
     );
