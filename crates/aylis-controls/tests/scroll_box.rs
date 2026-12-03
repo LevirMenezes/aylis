@@ -138,6 +138,23 @@ fn captures_wheel_keeps_the_wheel_from_the_containers_outside() {
     assert_eq!(*wheels.borrow(), 2, "o on_wheel dele recebeu");
 }
 
+/// A roda sobre um controle desabilitado (o formulário travado durante um trabalho) rola a
+/// caixa de fora: o desabilitado não recebe a roda, mas ela não morre nele.
+#[test]
+fn wheel_over_a_disabled_control_scrolls_the_box_outside() {
+    let (mut ui, f, sb, list, rows) = setup();
+    let wheels = Rc::new(RefCell::new(0));
+    let w = wheels.clone();
+    ui.set_prop(rows[1], "hit_test", true).unwrap();
+    ui.on(rows[1], "on_wheel", move |_, _, _| *w.borrow_mut() += 1);
+    // A lista inteira desabilitada (como um GroupBox com os campos).
+    ui.set_prop(list, "enabled", false).unwrap();
+    ui.layout();
+    ui.wheel(f, wheel(-40.0));
+    assert_eq!(position(&ui, sb), 40.0, "a caixa habilitada de fora rolou");
+    assert_eq!(*wheels.borrow(), 0, "o controle desabilitado não recebeu a roda");
+}
+
 /// Rolar só anda os filhos: o layout do form não é refeito a cada passo (na Landing, no
 /// celular, cada passo media de novo todos os textos da página), e os filhos ficam onde um
 /// layout completo os poria.

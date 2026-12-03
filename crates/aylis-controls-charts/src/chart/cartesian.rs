@@ -326,8 +326,9 @@ pub(super) fn paint(chart: &Chart, canvas: &mut dyn Canvas, ctx: &PaintCtx<'_>, 
     let make_axis = |r: Option<(f64, f64, f64)>, fixed: Option<(f64, f64)>| {
         let (lo, hi, min_pos) = r.unwrap_or((0.0, 1.0, 1.0));
         let (lo, hi) = if lo > hi { (0.0, 1.0) } else if chart.log_scale { (min_pos, hi) } else { (lo.min(0.0), hi.max(0.0)) };
-        // Dispersão e bolhas: folga em cima (a bolha não corta na borda).
-        let hi = if numeric && !chart.log_scale { hi + (hi - lo) * if kind == ChartKind::Bubble { 0.12 } else { 0.05 } } else { hi };
+        // Uma folga em cima: a linha que chega ao máximo (a acurácia em 1) não fica colada no
+        // topo do gráfico, e a bolha não corta na borda.
+        let hi = if !chart.log_scale && hi > 0.0 { hi + (hi - lo) * if kind == ChartKind::Bubble { 0.12 } else { 0.05 } } else { hi };
         Axis::new(lo, hi, chart.log_scale, chart.reverse, fixed)
     };
     let left = make_axis(range(false).or_else(|| range(true)), fixed);

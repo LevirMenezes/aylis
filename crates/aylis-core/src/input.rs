@@ -1742,7 +1742,13 @@ impl Ui {
 
     fn wheel_handled(&mut self, root: ComponentId, event: WheelEvent) -> bool {
         self.update_layout();
-        let hit = self.enabled_hit(root, event.position);
+        // O controle desabilitado não recebe a roda, mas o contêiner habilitado em volta dele
+        // rola: a roda sobre um campo desabilitado (um formulário travado durante um trabalho)
+        // rola o ScrollBox de fora, e não morre ali.
+        let mut hit = self.hit_test(root, event.position);
+        while let Some(id) = hit.filter(|&id| !self.is_effectively_enabled(id)) {
+            hit = if id == root { None } else { self.parent(id) };
+        }
         self.wheel_from(hit, event)
     }
 
