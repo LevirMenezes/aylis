@@ -62,6 +62,8 @@ skia = ["skia-gpu", "skia-cpu"]
 # Com o 3D, o Skia na GPU recebe o 3D no próprio contexto OpenGL (sem cópia).
 skia-gpu = ["aylis-platform-winit/gpu", "aylis-3d?/gl"]
 skia-cpu = ["aylis-platform-winit/cpu"]
+# iOS: Skia na GPU pelo Metal (o `gpu`/`auto` do projeto no iOS). Fora do iOS não liga nada.
+skia-metal = ["aylis-platform-winit/metal"]
 # Windows: Direct2D + DirectWrite, sem Skia no executável.
 d2d = ["aylis-platform-winit/d2d"]
 # O fuso do projeto pelo nome (`time_zone` no `.aylisproj`): a tabela de fusos (IANA) vai

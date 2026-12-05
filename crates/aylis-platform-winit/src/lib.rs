@@ -42,11 +42,13 @@
 //! aylis_platform_winit::run(ui, form).unwrap();
 //! ```
 
-#[cfg(not(any(web, native_cpu, native_gpu, native_d2d)))]
+#[cfg(not(any(web, native_cpu, native_gpu, native_metal, native_d2d)))]
 compile_error!("aylis-platform-winit: no desktop, ligue ao menos uma das features `cpu`, `gpu` ou `d2d` (Windows)");
 
 #[cfg(native_cpu)]
 mod cpu;
+#[cfg(native_metal)]
+mod metal;
 #[cfg(native_d2d)]
 mod d2d;
 pub(crate) mod diag;
@@ -928,6 +930,8 @@ enum Backend {
     Cpu(cpu::CpuBackend),
     #[cfg(native_gpu)]
     Gpu(gpu::GpuBackend),
+    #[cfg(native_metal)]
+    Metal(metal::MetalBackend),
     #[cfg(native_d2d)]
     D2d(d2d::D2dBackend),
     #[cfg(web)]
@@ -942,6 +946,8 @@ impl Backend {
             Backend::Cpu(_) => "Skia CPU",
             #[cfg(native_gpu)]
             Backend::Gpu(_) => "Skia GPU (OpenGL)",
+            #[cfg(native_metal)]
+            Backend::Metal(_) => "Skia GPU (Metal)",
             #[cfg(native_d2d)]
             Backend::D2d(_) => "Direct2D",
             #[cfg(web)]
@@ -1321,6 +1327,8 @@ impl App {
             Backend::Cpu(cpu) => cpu.draw(&self.renderer.skia, size, scale, background, parts, |c, area| paint_stack(ui, under, form, c, area), capture)?,
             #[cfg(native_gpu)]
             Backend::Gpu(gpu) => gpu.draw(&self.renderer.skia, size, scale, background, gpu_parts, |c, area| paint_stack(ui, under, form, c, area), capture)?,
+            #[cfg(native_metal)]
+            Backend::Metal(metal) => metal.draw(&self.renderer.skia, size, scale, background, parts, |c, area| paint_stack(ui, under, form, c, area), capture)?,
             #[cfg(native_d2d)]
             Backend::D2d(d2d) => {
                 // O `frame_reuse_kb` do form desta janela (ou o do projeto), lido a cada quadro.
@@ -1992,6 +2000,18 @@ fn create_backend(
             let vsync = diag::diagnostic_setting("AYLIS_BENCH").is_none() && diag::diagnostic_setting("AYLIS_VSYNC").as_deref() != Some("0");
             d2d::create(event_loop, attributes, &painters.d2d, vsync, gpu, present, color).map(|(w, b)| (w, Backend::D2d(b)))
         }
+        // iOS: o Metal (o automático também); se não der, a CPU.
+        #[cfg(native_metal)]
+        Renderer::Gpu | Renderer::Auto => match metal::create(event_loop, attributes.clone()) {
+            Ok((w, b)) => Ok((w, Backend::Metal(b))),
+            #[cfg(native_cpu)]
+            Err(e) => {
+                aylis_core::stderr_line!("aylis: Metal indisponível ({e}); desenhando na CPU");
+                cpu::create(event_loop, attributes).map(|(w, b)| (w, Backend::Cpu(b)))
+            }
+            #[cfg(not(native_cpu))]
+            Err(e) => Err(e),
+        },
         #[cfg(native_gpu)]
         Renderer::Gpu => gpu::create(event_loop, attributes, gpu, color).map(|(w, b)| (w, Backend::Gpu(b))),
         #[cfg(native_cpu)]
@@ -2017,7 +2037,7 @@ fn create_backend(
                 cpu::create(event_loop, attributes).map(|(w, b)| (w, Backend::Cpu(b)))
             }
         },
-        #[cfg(all(native_skia, not(all(native_gpu, native_cpu))))]
+        #[cfg(all(native_skia, not(native_metal), not(all(native_gpu, native_cpu))))]
         Renderer::Auto => {
             #[cfg(native_gpu)]
             return create_backend(event_loop, attributes, Renderer::Gpu, painters, gpu, present, color);

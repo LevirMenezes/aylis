@@ -3,7 +3,8 @@
 //! - `native_cpu`, `native_gpu`, `native_clipboard`: fora do navegador, com a feature
 //!   correspondente (`native_clipboard` só no desktop; `native_gpu` ainda não no iOS,
 //!   que não tem OpenGL no glutin: lá desenha na CPU até existir o backend Metal);
-//! - `native_skia`: `native_cpu` ou `native_gpu` (o Skia está presente);
+//! - `native_metal`: iOS com a feature `metal` (Skia na GPU pelo Metal);
+//! - `native_skia`: `native_cpu`, `native_gpu` ou `native_metal` (o Skia está presente);
 //! - `native_d2d`: Windows com a feature `d2d` (Direct2D, sem Skia);
 //! - `mobile`: Android ou iOS;
 //! - `native_webview` / `web_webview` / `android_webview`: a feature `webview` no Windows,
@@ -11,7 +12,7 @@
 //!   sistema na `AylisActivity`).
 
 fn main() {
-    for name in ["web", "native_cpu", "native_gpu", "native_clipboard", "native_skia", "native_d2d", "mobile", "native_webview", "web_webview", "android_webview", "native_tray"] {
+    for name in ["web", "native_cpu", "native_gpu", "native_metal", "native_clipboard", "native_skia", "native_d2d", "mobile", "native_webview", "web_webview", "android_webview", "native_tray"] {
         println!("cargo::rustc-check-cfg=cfg({name})");
     }
     let wasm = std::env::var("CARGO_CFG_TARGET_ARCH").is_ok_and(|a| a == "wasm32");
@@ -36,6 +37,10 @@ fn main() {
             println!("cargo::rustc-cfg=native_{feature}");
             skia |= feature == "cpu" || feature == "gpu";
         }
+    }
+    if os == "ios" && std::env::var("CARGO_FEATURE_METAL").is_ok() {
+        println!("cargo::rustc-cfg=native_metal");
+        skia = true;
     }
     if skia {
         println!("cargo::rustc-cfg=native_skia");

@@ -552,6 +552,8 @@ impl App {
                     let parts = parts.filter(|_| gpu.keeps_image((width, height)));
                     gpu.draw(&self.renderer.skia, (width, height), scale, background, parts, |c, area| ui.paint_piece(form, c, rect, area, first), capture)?
                 }
+                #[cfg(native_metal)]
+                Backend::Metal(metal) => metal.draw(&self.renderer.skia, (width, height), scale, background, parts, |c, area| ui.paint_piece(form, c, rect, area, first), capture)?,
                 #[cfg(native_d2d)]
                 Backend::D2d(d2d) => {
                     d2d.set_frame_reuse_kb(ui.form_frame_reuse_kb(form));

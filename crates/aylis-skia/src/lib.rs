@@ -423,9 +423,9 @@ impl SkiaRenderer {
         let outer = sk::IRect::intersect(&outer, &device).unwrap_or_default();
         let together = bounds.width() as i64 * bounds.height() as i64 <= pixels * 2;
         let small = together && (outer.width() as i64 * outer.height() as i64) <= REGION_ASIDE_MAX;
-        #[cfg(feature = "gl")]
+        #[cfg(any(feature = "gl", feature = "metal"))]
         let gpu = canvas.direct_context().is_some();
-        #[cfg(not(feature = "gl"))]
+        #[cfg(not(any(feature = "gl", feature = "metal")))]
         let gpu = false;
         let info = canvas.image_info().with_dimensions(outer.size());
         let aside = if small && !gpu && !outer.is_empty() { canvas.new_surface(&info, None) } else { None };
@@ -667,7 +667,7 @@ impl<'a> Canvas for SkiaCanvas<'a> {
         // renderizador é um só para todas as janelas: a chave leva o contexto (a aba de código
         // arrastada para uma janela nova achava a imagem da outra e o minimapa ficava vazio;
         // relatado pelo autor em 07/11).
-        #[cfg(feature = "gl")]
+        #[cfg(any(feature = "gl", feature = "metal"))]
         if let Some(context) = self.canvas.direct_context() {
             format!("{:?}", context.id()).hash(&mut hasher);
         }
@@ -1424,6 +1424,122 @@ pub mod gl {
         /// Libera recursos da GPU quando a superfície foi perdida (mobile, troca de driver).
         pub fn abandon(&mut self) {
             self.target = None;
+            self.context.abandon();
+        }
+    }
+}
+
+/// Desenho na GPU via Metal (iOS): o Skia pinta na textura do `CAMetalLayer` da janela.
+#[cfg(feature = "metal")]
+pub mod metal {
+    use std::ffi::c_void;
+
+    use aylis_core::Color;
+    use skia_safe as sk;
+    use skia_safe::gpu;
+
+    use crate::{SkiaCanvas, SkiaRenderer};
+
+    /// Contexto do Skia sobre um `MTLDevice` e uma `MTLCommandQueue` criados pela plataforma.
+    ///
+    /// Como o [`GlBackend`](crate::gl::GlBackend), guarda a imagem da janela entre os quadros
+    /// (uma textura): o quadro repinta só a área que mudou, faz as cópias da rolagem nela e a
+    /// copia inteira para a textura do quadro (a do `CAMetalLayer` muda a cada quadro).
+    pub struct MetalBackend {
+        context: gpu::DirectContext,
+        layer: Option<(sk::Surface, (i32, i32))>,
+    }
+
+    impl MetalBackend {
+        /// `device` é um `id<MTLDevice>` e `queue`, um `id<MTLCommandQueue>` do mesmo
+        /// aparelho; o Skia guarda as suas referências.
+        ///
+        /// # Safety
+        /// Os dois ponteiros precisam ser objetos Metal válidos.
+        pub unsafe fn new(device: *const c_void, queue: *const c_void) -> Option<Self> {
+            let backend = unsafe { gpu::mtl::BackendContext::new(device as gpu::mtl::Handle, queue as gpu::mtl::Handle) };
+            let context = gpu::direct_contexts::make_metal(&backend, None)?;
+            Some(Self { context, layer: None })
+        }
+
+        /// A imagem do quadro anterior está guardada, neste tamanho: o próximo quadro pode
+        /// repintar só uma área.
+        pub fn keeps_image(&self, width: u32, height: u32) -> bool {
+            self.layer.as_ref().is_some_and(|(_, s)| *s == (width as i32, height as i32))
+        }
+
+        /// Pinta na textura `texture` (um `id<MTLTexture>` BGRA8, a do `nextDrawable`), com as
+        /// cópias da rolagem e as áreas de `parts` (`None`: a janela inteira), e entrega os
+        /// comandos à fila. Quem chama apresenta o quadro depois (na mesma fila).
+        /// Devolve se as áreas foram respeitadas (`Some(true)`) ou se a janela foi repintada
+        /// inteira (`Some(false)`); `None` se falhou.
+        ///
+        /// # Safety
+        /// `texture` precisa ser uma textura Metal válida, do aparelho deste contexto.
+        #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+        pub unsafe fn render_parts(
+            &mut self,
+            renderer: &SkiaRenderer,
+            texture: *const c_void,
+            width: u32,
+            height: u32,
+            scale: f32,
+            background: Color,
+            parts: Option<(&[aylis_core::ScrollMove], &[aylis_core::RectF])>,
+            paint: impl FnOnce(&mut SkiaCanvas<'_>, Option<&[aylis_core::RectF]>),
+        ) -> Option<bool> {
+            let size = (width as i32, height as i32);
+            let info = unsafe { gpu::mtl::TextureInfo::new(texture as gpu::mtl::Handle) };
+            let target = gpu::backend_render_targets::make_mtl(size, &info);
+            let mut surface = gpu::surfaces::wrap_backend_render_target(
+                &mut self.context,
+                &target,
+                gpu::SurfaceOrigin::TopLeft,
+                sk::ColorType::BGRA8888,
+                None,
+                None,
+            )?;
+            let mut parts = parts;
+            let props = crate::surface_props(background).unwrap_or_default();
+            if self.layer.as_ref().is_none_or(|(l, s)| *s != size || *l.props() != props) {
+                let info = sk::ImageInfo::new(size, sk::ColorType::BGRA8888, sk::AlphaType::Premul, None);
+                self.layer = gpu::surfaces::render_target(&mut self.context, gpu::Budgeted::Yes, &info, None, gpu::SurfaceOrigin::TopLeft, Some(&props), false, None)
+                    .map(|surface| (surface, size));
+                parts = None;
+            }
+            let partial = match self.layer.as_mut() {
+                Some((layer, _)) => {
+                    match parts {
+                        Some((moves, areas)) => {
+                            crate::apply_moves(layer, scale, moves);
+                            renderer.draw_areas(layer.canvas(), scale, background, areas, |c, a| paint(c, Some(a)));
+                        }
+                        None => renderer.draw_area(layer.canvas(), scale, background, None, |c| paint(c, None)),
+                    }
+                    let mut copy = sk::Paint::default();
+                    copy.set_blend_mode(sk::BlendMode::Src);
+                    layer.draw(surface.canvas(), (0, 0), sk::SamplingOptions::default(), Some(&copy));
+                    parts.is_some()
+                }
+                None => {
+                    renderer.draw(surface.canvas(), scale, background, |c| paint(c, None));
+                    false
+                }
+            };
+            self.context.flush_and_submit();
+            drop(surface);
+            Some(partial)
+        }
+
+        /// Solta a imagem guardada (a janela foi para o fundo: o iOS pede menos memória).
+        pub fn release_image(&mut self) {
+            self.layer = None;
+            self.context.free_gpu_resources();
+        }
+
+        /// Libera os recursos da GPU (a janela foi fechada).
+        pub fn abandon(&mut self) {
+            self.layer = None;
             self.context.abandon();
         }
     }

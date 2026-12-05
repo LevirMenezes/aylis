@@ -23,6 +23,8 @@ release-diagnostics = ["diagnostics", "aylis-d2d?/release-diagnostics"]
 cpu = ["dep:softbuffer", "dep:aylis-skia"]
 # Desktop: desenho na GPU com OpenGL (glutin).
 gpu = ["dep:glutin", "dep:glutin-winit", "dep:raw-window-handle", "aylis-skia/gl", "dep:wayland-sys"]
+# iOS: desenho na GPU com Metal (Skia sobre um `CAMetalLayer`). Fora do iOS não liga nada.
+metal = ["dep:aylis-skia", "aylis-skia/metal"]
 # Windows sem Skia: Direct2D + DirectWrite (já vêm no sistema). Executável bem menor;
 # use com `default-features = false` para tirar o Skia de vez.
 d2d = ["dep:aylis-d2d"]

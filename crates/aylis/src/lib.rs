@@ -969,7 +969,7 @@ fn renderer_for(choice: aylis_project::RenderChoice) -> aylis_platform_winit::Re
     use aylis_project::RenderChoice;
     match choice {
         RenderChoice::D2d if cfg!(feature = "d2d") && cfg!(windows) => Renderer::D2d,
-        RenderChoice::Gpu if cfg!(feature = "skia-gpu") => Renderer::Gpu,
+        RenderChoice::Gpu if cfg!(any(feature = "skia-gpu", feature = "skia-metal")) => Renderer::Gpu,
         RenderChoice::Cpu if cfg!(feature = "skia-cpu") => Renderer::Cpu,
         _ => Renderer::Auto,
     }

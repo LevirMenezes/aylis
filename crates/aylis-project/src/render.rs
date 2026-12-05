@@ -53,6 +53,16 @@ impl RenderChoice {
         }
     }
 
+    /// As features para a plataforma: no iOS a GPU é a do Metal (`skia-metal`; o iOS não tem
+    /// OpenGL no glutin), nas outras a do OpenGL.
+    pub fn features_on(self, platform: Platform) -> &'static [&'static str] {
+        match (platform, self) {
+            (Platform::Ios, RenderChoice::Auto) => &["skia-metal", "skia-cpu"],
+            (Platform::Ios, RenderChoice::Gpu) => &["skia-metal"],
+            _ => self.features(),
+        }
+    }
+
     /// O que esperar (medido no Windows: tamanho do executável, tempo de um quadro do
     /// DataGrid e memória do processo).
     pub fn summary(self) -> &'static str {

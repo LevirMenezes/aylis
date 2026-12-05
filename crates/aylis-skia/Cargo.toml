@@ -12,6 +12,8 @@ rust-version.workspace = true
 default = []
 # Desenho na GPU via OpenGL.
 gl = ["skia-safe/gl"]
+# Desenho na GPU via Metal (iOS).
+metal = ["skia-safe/metal", "skia-safe/ganesh"]
 
 [dependencies]
 aylis-core = { version = "0.16.1", path = "../aylis-core" }

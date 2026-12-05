@@ -855,7 +855,7 @@ pub fn render_block(project: &Project, crate_dir: &Path) -> String {
             choice.title(),
             platform.cfg(),
             source.spec("aylis"),
-            features_list(choice.features()),
+            features_list(choice.features_on(platform)),
         ));
     }
     out.push_str(RENDER_END);
