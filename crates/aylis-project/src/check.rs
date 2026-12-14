@@ -147,6 +147,13 @@ fn handlers_in(project: &Project, layouts: &[(&crate::FormEntry, serde_json::Val
             }
         }
         if let Some(text) = code.as_deref() {
+            // O `request_repaint` repinta todas as janelas, inteiras: no código de um form, quase
+            // sempre o certo é a janela dele ou só o controle (um relógio de 100 ms repintava
+            // outra janela parada 10 vezes por segundo, 12/12).
+            let repaints = if project.language == crate::Language::Rust { text.matches(".request_repaint()").count() } else { 0 };
+            if repaints > 0 {
+                out.push(Issue::warning(&entry.name, "", format!("o código chama request_repaint() {repaints} vez(es), que repinta todas as janelas do app inteiras: use ui.repaint_window(self.form.id) (só esta janela) ou ui.damage(id) (só o controle); o request_repaint fica para o que muda todas (tema, zoom)")));
+            }
             for handler in dead_handlers(project.language, text, &bound) {
                 out.push(Issue::warning(&entry.name, "", format!("o handler {handler} não é chamado por nenhum evento do form (código morto: ligue a um evento ou apague)")));
             }

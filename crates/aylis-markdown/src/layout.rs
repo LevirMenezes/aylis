@@ -26,6 +26,9 @@ pub struct Palette {
     pub code: CodeColors,
     /// O link comum pelo estilo `Markdown.link` do tema (sem ele, como sempre).
     pub link_look: SpanLook,
+    /// O link já aberto (`Markdown.link_visited`, por cima do `link`) e os endereços abertos.
+    pub link_visited_look: SpanLook,
+    pub visited: Vec<String>,
     /// Os esquemas de link que viram trecho com estilo (`mention` em `[Ana](mention:42)`), com
     /// o estilo de cada um (`Markdown.mention`).
     pub spans: Vec<(String, SpanLook)>,
@@ -107,6 +110,17 @@ impl SpanLook {
             weight: props.font_weight,
             italic: props.italic,
             size: props.font_size,
+        }
+    }
+
+    /// Este, com o que `top` define por cima.
+    pub fn overlay(&self, top: &SpanLook) -> SpanLook {
+        SpanLook {
+            text: top.text.or(self.text),
+            fill: top.fill.or(self.fill),
+            weight: top.weight.or(self.weight),
+            italic: top.italic.or(self.italic),
+            size: top.size.or(self.size),
         }
     }
 
@@ -297,6 +311,8 @@ impl Palette {
             editor: None,
             code: CodeColors::from_theme(theme),
             link_look: SpanLook::default(),
+            link_visited_look: SpanLook::default(),
+            visited: Vec::new(),
             spans: Vec::new(),
             options: CodeOptions::default(),
         }
@@ -1283,6 +1299,7 @@ impl Builder<'_> {
                     let span = link.as_deref().filter(|_| !self.in_preview).and_then(|l| self.pal.span_of(l)).map(|(_, look)| look.clone());
                     let look = match (&span, link) {
                         (Some(look), _) => Some(look.clone()),
+                        (None, Some(l)) if self.pal.visited.iter().any(|v| v == l) => Some(self.pal.link_look.overlay(&self.pal.link_visited_look)),
                         (None, Some(_)) => Some(self.pal.link_look.clone()),
                         _ => None,
                     };

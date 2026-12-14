@@ -210,8 +210,12 @@ impl App {
         let form = w.form;
         let mut p = self.ui.window_placement(form).unwrap_or_default();
         p.maximized = w.window.is_maximized();
-        p.full_screen = w.window.fullscreen().is_some();
-        if p.full_screen {
+        let full = w.window.fullscreen().is_some();
+        // Só a tela cheia do `window_state` do form fica guardada: a pedida por código
+        // (`WindowCommand::SetFullscreen`, um visualizador) reabria a janela comum em tela
+        // cheia, sem moldura e sem o Maximizar (12/12).
+        p.full_screen = full && self.enum_prop(form, "window_state") == "full_screen";
+        if full {
             // A posição de antes fica (se ainda não há, o canto do monitor: reabre nele).
             let monitor = w.window.current_monitor();
             let at = monitor.as_ref().map(|m| m.position());

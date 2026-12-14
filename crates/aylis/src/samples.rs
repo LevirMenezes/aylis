@@ -236,6 +236,22 @@ fn support(_ui: &mut Ui, _form: ComponentId) {}
 fn fill(ui: &mut Ui, id: ComponentId, class: &str) {
     use aylis_controls::*;
     match class {
+        // O inspetor de um botão (fora da vista, no form): as propriedades dele com os editores.
+        "PropertyInspector" => {
+            let form = ui.root_of(id);
+            let target = match ui.find_in(form, "btnDemoInspecionado") {
+                Some(target) => target,
+                None => {
+                    let target = ui.add(Button::new("Salvar"), form);
+                    let _ = ui.set_name(target, "btnDemoInspecionado");
+                    if let Some(cb) = ui.control_mut(target) {
+                        cb.set_visible(false);
+                    }
+                    target
+                }
+            };
+            let _ = ui.set_prop(id, "target", PropValue::Component(Some(target)));
+        }
         "ChatView" => {
             if let Some(chat) = ui.get_mut::<ChatView>(id) {
                 let message = |id: &str, author: &str, text: &str, time: &str, mine: bool| ChatMessage {

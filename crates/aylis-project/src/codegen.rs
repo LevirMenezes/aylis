@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::{Language, Project, file_stem_for};
+use crate::{Language, Project, ProjectKind, file_stem_for};
 
 const BEGIN: &str = "aylis-ide:register-begin";
 const END: &str = "aylis-ide:register-end";
@@ -821,10 +821,7 @@ fn cargo_toml(project: &Project) -> String {
     let source = aylis_source(project, &crate_dir);
     format!(
         "[package]\nname = \"{package}\"\nversion = \"{version}\"\nedition = \"2024\"\npublish = false\n\n\
-         # lib: o aplicativo (forms, handlers, entradas do Android e da web).\n\
-         # bin: o executável do desktop (e do iOS).\n\
-         [lib]\npath = \"src/lib.rs\"\n\n\
-         [[bin]]\nname = \"{package}\"\npath = \"src/main.rs\"\n\n\
+         {targets}\
          # De onde vem o aylis: a chave `sdk` do projeto (o crates.io, ou uma pasta). As features\n\
          # (dados, mídia...) são as que os forms usam; a IDE atualiza a lista a cada \"Gerar código\".\n\
          [dependencies]\naylis = {{ {aylis}, default-features = false, features = {features} }}\n\n\
@@ -835,6 +832,7 @@ fn cargo_toml(project: &Project) -> String {
          # Embute forms, temas e assets no executável (e o ícone no .exe do Windows).\n\
          [build-dependencies]\naylis-build = {{ {build} }}\n\n{profile}{render}",
         version = project.version(),
+        targets = cargo_targets(project, &package),
         aylis = source.spec("aylis"),
         build = source.spec("aylis-build"),
         features = features_list(&aylis_features(project)),
@@ -843,6 +841,31 @@ fn cargo_toml(project: &Project) -> String {
         profile = if source.outside() { DEV_PROFILE } else { "" },
         render = render_block(project, &crate_dir),
     )
+}
+
+/// As seções `[lib]` e `[[bin]]` do `Cargo.toml` pelo tipo do projeto: a biblioteca é um
+/// `cdylib` (a DLL que o hospedeiro carrega) sem executável; os outros têm a biblioteca do app e
+/// o executável.
+fn cargo_targets(project: &Project, package: &str) -> String {
+    match project.kind {
+        ProjectKind::Library => "# A biblioteca: cdylib (a DLL, .so ou .dylib que o programa hospedeiro carrega) e rlib\n\
+             # (os testes e outros crates em Rust).\n\
+             [lib]\npath = \"src/lib.rs\"\ncrate-type = [\"cdylib\", \"rlib\"]\n\n"
+            .to_string(),
+        ProjectKind::Console | ProjectKind::Service => format!(
+            "# lib: o programa (DataModules e handlers).\n\
+             # bin: o executável de console{}.\n\
+             [lib]\npath = \"src/lib.rs\"\n\n\
+             [[bin]]\nname = \"{package}\"\npath = \"src/main.rs\"\n\n",
+            if project.kind == ProjectKind::Service { " (o serviço)" } else { "" }
+        ),
+        ProjectKind::App => format!(
+            "# lib: o aplicativo (forms, handlers, entradas do Android e da web).\n\
+             # bin: o executável do desktop (e do iOS).\n\
+             [lib]\npath = \"src/lib.rs\"\n\n\
+             [[bin]]\nname = \"{package}\"\npath = \"src/main.rs\"\n\n"
+        ),
+    }
 }
 
 /// O Aylis e as outras dependências otimizados no modo de depuração (a tela acompanha o
@@ -1485,6 +1508,71 @@ const BUILD_RS: &str = "//! Embute o projeto (forms, temas, assets) no executáv
                         fn main() {\n    aylis_build::project();\n}\n";
 
 fn lib_rs(project: &Project) -> String {
+    match project.kind {
+        ProjectKind::App => app_lib_rs(project),
+        ProjectKind::Console | ProjectKind::Service => console_lib_rs(project),
+        ProjectKind::Library => library_lib_rs(project),
+    }
+}
+
+/// O `lib.rs` do console e do serviço: o `app()` sem as entradas do Android e da web (não há
+/// janela).
+fn console_lib_rs(project: &Project) -> String {
+    format!(
+        "//! {name}: o programa. Criado pela IDE do Aylis (o código é seu; o que a IDE refaz fica\n\
+         //! em `generated/`).\n\n\
+         /// O que a IDE gera: as structs dos DataModules, o acesso tipado e o registro (e os\n\
+         /// arquivos deles, em `src/forms/`).\n\
+         #[rustfmt::skip]\n\
+         #[path = \"../generated/mod.rs\"]\n\
+         pub mod generated;\n\n\
+         /// Cria o programa: idioma, assets e os DataModules marcados como \"criar no início\",\n\
+         /// com os handlers registrados. Sem janela: o `main` roda pelo {runner}.\n\
+         pub fn app() -> Result<aylis::Application, aylis::Error> {{\n    \
+         let mut app = aylis::Application::bundled(aylis::include_project!())?;\n    \
+         generated::register(&mut app.ui);\n    \
+         Ok(app)\n}}\n",
+        name = project.name,
+        runner = if project.kind == ProjectKind::Service { "`aylis::service::run`" } else { "`run_console`" },
+    )
+}
+
+/// O `lib.rs` da biblioteca: o `app()` e uma função exportada de exemplo (o esqueleto), que
+/// mostra o form principal. As outras funções exportadas são do usuário.
+fn library_lib_rs(project: &Project) -> String {
+    format!(
+        "//! {name}: a biblioteca (DLL). Criada pela IDE do Aylis (o código é seu; o que a IDE refaz\n\
+         //! fica em `generated/`).\n\
+         //!\n\
+         //! As funções com `#[unsafe(no_mangle)] pub extern \"C\"` são as que o programa hospedeiro\n\
+         //! chama pelo nome (C, C#, Pascal, Python...). Erros e pânicos não atravessam a fronteira:\n\
+         //! o `aylis::library::call` devolve 0 (certo) ou 1 (erro, com a mensagem no\n\
+         //! `aylis::library::last_error`).\n\n\
+         /// O que a IDE gera: as structs dos forms, o acesso tipado e o registro.\n\
+         #[rustfmt::skip]\n\
+         #[path = \"../generated/mod.rs\"]\n\
+         pub mod generated;\n\n\
+         /// Cria o aplicativo dos forms da biblioteca (tema, idioma, assets, os forms marcados como\n\
+         /// \"criar no início\"), com os handlers registrados.\n\
+         pub fn app() -> Result<aylis::Application, aylis::Error> {{\n    \
+         let mut app = aylis::Application::bundled(aylis::include_project!())?;\n    \
+         generated::register(&mut app.ui);\n    \
+         Ok(app)\n}}\n\n\
+         /// Mostra o form principal e espera ele fechar. Devolve 0, ou 1 com erro. O Executar da\n\
+         /// IDE chama esta (Projeto → Opções: a função e o programa hospedeiro).\n\
+         #[unsafe(no_mangle)]\n\
+         pub extern \"C\" fn {entry}() -> i32 {{\n    \
+         aylis::library::call(|| app()?.run())\n}}\n\n\
+         /// A mensagem do último erro (UTF-8, terminada em zero; vale até a próxima chamada).\n\
+         #[unsafe(no_mangle)]\n\
+         pub extern \"C\" fn last_error() -> *const std::ffi::c_char {{\n    \
+         aylis::library::last_error()\n}}\n",
+        name = project.name,
+        entry = crate::LIBRARY_ENTRY,
+    )
+}
+
+fn app_lib_rs(project: &Project) -> String {
     format!(
         "//! {name}: o aplicativo. Criado pela IDE do Aylis (o código é seu; o que a IDE refaz fica\n\
          //! em `generated/`).\n\n\
@@ -1564,6 +1652,31 @@ fn sync_background(dir: &Path, classes: &[String]) -> Result<Vec<PathBuf>, Strin
 }
 
 fn main_rs(project: &Project) -> String {
+    match project.kind {
+        ProjectKind::Console => format!(
+            "//! {name}: o ponto de entrada do console. Gerado pela IDE do Aylis (pode editar).\n\n\
+             /// Roda os DataModules sem janela até não haver mais o que fazer (nenhum `Timer`\n\
+             /// ligado, nada agendado) ou até um handler chamar `ui.request_close()`.\n\
+             fn main() -> Result<(), aylis::Error> {{\n    \
+             {package}::app()?.run_console()\n}}\n",
+            name = project.name,
+            package = project.lib_name()
+        ),
+        ProjectKind::Service => format!(
+            "//! {name}: o ponto de entrada do serviço. Gerado pela IDE do Aylis (pode editar).\n\n\
+             /// Pelo Executar da IDE (ou no terminal), roda como console: Ctrl+C para (o `on_stop`).\n\
+             /// Com `--install` registra o serviço no sistema e com `--uninstall` tira; o sistema o\n\
+             /// inicia com `--service`.\n\
+             fn main() -> Result<(), aylis::Error> {{\n    \
+             aylis::service::run({package}::app)\n}}\n",
+            name = project.name,
+            package = project.lib_name()
+        ),
+        _ => app_main_rs(project),
+    }
+}
+
+fn app_main_rs(project: &Project) -> String {
     format!(
         "//! {name}: o ponto de entrada do desktop. Gerado pela IDE do Aylis (pode editar).\n\
          // Sem console no Windows quando publicado (em desenvolvimento, a saída vai para a IDE).\n\
@@ -1596,7 +1709,8 @@ fn rust_project(project: &Project, forms: &[(String, String, Vec<String>)], clas
     // O `src/main.rs` só num crate que o usa: o `Cargo.toml` nasce agora, ou cita o arquivo, ou
     // não diz os binários (e o cargo pega o `src/main.rs`). Num crate só de biblioteca (com
     // `autobins = false`, ou com os `[[bin]]` noutros arquivos), não (G13 do Tabernáculo).
-    let wants_main = read(&cargo).is_none_or(|c| c.contains("src/main.rs") || (!c.contains("[[bin]]") && !c.contains("autobins = false")));
+    // A biblioteca (`cdylib`) não tem executável.
+    let wants_main = project.kind != ProjectKind::Library && read(&cargo).is_none_or(|c| c.contains("src/main.rs") || (!c.contains("[[bin]]") && !c.contains("autobins = false")));
     let main_path = main.clone();
     let files: [(PathBuf, fn(&Project) -> String); 4] =
         [(cargo, cargo_toml), (dir.join("build.rs"), |_| BUILD_RS.to_string()), (lib, lib_rs), (main, main_rs)];
@@ -1772,6 +1886,40 @@ pub fn local_shell(project: &Project, backend: &[String]) -> Result<PathBuf, Str
     )?;
     // `{:?}` escreve cada parte como literal de texto do Rust (aspas e barras escapadas).
     let command: Vec<String> = backend.iter().map(|a| format!("{a:?}")).collect();
+    // Console e serviço: sem janela, no subsistema de console (o terminal mostra o que o
+    // programa escreve), com o backend preso ao programa.
+    if project.kind.is_console() {
+        let body = if project.kind == ProjectKind::Service {
+            "/// O programa (o `--install` e o `--uninstall` só leem o projeto: o backend sobe ao servir).\n\
+             fn app() -> Result<aylis::Application, aylis::Error> {\n    \
+             aylis::Application::bundled(aylis::include_project!())\n}\n\n\
+             fn main() -> Result<(), aylis::Error> {\n    \
+             aylis::service::run_remote(app, BACKEND)\n}\n"
+                .to_string()
+        } else {
+            "fn main() -> Result<(), aylis::Error> {\n    \
+             let mut app = aylis::Application::bundled(aylis::include_project!())?;\n    \
+             let exe = std::env::current_exe()?;\n    \
+             let dir = exe.parent().unwrap_or(std::path::Path::new(\".\"));\n    \
+             aylis::attach_backend(&mut app.ui, BACKEND, dir)?;\n    \
+             app.run_console()\n}\n"
+                .to_string()
+        };
+        write(
+            &shell.join("src/main.rs"),
+            &format!(
+                "//! {name}: o programa sem janela ({kind}), com o projeto embutido, e o código ({language})\n\
+                 //! noutro processo, ao lado. Gerado pelo aylis.\n\n\
+                 /// O backend: o programa e os argumentos, relativos à pasta do executável.\n\
+                 const BACKEND: &[&str] = &[{command}];\n\n{body}",
+                name = project.name,
+                kind = project.kind.title().to_lowercase(),
+                language = project.language.name(),
+                command = command.join(", "),
+            ),
+        )?;
+        return Ok(shell);
+    }
     write(
         &shell.join("src/main.rs"),
         &format!(

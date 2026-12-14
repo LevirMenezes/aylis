@@ -334,5 +334,17 @@
   "mixer desligado": "混音器已关闭",
   "ligue o player da Playlist": "请连接 Playlist 的播放器",
   "a lista não tem a faixa {0}": "列表中没有第 {0} 首",
-  "o player da Playlist tem de ser um MediaPlayer ou um VideoPlayer": "Playlist 的播放器必须是 MediaPlayer 或 VideoPlayer"
+  "o player da Playlist tem de ser um MediaPlayer ou um VideoPlayer": "Playlist 的播放器必须是 MediaPlayer 或 VideoPlayer",
+  "Animação": "动画",
+  "Aparência": "外观",
+  "Comportamento": "行为",
+  "Cursor de texto": "文本光标",
+  "Dados": "数据",
+  "Fonte": "字体",
+  "Identidade": "标识",
+  "Layout": "布局",
+  "Outros": "其他",
+  "Pesquisa": "查找",
+  "Teclado": "键盘",
+  "Texto": "文本"
 }

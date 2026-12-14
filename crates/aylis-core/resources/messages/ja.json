@@ -334,5 +334,17 @@
   "mixer desligado": "ミキサーはオフです",
   "ligue o player da Playlist": "Playlist のプレーヤーを接続してください",
   "a lista não tem a faixa {0}": "リストにトラック {0} はありません",
-  "o player da Playlist tem de ser um MediaPlayer ou um VideoPlayer": "Playlist のプレーヤーは MediaPlayer か VideoPlayer にしてください"
+  "o player da Playlist tem de ser um MediaPlayer ou um VideoPlayer": "Playlist のプレーヤーは MediaPlayer か VideoPlayer にしてください",
+  "Animação": "アニメーション",
+  "Aparência": "外観",
+  "Comportamento": "動作",
+  "Cursor de texto": "テキストカーソル",
+  "Dados": "データ",
+  "Fonte": "フォント",
+  "Identidade": "識別",
+  "Layout": "レイアウト",
+  "Outros": "その他",
+  "Pesquisa": "検索",
+  "Teclado": "キーボード",
+  "Texto": "テキスト"
 }

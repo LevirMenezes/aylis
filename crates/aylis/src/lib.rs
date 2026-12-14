@@ -21,6 +21,7 @@
 //! | [`project`] | projetos (`.aylisproj`), geração de código |
 //! | [`platform`] | janelas (desktop, celular, navegador) |
 //! | [`headless`] | o modo sem plataforma: testes e fotos sem janela (clicar, digitar, avançar o relógio, PNG) |
+//! | [`console`], [`service`], [`library`] | os projetos sem janela (console, serviço do sistema) e a biblioteca (DLL) |
 //!
 //! O jeito mais simples de começar é um projeto criado pela IDE. O código gerado é:
 //!
@@ -150,12 +151,12 @@ pub mod prelude {
         PaintTool, PAIRED_DEVICE, PALETTE_SELECTION, PaletteSelection, Panel, Parallax, parse_events,
         parse_filter, parse_hex, parse_shortcut, parse_time, PERMISSION_ANSWER, PERMISSION_REASON,
         PERMISSION_RESULT, PermissionAnswer, PermissionResult, Permissions, Phone, Picture, Pipe, PointStyle,
-        Popover, PopoverPlacement, PopupEdit, PopupMenu, Port, Presence, ProgressBar, ProgressCircle, project,
+        Popover, PopoverPlacement, PopupEdit, PopupMenu, PropertyInspector, Port, Presence, ProgressBar, ProgressCircle, project,
         prompt, ProximitySensor, Pump, PUSH_BUTTON, PushButtons, PushNotifications, PushTrigger, quasar,
         RadioButton, RadioGroup, RangeSlider, Rating, RecordButton, recorder, Recording, RECORDING_EXTENSION,
         Rectangle, recycler, register, RenderSettings, RICH_EDITOR_TOOLBAR, RichBlock, RichBlockKind,
         RichEditor, RichFormat, Ringtone, RowSource, SaveDialog, Screen, ScreenItem, ScreenLayout, scroll_bar,
-        ScrollAlign, ScrollBarMode, ScrollBox, search, SeekBar, SegmentedControl, SelectionMode, SelectorSwitch, Series,
+        ScrollAlign, ScrollBarMode, ScrollBox, search, SeekBar, SegmentedControl, SelectionMode, SelectorSwitch, Series, ServiceEvents,
         SeriesFill, SeriesKind, set_dialog_icon, set_prompt_required, SevenSegment, ShadowEditor, shapes,
         SHARED_CONTENT, SharedContent, show_message, SideSheet, SignalLight, SignalState, Silo, Sizer,
         SkeletonLoader, SlideItem, SmoothScroll, SnackAction, Snackbar, snackbar, SpeedDial, SpinnerKind,
@@ -305,6 +306,7 @@ pub mod classes {
         FrameTimer: aylis_controls::FrameTimer => "System",
         DragImage: aylis_controls::DragImage => "System",
         ApplicationEvents: aylis_controls::ApplicationEvents => "System",
+        ServiceEvents: aylis_controls::ServiceEvents => "System",
         EventInterceptor: aylis_controls::EventInterceptor => "System",
         RenderSettings: aylis_controls::RenderSettings => "System",
         WindowSettings: aylis_controls::WindowSettings => "System",
@@ -347,6 +349,7 @@ pub mod classes {
         SegmentedControl: aylis_controls::SegmentedControl => "Standard",
         ActivityIndicator: aylis_controls::ActivityIndicator => "Additional",
         Breadcrumb: aylis_controls::Breadcrumb => "Additional",
+        PropertyInspector: aylis_controls::PropertyInspector => "Additional",
         HotkeyEdit: aylis_controls::HotkeyEdit => "Additional",
         DirectionPad: aylis_controls::DirectionPad => "Additional",
         Joystick: aylis_controls::Joystick => "Additional",
@@ -527,6 +530,14 @@ pub mod samples;
 /// O modo sem plataforma (testes e fotos sem janela).
 #[cfg(not(target_arch = "wasm32"))]
 pub mod headless;
+/// Os projetos de console: o laço sem janela (`Application::run_console`).
+#[cfg(not(target_arch = "wasm32"))]
+pub mod console;
+/// Os projetos de serviço: o ciclo do serviço do sistema (`aylis::service::run`).
+#[cfg(not(target_arch = "wasm32"))]
+pub mod service;
+/// Os projetos de biblioteca (DLL): as funções exportadas sem erro nem pânico atravessando.
+pub mod library;
 
 mod time_zone;
 
@@ -562,7 +573,7 @@ mod backend;
 #[cfg(feature = "remote")]
 pub use backend::connect_backend;
 #[cfg(all(feature = "remote", not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))))]
-pub use backend::{BackendProcess, spawn_backend};
+pub use backend::{BackendProcess, attach_backend, spawn_backend};
 #[cfg(all(target_arch = "wasm32", feature = "remote"))]
 mod web_remote;
 #[cfg(all(target_arch = "wasm32", feature = "remote"))]

@@ -199,6 +199,42 @@ fn edit_clear_button_reacts_to_the_mouse() {
     assert_eq!(ui.control(e).unwrap().cursor(), CursorShape::Text, "volta ao sair do campo");
 }
 
+/// A cor da linha de baixo do `Edit` com foco no visual Windows 11: o `primary`, o token
+/// `field_bottom_focus` do tema ou a `accent_color` do controle.
+#[test]
+fn the_focused_edit_underline_follows_the_accent_and_the_theme() {
+    use aylis_core::pages::{Op, RecordingCanvas};
+    fn underline(theme: &aylis_core::Theme, accent: Option<&str>) -> Color {
+        let (mut ui, f) = setup();
+        ui.set_theme(theme.clone());
+        let e = ui.create("Edit", Some(f)).unwrap();
+        place(&mut ui, e, 10.0, 10.0, 200.0, 32.0);
+        if let Some(a) = accent {
+            ui.set_prop(e, "accent_color", a).unwrap();
+        }
+        ui.set_focus(e);
+        ui.layout();
+        let mut canvas = RecordingCanvas::new(None);
+        ui.request_repaint();
+        ui.paint(f, &mut canvas);
+        canvas
+            .ops
+            .iter()
+            .rev()
+            .find_map(|op| match op {
+                Op::FillRect { rect, color, .. } if (rect.height - 2.0).abs() < 0.01 && (rect.bottom() - 42.0).abs() < 0.5 => Some(*color),
+                _ => None,
+            })
+            .expect("a linha de 2 px embaixo do campo")
+    }
+    let base = aylis_core::themes::builtin("Windows 11 Dark").unwrap().clone();
+    assert_eq!(underline(&base, None), base.color("primary"), "sem nada: o primary");
+    let mut themed = base.clone();
+    themed.colors.insert("field_bottom_focus".into(), Color::rgba(1, 2, 3, 255));
+    assert_eq!(underline(&themed, None), Color::rgba(1, 2, 3, 255), "o token do tema");
+    assert_eq!(underline(&themed, Some("#FF0000")), Color::rgba(255, 0, 0, 255), "a cor do controle vence");
+}
+
 #[test]
 fn segmented_control_and_breadcrumb() {
     let (mut ui, f) = setup();

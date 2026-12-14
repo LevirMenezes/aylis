@@ -1241,7 +1241,11 @@ fn generator(language: Language, m: &Model) -> Out {
 /// registro importa da subpasta, e os fontes de antes vão uma vez para ela); no Python de
 /// subpasta, o acesso tipado vem do pacote de cima (`from ..components`) (09/12).
 /// 41: `Gauge.decimals`, `Stepper.linear` e o `x`/`y` do `Joystick` só de leitura (10/12).
-const GENERATOR_VERSION: u32 = 41;
+/// 42: o `Gamepad` lê joysticks (`pressed_buttons`, `axis_count`, o método `axis`) (11/12).
+/// 43: os tipos de projeto (`kind`): console, serviço e biblioteca, com o `Cargo.toml`, o
+/// `lib.rs` e o `main.rs` de cada um; o `ServiceEvents` no catálogo (11/12).
+/// 45: `Markdown.visited_links` e `WebView.scripts` (12/12).
+const GENERATOR_VERSION: u32 = 45;
 
 /// Entre os pedaços de um arquivo (os laços do gerador), nos arquivos das linguagens que juntam.
 const SEP: &str = "\u{1e}\n";
@@ -4447,6 +4451,14 @@ pub(crate) fn typed_call(language: Language, func: &str, form: &str, ev: &str, s
         (Language::CSharp | Language::Java, Some("Form")) => format!("Components.{form}"),
         (Language::Go, Some("Form")) => format!("{form}.aylisForm"),
         (Language::Pascal, Some("Form")) => "TForm(Sender)".into(),
+        // A raiz que não é Form (o `on_create` do DataModule, o que o console usa): não é campo
+        // do form, então o componente sai do próprio evento, já com a classe dele.
+        (Language::Python, Some(c @ "DataModule")) => format!("{c}(aylis, {ev}[\"sender\"][\"id\"], {ev}[\"sender\"][\"name\"])"),
+        (Language::TypeScript, Some(c @ "DataModule")) => format!("new components.{c}(aylis, {ev}.sender.id, {ev}.sender.name)"),
+        (Language::CSharp, Some(c @ "DataModule")) => format!("new AylisUi.{c}(aylis, {ev}.SenderId, {ev}.SenderName)"),
+        (Language::Java, Some(c @ "DataModule")) => format!("new Components.{c}(aylis, ((Number) {ev}.sender().get(\"id\")).longValue(), String.valueOf({ev}.sender().get(\"name\")))"),
+        (Language::Go, Some(c @ "DataModule")) => format!("aylis{c}{{aylis.Component{{App: app, ID: int64({ev}.Sender.ID), Name: {ev}.Sender.Name}}}}"),
+        (Language::Cpp, Some(c @ "DataModule")) => format!("{c}(aylis::Component(&app, {ev}.sender_id, {ev}.sender_name))"),
         (Language::Python, Some(c)) => format!("{form}.sender_as_{}({ev})", snake(c)),
         (Language::Python, None) => format!("AylisComponent(aylis, {ev}[\"sender\"][\"id\"], {ev}[\"sender\"][\"name\"])"),
         (Language::TypeScript, Some(c)) => format!("components.{form}.senderAs{c}({ev})!"),

@@ -215,6 +215,8 @@ mod win32;
 // Um form em vários monitores (uma janela por monitor).
 mod span;
 mod services;
+/// O pedido de parar e o serviço do sistema, para os programas sem janela (console e serviço).
+pub mod service;
 pub use services::{install_offscreen_service, install_text_service};
 use services::*;
 mod window_commands;

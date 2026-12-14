@@ -89,6 +89,7 @@ pub const CLASSES: &[(&str, &str)] = &[
     ("FrameTimer", ""),
     ("DragImage", ""),
     ("ApplicationEvents", ""),
+    ("ServiceEvents", ""),
     ("EventInterceptor", ""),
     ("RenderSettings", ""),
     ("WindowSettings", ""),
@@ -133,6 +134,7 @@ pub const CLASSES: &[(&str, &str)] = &[
     ("SegmentedControl", ""),
     ("ActivityIndicator", ""),
     ("Breadcrumb", ""),
+    ("PropertyInspector", ""),
     ("HotkeyEdit", ""),
     ("DirectionPad", ""),
     ("Joystick", ""),
@@ -344,6 +346,8 @@ pub const CLASS_PLATFORMS: &[(&str, &[Platform])] = {
         ("McpTool", &[Windows, MacOs, Linux]),
         ("McpResource", &[Windows, MacOs, Linux]),
         ("McpPrompt", &[Windows, MacOs, Linux]),
+        // O ciclo de serviço do sistema (o serviço do Windows, o systemd, o launchd).
+        ("ServiceEvents", &[Windows, MacOs, Linux]),
     ]
 };
 
@@ -845,18 +849,26 @@ pub fn find_project(dir: &Path) -> Option<PathBuf> {
 /// crate: os programas, os testes e os exemplos. Nunca o `rustc-link-arg` geral, que iria
 /// também para a biblioteca e para o `cdylib`. O cargo recusa o `-tests` e o `-examples` num
 /// pacote sem esse tipo de alvo, então eles só vão quando a pasta do crate tem testes
-/// (`tests/` ou `[[test]]`) ou exemplos (`examples/` ou `[[example]]`).
+/// (`tests/` ou `[[test]]`) ou exemplos (`examples/` ou `[[example]]`). O projeto de biblioteca
+/// (`cdylib` sem programa) leva o `.res` na própria DLL (o `rustc-cdylib-link-arg`): o cargo
+/// recusa o `-bins` sem programa.
 pub fn res_link_lines(res: &Path, crate_dir: &Path) -> Vec<String> {
     let manifest = std::fs::read_to_string(crate_dir.join("Cargo.toml")).unwrap_or_default();
     let has = |dir: &str, table: &str| crate_dir.join(dir).is_dir() || manifest.contains(table);
-    let mut kinds = vec!["bins"];
+    let library_only = manifest.contains("\"cdylib\"") && !crate_dir.join("src/main.rs").is_file() && !has("src/bin", "[[bin]]");
+    let mut lines = Vec::new();
+    if library_only {
+        lines.push(format!("cargo:rustc-cdylib-link-arg={}", res.display()));
+    } else {
+        lines.push(format!("cargo:rustc-link-arg-bins={}", res.display()));
+    }
     if has("tests", "[[test]]") {
-        kinds.push("tests");
+        lines.push(format!("cargo:rustc-link-arg-tests={}", res.display()));
     }
     if has("examples", "[[example]]") {
-        kinds.push("examples");
+        lines.push(format!("cargo:rustc-link-arg-examples={}", res.display()));
     }
-    kinds.iter().map(|kind| format!("cargo:rustc-link-arg-{kind}={}", res.display())).collect()
+    lines
 }
 
 /// A versão do pacote de um `Cargo.toml` pelo `cargo metadata` (o `version.workspace = true` já

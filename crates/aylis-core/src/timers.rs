@@ -483,6 +483,32 @@ impl Ui {
         !opened.is_empty()
     }
 
+    /// Nada mais pode acontecer sem a entrada do usuário: nenhum timer ligado, nenhum
+    /// `set_timeout`, nada na fila do `post` nem evento esperando, e nenhum
+    /// [`Poster`](crate::Poster) vivo fora do `Ui` (uma thread, um provedor de rede, o
+    /// `aylis::background` que ainda pode postar). O laço sem janela do console termina assim,
+    /// como o Node.js quando não há mais nada agendado.
+    pub fn is_idle(&self) -> bool {
+        self.is_idle_besides(0)
+    }
+
+    /// Como o [`is_idle`](Self::is_idle), sem contar `posters` [`Poster`](crate::Poster)s que se
+    /// sabe que só leem (a thread que lê um backend em outro processo: quem diz se ele ainda
+    /// trabalha é ele, pelo `ping`).
+    pub fn is_idle_besides(&self, posters: usize) -> bool {
+        self.timers.is_empty()
+            && self.timeouts.is_empty()
+            && !self.has_pending_events()
+            && self.posted.is_empty()
+            && std::sync::Arc::strong_count(&self.posted) <= 1 + posters
+    }
+
+    /// Quando o próximo timer ou `set_timeout` vence (em [`Ui::time`]), para o laço sem janela
+    /// dormir até lá.
+    pub fn next_timer_due(&self) -> Option<f64> {
+        self.timers.iter().map(|t| t.next).filter(|n| n.is_finite()).chain(self.timeouts.iter().map(|t| t.due)).reduce(f64::min)
+    }
+
     /// Próximo horário de um timer ou de um toque longo.
     pub(crate) fn timers_wake(&self) -> Option<f64> {
         let timer = self.timers.iter().map(|t| t.next).filter(|n| n.is_finite()).chain(self.timeouts.iter().map(|t| t.due)).reduce(f64::min);

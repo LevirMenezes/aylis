@@ -908,7 +908,12 @@ impl aylis_core::Timed for LockScreen {
 /// `x`, `y`, `lb`, `rb`, `lt`, `rt`, `back`, `start`, `l3`, `r3`, `up`, `down`, `left`,
 /// `right`, `guide`; no PlayStation, `a` = ✕); `on_change`, os analógicos mexeram;
 /// `on_connect`/`on_disconnect` (`device_name`, o nome do controle). Métodos:
-/// `pressed(nome)` e `rumble(força, ms)`.
+/// `pressed(nome)`, `rumble(força, ms)` e `axis(n)`.
+///
+/// Um joystick, um volante, uma pedaleira ou um painel de botões (o que não é um controle
+/// padrão) também serve: os botões que não têm nome chegam como `button_1`, `button_2`... nos
+/// mesmos eventos, e os eixos pelo `axis(n)` (de 1 a `axis_count`, de -1 a 1). O
+/// `pressed_buttons` lista os apertados agora (`a;button_3`).
 ///
 /// | Plataforma | O que tem |
 /// |---|---|
@@ -925,6 +930,8 @@ pub struct Gamepad {
     pub dead_zone: f32,
     state: Option<aylis_core::platform::GamepadState>,
     axes: [f32; 6],
+    /// Os eixos fora do controle padrão (o joystick), com a zona morta.
+    other_axes: Vec<f32>,
     count: u32,
     /// O nome do controle que acabou de sair: o `device_name` durante o `on_disconnect`.
     departed: Option<String>,
@@ -934,7 +941,7 @@ pub struct Gamepad {
 
 impl Default for Gamepad {
     fn default() -> Self {
-        Self { index: 0, active: true, dead_zone: 0.15, state: None, axes: [0.0; 6], count: 0, departed: None, no_service: false }
+        Self { index: 0, active: true, dead_zone: 0.15, state: None, axes: [0.0; 6], other_axes: Vec::new(), count: 0, departed: None, no_service: false }
     }
 }
 
@@ -979,9 +986,23 @@ impl Gamepad {
     pub fn right_trigger(&self) -> f64 {
         f64::from(self.axes[5])
     }
-    /// O botão está apertado agora (pelo nome, como em `on_button_down`).
+    /// O botão está apertado agora (pelo nome, como em `on_button_down`; `button_3` num
+    /// joystick).
     pub fn pressed(&self, button: &str) -> bool {
         self.state.as_ref().is_some_and(|s| s.pressed(button))
+    }
+    /// Os botões apertados agora, separados por `;` (`a;button_3`).
+    pub fn pressed_buttons(&self) -> String {
+        self.state.as_ref().map(|s| s.pressed_names().join(";")).unwrap_or_default()
+    }
+    /// Quantos eixos fora do controle padrão o aparelho tem (o joystick, o volante).
+    pub fn axis_count(&self) -> u32 {
+        self.other_axes.len() as u32
+    }
+    /// O eixo `n` (de 1 em diante) fora do controle padrão, de -1 a 1 com a zona morta; 0
+    /// se não há.
+    pub fn axis(&self, n: u32) -> f64 {
+        n.checked_sub(1).and_then(|i| self.other_axes.get(i as usize)).map_or(0.0, |v| f64::from(*v))
     }
     /// Vibra o controle (força de 0 a 1); `false` se ele não vibra.
     pub fn rumble(&self, ui: &mut Ui, strength: f32, ms: u32) -> bool {
@@ -1021,14 +1042,25 @@ impl Gamepad {
                 ctx.fire("on_button_up", EventArgs::Value((*name).into()));
             }
         }
+        // Os botões fora do controle padrão (o joystick): `button_<número>`.
+        let (old_other, new_other) = (before.as_ref().map(|s| s.other_buttons.clone()).unwrap_or_default(), self.state.as_ref().map(|s| s.other_buttons.clone()).unwrap_or_default());
+        for &n in new_other.iter().filter(|n| !old_other.contains(n)) {
+            ctx.fire("on_button_down", EventArgs::Value(aylis_core::platform::other_button_name(n).into()));
+        }
+        for &n in old_other.iter().filter(|n| !new_other.contains(n)) {
+            ctx.fire("on_button_up", EventArgs::Value(aylis_core::platform::other_button_name(n).into()));
+        }
         let raw = self.state.as_ref().map_or([0.0; 6], |s| s.axes);
         let zone = self.dead_zone.clamp(0.0, 0.95);
         let (lx, ly) = dead(raw[0], raw[1], zone);
         let (rx, ry) = dead(raw[2], raw[3], zone);
         let trigger = |t: f32| if t <= zone / 2.0 { 0.0 } else { t.min(1.0) };
         let axes = [lx, ly, rx, ry, trigger(raw[4]), trigger(raw[5])];
-        if axes.iter().zip(self.axes.iter()).any(|(a, b)| (a - b).abs() > 1e-3) {
+        let other: Vec<f32> = self.state.as_ref().map(|s| s.other_axes.iter().map(|&v| if v.abs() <= zone { 0.0 } else { v.clamp(-1.0, 1.0) }).collect()).unwrap_or_default();
+        let other_moved = other.len() != self.other_axes.len() || other.iter().zip(self.other_axes.iter()).any(|(a, b)| (a - b).abs() > 1e-3);
+        if axes.iter().zip(self.axes.iter()).any(|(a, b)| (a - b).abs() > 1e-3) || other_moved {
             self.axes = axes;
+            self.other_axes = other;
             ctx.fire("on_change", EventArgs::None);
         }
     }
@@ -1054,7 +1086,8 @@ impl Component for Gamepad {
         events: on_button_down: String, on_button_up: String, on_change: (), on_connect: (), on_disconnect: ();
         computed: connected: bool => connected / set_b, device_name: String => device_name / set_s, count: u32 => count / set_u,
             left_x: f64 => left_x / set_f, left_y: f64 => left_y / set_f, right_x: f64 => right_x / set_f,
-            right_y: f64 => right_y / set_f, left_trigger: f64 => left_trigger / set_f, right_trigger: f64 => right_trigger / set_f
+            right_y: f64 => right_y / set_f, left_trigger: f64 => left_trigger / set_f, right_trigger: f64 => right_trigger / set_f,
+            pressed_buttons: String => pressed_buttons / set_s, axis_count: u32 => axis_count / set_u
     }
 
     // A cada quadro (60 por segundo) enquanto `active` e com um controle; sem controle,
@@ -1064,6 +1097,7 @@ impl Component for Gamepad {
         const METHODS: &[MethodInfo] = &[
             MethodInfo::new("pressed", &[PropKind::String], Some(PropKind::Bool)).params(&["button"]),
             MethodInfo::new("rumble", &[PropKind::Float, PropKind::Int], Some(PropKind::Bool)).params(&["strength", "ms"]),
+            MethodInfo::new("axis", &[PropKind::Int], Some(PropKind::Float)).params(&["n"]),
         ];
         METHODS
     }
@@ -1078,6 +1112,10 @@ impl Component for Gamepad {
                 let strength = args.first().and_then(|v| v.to_f64().ok()).unwrap_or(1.0) as f32;
                 let ms = args.get(1).and_then(|v| v.to_i64().ok()).unwrap_or(200).clamp(1, 10_000) as u32;
                 Ok(PropValue::Bool(self.rumble(ctx.ui, strength, ms)))
+            }
+            "axis" => {
+                let n = args.first().and_then(|v| v.to_i64().ok()).unwrap_or(0).clamp(0, i64::from(u32::MAX)) as u32;
+                Ok(PropValue::Float(self.axis(n)))
             }
             _ => Err(format!("Gamepad não tem o método '{method}'")),
         }

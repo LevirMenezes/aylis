@@ -334,5 +334,17 @@
   "mixer desligado": "الخلاط متوقف",
   "ligue o player da Playlist": "اربط مشغل Playlist",
   "a lista não tem a faixa {0}": "القائمة لا تحتوي على المقطع {0}",
-  "o player da Playlist tem de ser um MediaPlayer ou um VideoPlayer": "يجب أن يكون مشغل Playlist من نوع MediaPlayer أو VideoPlayer"
+  "o player da Playlist tem de ser um MediaPlayer ou um VideoPlayer": "يجب أن يكون مشغل Playlist من نوع MediaPlayer أو VideoPlayer",
+  "Animação": "الحركة",
+  "Aparência": "المظهر",
+  "Comportamento": "السلوك",
+  "Cursor de texto": "مؤشر النص",
+  "Dados": "البيانات",
+  "Fonte": "الخط",
+  "Identidade": "الهوية",
+  "Layout": "التخطيط",
+  "Outros": "أخرى",
+  "Pesquisa": "البحث",
+  "Teclado": "لوحة المفاتيح",
+  "Texto": "النص"
 }

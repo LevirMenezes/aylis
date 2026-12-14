@@ -182,6 +182,7 @@ pub fn register(ui: &mut Ui) {
     ui.register_class::<FrameTimer>("System");
     ui.register_class::<DragImage>("System");
     ui.register_class::<ApplicationEvents>("System");
+    ui.register_class::<ServiceEvents>("System");
     ui.register_class::<EventInterceptor>("System");
     ui.register_class::<RenderSettings>("System");
     ui.register_class::<WindowSettings>("System");
@@ -225,6 +226,7 @@ pub fn register(ui: &mut Ui) {
     ui.register_class::<SegmentedControl>("Standard");
     ui.register_class::<ActivityIndicator>("Additional");
     ui.register_class::<Breadcrumb>("Additional");
+    ui.register_class::<PropertyInspector>("Additional");
     ui.register_class::<HotkeyEdit>("Additional");
     ui.register_class::<DirectionPad>("Additional");
     ui.register_class::<Joystick>("Additional");

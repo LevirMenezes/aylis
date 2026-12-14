@@ -297,6 +297,11 @@ pub fn handle_message(ui: &mut Ui, message: &Value) -> Option<Value> {
     if message.get("cmd").and_then(Value::as_str) == Some("wake") {
         return Some(json!({ "event": "__post" }));
     }
+    // A resposta ao `ping` do laço sem janela ([`remote_idle`]).
+    if message.get("cmd").and_then(Value::as_str) == Some("pong") {
+        ui.extension::<Quiet>().pongs += 1;
+        return None;
+    }
     let id = message.get("id").cloned();
     CURRENT_ID.with(|c| *c.borrow_mut() = id.clone());
     let result = execute(ui, message);
@@ -434,6 +439,28 @@ pub fn execute(ui: &mut Ui, command: &Value) -> Result<Value, String> {
                 ui.pointer_down(root, event);
                 ui.pointer_up(root, event);
             }
+            ui.process_events();
+            Ok(Value::Null)
+        }
+        // A rodinha do mouse sobre um componente: `notches` dentes (positivo = para cima, como
+        // a roda de verdade; cada um vale o passo do app, `wheel_step`) ou `delta_x`/`delta_y`
+        // em pixels contínuos (o touchpad). O `on_wheel` recebe o mesmo de uma roda de verdade.
+        "wheel" => {
+            let id = target(ui, obj)?;
+            let (root, at) = point_in(ui, id, obj.get("x"), obj.get("y"))?;
+            let number = |k: &str| obj.get(k).and_then(Value::as_f64).map(|v| v as f32);
+            let (delta, lines) = match number("notches") {
+                Some(n) => {
+                    let step = ui.scroll_options().wheel_step;
+                    (aylis_core::PointF::new(0.0, n * step), true)
+                }
+                None if obj.contains_key("delta_x") || obj.contains_key("delta_y") => {
+                    (aylis_core::PointF::new(number("delta_x").unwrap_or(0.0), number("delta_y").unwrap_or(0.0)), false)
+                }
+                None => return Err("wheel: falta \"notches\" ou \"delta_y\"/\"delta_x\"".into()),
+            };
+            ui.pointer_move(root, aylis_core::PointerEvent { position: at, ..Default::default() });
+            ui.wheel(root, aylis_core::WheelEvent { position: at, delta, modifiers: modifiers(obj)?, touch: false, lines });
             ui.process_events();
             Ok(Value::Null)
         }
@@ -1460,9 +1487,65 @@ pub fn forward_events(ui: &mut Ui, send: impl Fn(&mut Ui, Value) + 'static) {
             }
         };
         if !joined {
+            ui.extension::<Quiet>().events += 1;
             send_event(ui, Some(sender), json);
         }
     });
+}
+
+/// O laço sem janela (console, serviço) com o backend em outro processo: quantos `Poster`s a
+/// leitura do backend segura e a conversa de `ping`/`pong` que diz se ele ainda trabalha.
+#[derive(Default)]
+struct Quiet {
+    posters: usize,
+    /// Eventos que foram ao backend.
+    events: usize,
+    pings: usize,
+    pongs: usize,
+    /// Os `events` quando o último `ping` saiu.
+    pinged_at: Option<usize>,
+}
+
+/// A leitura do backend segura `posters` [`aylis_core::Poster`]s (a thread que lê o stdout
+/// dele): o [`remote_idle`] não os conta.
+pub fn set_reader_posters(ui: &mut Ui, posters: usize) {
+    ui.extension::<Quiet>().posters = posters;
+}
+
+/// Nada mais a fazer, com o backend em outro processo (o fim do console nas outras linguagens):
+/// a tela parada ([`Ui::is_idle_besides`], sem contar a leitura do backend) e o backend também.
+/// Para saber do backend, manda `{"event": "ping"}` (ele responde `pong` depois de tratar tudo o
+/// que veio antes, como nos roteiros de teste) e só dá parado se todos os `ping` foram
+/// respondidos e nenhum evento saiu depois do último. Sem backend, é o [`Ui::is_idle`].
+pub fn remote_idle(ui: &mut Ui) -> bool {
+    let posters = ui.extension::<Quiet>().posters;
+    if posters == 0 {
+        return ui.is_idle();
+    }
+    if !ui.is_idle_besides(posters) {
+        ui.extension::<Quiet>().pinged_at = None;
+        return false;
+    }
+    let q = ui.extension::<Quiet>();
+    match q.pinged_at {
+        Some(at) if q.pongs >= q.pings => {
+            if at == q.events {
+                return true;
+            }
+            q.pinged_at = None;
+            false
+        }
+        Some(_) => false,
+        None => {
+            q.pinged_at = Some(q.events);
+            q.pings += 1;
+            // Direto pela saída: o `ping` não é evento de handler (sem `seq`).
+            if let Some(sink) = ui.extension::<Remote>().sink.clone() {
+                sink(ui, json!({ "event": "ping" }));
+            }
+            false
+        }
+    }
 }
 
 /// O comando que roda agora vai responder depois: devolve o `id` dele (`None` se não tinha

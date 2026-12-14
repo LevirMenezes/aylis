@@ -253,7 +253,11 @@ impl App {
                         _ => None,
                     };
                     let monitor = monitor.or_else(|| window.current_monitor());
-                    window.set_fullscreen(on.then(|| self.full_screen(form, monitor)))
+                    window.set_fullscreen(on.then(|| self.full_screen(form, monitor)));
+                    // Na tela cheia, os cantos retos: com a barra própria (`custom`) o form pede
+                    // os arredondados, e o DWM só os tira sozinho no padrão do sistema (12/12).
+                    #[cfg(windows)]
+                    win32::set_window_corners(window, if on { 1 } else { self.corner_preference(form) });
                 }
                 // No meio da área útil do monitor; maximizada, volta, muda e maximiza de novo.
                 WindowCommand::MoveToMonitor(index) => {

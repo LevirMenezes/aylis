@@ -586,8 +586,12 @@ pub fn run(root: &Path, opts: &Options) -> Result<(), String> {
     };
     // A bateria compila muito: antes, a limpeza (por falta de espaço, mesmo com outro cargo
     // rodando; `crate::cleanup`).
-    if let Some(r) = crate::cleanup::automatic(&crate::shared_target_dir()).filter(|r| r.bytes > 0) {
-        eprintln!("limpeza do target: {} unidades, {} MB", r.units, r.bytes / (1024 * 1024));
+    let shared = crate::shared_target_dir();
+    if let Some(r) = crate::cleanup::automatic(&shared).filter(|r| r.bytes > 0 || r.low_space) {
+        match crate::cleanup::low_space_notice(&shared, &r) {
+            Some(notice) => eprintln!("⚠ {notice}"),
+            None => eprintln!("limpeza do target: {} unidades, {} MB", r.units, r.bytes / (1024 * 1024)),
+        }
     }
     let mut exes = build(root, opts)?;
     let mut results: BTreeMap<String, Outcome> = BTreeMap::new();

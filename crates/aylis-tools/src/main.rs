@@ -8,7 +8,8 @@
 //! aylis-tool installer-ide [--out pasta] [--skip-build] [--with-packages nome,...|all]
 //! aylis-tool stop-installed --dir pasta [--started-before filetime]   o instalador encerra a IDE e o MCP
 //! aylis-tool translations [--apply tabela.tsv] [--templates] [--messages] [--unused]
-//! aylis-tool new <pasta> <nome> [linguagem]
+//! aylis-tool new <pasta> <nome> [linguagem] [--kind app|console|service|library]
+//! aylis-tool load-library <biblioteca> [função]
 //! aylis-tool generate <projeto.aylisproj>
 //! aylis-tool rename-project <projeto.aylisproj> <nome novo> [--new-identifier]
 //! aylis-tool script <projeto.aylisproj> <roteiro.json> [--language go] [--output estado.json] [--profile]
@@ -360,21 +361,45 @@ fn main() -> ExitCode {
             (Some(jdb), Some(sources)) => aylis_tools::jdb_dap::serve(std::path::Path::new(jdb), std::path::Path::new(sources)),
             _ => Err("uso: aylis-tool jdb-dap <jdb> <pasta dos fontes>".into()),
         },
-        // Um projeto novo, como Arquivo → Novo projeto da IDE: aylis-tool new <pasta> <nome> [linguagem]
-        Some("new") => match (args.get(1), args.get(2)) {
-            (Some(location), Some(name)) => {
-                let language = args.get(3).map_or(Some(Language::Rust), |l| Language::from_name(l).or_else(|| Language::ALL.into_iter().find(|x| format!("{x:?}").eq_ignore_ascii_case(l))));
-                match language {
-                    Some(language) => aylis_project::create(std::path::Path::new(location), name, language)
-                        .and_then(|p| aylis_project::codegen::generate(&p).map(|_| p))
-                        // Criado nesta máquina: confiável, como o "Novo projeto" da IDE (sem
-                        // isso, a IDE perguntava se confia no projeto que o usuário acabou de criar).
-                        .and_then(|p| aylis_tools::trust::trust(&p.dir()).map(|_| p))
-                        .map(|p| println!("pronto: {}", p.path.display())),
-                    None => Err(format!("linguagem desconhecida: {} (use {})", args[3], Language::ALL.map(|l| l.name()).join(", "))),
+        // Um projeto novo, como Arquivo → Novo projeto da IDE: aylis-tool new <pasta> <nome>
+        // [linguagem] [--kind app|console|service|library]
+        Some("new") => {
+            let kind = value_of(&args, "--kind");
+            // Os posicionais sem a opção e o valor dela.
+            let positional: Vec<&String> = args.iter().enumerate().filter(|(i, a)| !a.starts_with("--") && (*i == 0 || args[i - 1] != "--kind")).map(|(_, a)| a).collect();
+            match (positional.get(1), positional.get(2)) {
+                (Some(location), Some(name)) => {
+                    let language = positional.get(3).map_or(Some(Language::Rust), |l| Language::from_name(l).or_else(|| Language::ALL.into_iter().find(|x| format!("{x:?}").eq_ignore_ascii_case(l))));
+                    let kind = match kind.as_deref() {
+                        None => Some(aylis_project::ProjectKind::App),
+                        Some(k) => aylis_project::ProjectKind::parse(k),
+                    };
+                    match (language, kind) {
+                        (Some(language), Some(kind)) => aylis_project::create_kind(std::path::Path::new(location.as_str()), name, language, kind)
+                            .and_then(|p| aylis_project::codegen::generate(&p).map(|_| p))
+                            // Criado nesta máquina: confiável, como o "Novo projeto" da IDE (sem
+                            // isso, a IDE perguntava se confia no projeto que o usuário acabou de criar).
+                            .and_then(|p| aylis_tools::trust::trust(&p.dir()).map(|_| p))
+                            .map(|p| println!("pronto: {}", p.path.display())),
+                        (None, _) => Err(format!("linguagem desconhecida: {} (use {})", positional[3], Language::ALL.map(|l| l.name()).join(", "))),
+                        (_, None) => Err(format!(
+                            "tipo de projeto desconhecido: {} (use {})",
+                            value_of(&args, "--kind").unwrap_or_default(),
+                            aylis_project::ProjectKind::ALL.map(|k| k.key()).join(", ")
+                        )),
+                    }
                 }
+                _ => Err("uso: aylis-tool new <pasta> <nome> [Rust|Python|TypeScript|C#|Java|Go|C++|Pascal] [--kind app|console|service|library]".into()),
             }
-            _ => Err("uso: aylis-tool new <pasta> <nome> [Rust|Python|TypeScript|C#|Java|Go|C++|Pascal]".into()),
+        }
+        // Carrega uma biblioteca (o projeto `library`) e chama uma função exportada
+        // `extern "C" fn() -> i32`: o Executar de uma biblioteca sem programa hospedeiro.
+        // aylis-tool load-library <biblioteca> [função]
+        Some("load-library") => match args.get(1) {
+            Some(path) => aylis_tools::library::call(std::path::Path::new(path), args.get(2).map_or(aylis_project::LIBRARY_ENTRY, String::as_str)).and_then(|code| {
+                if code == 0 { Ok(()) } else { Err(format!("a função devolveu {code}")) }
+            }),
+            None => Err("uso: aylis-tool load-library <biblioteca> [função]".into()),
         },
         // Renomeia o projeto (o .aylisproj, o pacote e o executável do Rust), como Projeto →
         // Renomear projeto da IDE: aylis-tool rename-project <projeto.aylisproj> <nome novo>
@@ -484,6 +509,9 @@ fn main() -> ExitCode {
             }
             let r = aylis_tools::cleanup::clean(&target, days);
             println!("{}: {} unidades que nenhum projeto usa mais, substituídas ou sem uso, {} MB", target.display(), r.units, r.bytes / (1024 * 1024));
+            if let Some(notice) = aylis_tools::cleanup::low_space_notice(&target, &r) {
+                println!("⚠ {notice}");
+            }
             // A compilação com cobertura (dentro da pasta, com prazo próprio): o que ocupa agora.
             if let Some(bytes) = aylis_tools::cleanup::coverage_size(&target) {
                 println!(
@@ -705,7 +733,7 @@ fn main() -> ExitCode {
             println!("pronto: {}", published.main.display());
             Ok(())
         }),
-        _ => Err("uso: aylis-tool check [<projeto.aylisproj> [--web]] | build <projeto.aylisproj> [--target t] [--release] [--no-generate] [--no-compile] [--json] | run <projeto.aylisproj> [--target t] [--device] [--serial s] [--coverage] | publish <projeto.aylisproj> [--target desktop|linux|windows-arm64|android|web|ios] [--out pasta] [--aab] [--installer] [--no-sign] [--abis a,b] [--device] | ci-ios <projeto.aylisproj> [--signed] | debug-android <projeto.aylisproj> [--serial s] [--lldb] | android-wifi [--serial s] | debug-agent [--listen endereço] [--dir pasta] | agent-run <projeto.aylisproj> --agent código | agent-dap --agent código --project <projeto.aylisproj> -- adaptador... | keystore <arquivo> [--alias a] [--name n] | clean [--days 7] | installer-ide [--out pasta] [--skip-build] | ide-package --target linux|macos --binary aylis-ide [--out pasta] [--deb] | new <pasta> <nome> | generate <projeto.aylisproj> | script <projeto.aylisproj> <roteiro.json> | translations | resources | emoji <pasta> | bench <saída.json> | test-docs | bench-frames [--cameras 1,4,9,16,36] [--frames 600] [--width 1920 --height 1080] [--json saída.json] | skia-android [--libclang pasta] [--ninja ninja.exe] [--work pasta] | fpc-package --installer fpc-3.2.2.win32.and.win64.exe --innoextract innoextract.exe | docs".into()),
+        _ => Err("uso: aylis-tool check [<projeto.aylisproj> [--web]] | build <projeto.aylisproj> [--target t] [--release] [--no-generate] [--no-compile] [--json] | run <projeto.aylisproj> [--target t] [--device] [--serial s] [--coverage] | publish <projeto.aylisproj> [--target desktop|linux|windows-arm64|android|web|ios] [--out pasta] [--aab] [--installer] [--no-sign] [--abis a,b] [--device] | ci-ios <projeto.aylisproj> [--signed] | debug-android <projeto.aylisproj> [--serial s] [--lldb] | android-wifi [--serial s] | debug-agent [--listen endereço] [--dir pasta] | agent-run <projeto.aylisproj> --agent código | agent-dap --agent código --project <projeto.aylisproj> -- adaptador... | keystore <arquivo> [--alias a] [--name n] | clean [--days 7] | installer-ide [--out pasta] [--skip-build] | ide-package --target linux|macos --binary aylis-ide [--out pasta] [--deb] | new <pasta> <nome> [linguagem] [--kind tipo] | load-library <biblioteca> [função] | generate <projeto.aylisproj> | script <projeto.aylisproj> <roteiro.json> | translations | resources | emoji <pasta> | bench <saída.json> | test-docs | bench-frames [--cameras 1,4,9,16,36] [--frames 600] [--width 1920 --height 1080] [--json saída.json] | skia-android [--libclang pasta] [--ninja ninja.exe] [--work pasta] | fpc-package --installer fpc-3.2.2.win32.and.win64.exe --innoextract innoextract.exe | docs".into()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -1091,11 +1119,12 @@ fn check_project(file: &std::path::Path, web: bool) -> Result<(), String> {
 }
 
 /// O `Ui` em que a verificação carrega os forms: todas as classes, as mesmas do designer da
-/// IDE (o 3D fica fora do registro remoto, que também roda no navegador).
+/// IDE (o 3D e o `DocViewer` ficam fora do registro remoto, que também roda no navegador).
 fn check_ui() -> aylis_core::Ui {
     let mut ui = aylis_core::Ui::new();
     aylis_remote::register_all(&mut ui);
     aylis_3d::register(&mut ui);
+    aylis_docview::register(&mut ui);
     ui.set_design_mode(false);
     ui
 }
@@ -1241,5 +1270,17 @@ mod packages_tests {
             assert_eq!(super::parse_on_off(off), Some(false), "{off}");
         }
         assert_eq!(super::parse_on_off("talvez"), None);
+    }
+}
+
+#[cfg(test)]
+mod check_tests {
+    /// A verificação (Executar, Publicar, `check`, `build`) carrega o form com um `DocViewer`:
+    /// sem o registro dele, o projeto ficava com "classe 'DocViewer' não registrada".
+    #[test]
+    fn the_check_loads_a_form_with_a_doc_viewer() {
+        let mut ui = super::check_ui();
+        let form = ui.create("Form", None).unwrap();
+        assert!(ui.create("DocViewer", Some(form)).is_ok(), "classe 'DocViewer' não registrada");
     }
 }

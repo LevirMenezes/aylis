@@ -86,6 +86,7 @@
   "DataGrid": { "size": [512, 260], "refs": { "data_source": "dsDemo" } },
   "DataNavigator": { "size": [320, 44], "refs": { "data_source": "dsDemo" } },
   "DataRepeater": { "size": [352, 300], "refs": { "data_source": "dsDemo" } },
+  "PropertyInspector": { "size": [340, 420] },
   "MediaCard": { "size": [212, 220], "props": { "title": "Noite de verão", "subtitle": "Gravação ao vivo", "duration": "3:42", "badges": "HD;Novo", "icon": "material:music_note", "progress": 0.4 } },
   "Rectangle": { "size": [160, 120], "props": { "fill": "#3B82F6", "fill2": "#9333EA", "gradient_angle": 45, "radius": 16, "stroke": "#FFFFFF", "stroke_width": 0 } },
   "InnerLoading": { "size": [240, 140], "props": { "showing": true, "label": "Carregando…" } },

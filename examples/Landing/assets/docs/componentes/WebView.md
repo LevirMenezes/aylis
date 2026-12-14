@@ -24,6 +24,7 @@ Navegador embutido. `url` abre um endereço; sem ele, `html` mostra o texto dado
 | `data_dir` | Pasta de dados | texto | A pasta de dados do navegador (cookies, cache); vazia, a do sistema. Um app instalado em `Program Files` precisa de uma pasta gravável (a do usuário). |
 | `browser_args` | Argumentos do navegador | texto | Argumentos do navegador do sistema (o WebView2 no Windows), como `--autoplay-policy=no-user-gesture-required`. Valem ao criar a vista; o WebView2 recusa argumentos diferentes na mesma pasta de dados. A depuração remota não é aceita (abriria uma porta). |
 | `sandbox` | Restrições do iframe (sandbox) | texto | O atributo `sandbox` do `<iframe>` no navegador (`allow-scripts allow-forms`...). |
+| `scripts` | JavaScript da página | lógico | O JavaScript da página (ligado por padrão). Desligado, a página de outra pessoa (um anexo `.html`) não roda script: no WebView2, no WebKit e no Android pelo próprio navegador; no navegador, o `sandbox` do `<iframe>` sem o `allow-scripts`. Sem script, o `post_message` e o `on_message` da página também não funcionam. |
 
 ### Dados
 

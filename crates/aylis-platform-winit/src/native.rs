@@ -26,6 +26,8 @@ struct Hosted {
     /// As partes que aparecem (`NativeViewSlot::visible_parts`, na janela); `None`: inteira.
     shape: Option<Vec<RectF>>,
     visible: bool,
+    /// O JavaScript ligado (`scripts`): só se escolhe ao criar a vista.
+    scripts: bool,
     /// Para onde a página pode navegar (o handler do wry consulta na hora).
     navigation: Rc<RefCell<Vec<String>>>,
     /// macOS e iOS: o contêiner que recorta a vista (veja `apple_clip`).
@@ -44,6 +46,8 @@ struct Hosted {
     /// A `AylisActivity` recorta o painel da vista nelas.
     shape: Option<Vec<RectF>>,
     visible: bool,
+    /// O JavaScript ligado (`scripts`): só se escolhe ao criar a vista.
+    scripts: bool,
 }
 
 #[cfg(web_webview)]
@@ -98,7 +102,14 @@ impl NativeViews {
                 slot.rect = to_window(slot.rect);
                 slot.visible &= *shown;
                 seen.insert(slot.id);
-                let NativeView::Web { url, html, generation, navigation, sandbox, background, data_dir, browser_args } = &slot.view;
+                let NativeView::Web { url, html, generation, navigation, sandbox, background, data_dir, browser_args, scripts } = &slot.view;
+                // O JavaScript só se escolhe ao criar a vista: mudou, ela nasce de novo.
+                #[cfg(any(native_webview, android_webview))]
+                if self.hosted.get(&slot.id).is_some_and(|h| h.scripts != *scripts) {
+                    if let Some(h) = self.hosted.remove(&slot.id) {
+                        destroy(&h);
+                    }
+                }
                 match self.hosted.get_mut(&slot.id) {
                     Some(h) => {
                         set_navigation(h, navigation);
@@ -126,7 +137,7 @@ impl NativeViews {
                     // mensagem de erro se repetia); tenta de novo quando a página muda.
                     None if !slot.visible || !settled || self.failed.get(&slot.id) == Some(generation) => {}
                     None => {
-                        let page = Page { url, html, navigation, sandbox, background: *background, data_dir, browser_args };
+                        let page = Page { url, html, navigation, sandbox, background: *background, data_dir, browser_args, scripts: *scripts };
                         if let Some(mut h) = create(window, slot.id, &page, slot.rect, slot.visible, first == Some(slot.id), &self.events) {
                             h.generation = *generation;
                             if shape.is_some() {
@@ -210,6 +221,9 @@ struct Page<'a> {
     /// Só o WebView2 (Windows) aceita argumentos do navegador.
     #[cfg_attr(not(all(native_webview, target_os = "windows")), allow(dead_code))]
     browser_args: &'a str,
+    /// O JavaScript ligado; no navegador, o `sandbox` já vem sem o `allow-scripts`.
+    #[cfg_attr(not(any(native_webview, android_webview)), allow(dead_code))]
+    scripts: bool,
 }
 
 /// O runtime de versão fixa do WebView2 (`publish.windows.webview2 = fixed`): a pasta
@@ -248,6 +262,11 @@ fn create(window: &Rc<Window>, id: ComponentId, page: &Page<'_>, rect: RectF, vi
     };
     if let Some(c) = page.background {
         builder = builder.with_background_color((c.r, c.g, c.b, c.a));
+    }
+    // Sem scripts (a página de outra pessoa): o WebView2 `IsScriptEnabled`, o WKWebView
+    // `allowsContentJavaScript`, o WebKitGTK `enable-javascript`.
+    if !page.scripts {
+        builder = builder.with_javascript_disabled();
     }
     #[cfg(target_os = "windows")]
     if !page.browser_args.is_empty() {
@@ -292,6 +311,7 @@ fn create(window: &Rc<Window>, id: ComponentId, page: &Page<'_>, rect: RectF, vi
                 rect,
                 shape: None,
                 visible,
+                scripts: page.scripts,
                 navigation,
                 #[cfg(any(target_os = "macos", target_os = "ios"))]
                 clip,
@@ -669,8 +689,8 @@ fn create(window: &Rc<Window>, id: ComponentId, page: &Page<'_>, rect: RectF, vi
         }
         return None;
     }
-    let h = Hosted { id: id.to_u64(), scale: window.scale_factor() as f32, generation: 0, rect, shape: None, visible };
-    crate::android_jni::web_create(h.id);
+    let h = Hosted { id: id.to_u64(), scale: window.scale_factor() as f32, generation: 0, rect, shape: None, visible, scripts: page.scripts };
+    crate::android_jni::web_create(h.id, page.scripts);
     load(&h, url, html);
     place(&h);
     Some(h)

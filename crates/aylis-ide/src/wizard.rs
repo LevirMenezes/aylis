@@ -11,7 +11,7 @@ use aylis_controls::{Button, CheckBox, ComboBox, Label, Layout, ScrollBox};
 use aylis_core::platform::Permission;
 use aylis_core::{Align, ComponentId, PropValue, Ui};
 use aylis_project::new_project::{NewProjectOptions, TARGETS, check_identifier, suggested_identifier};
-use aylis_project::{Language, RenderOptions};
+use aylis_project::{Language, ProjectKind, RenderOptions};
 
 use crate::app::Ids;
 use crate::dialogs::{combo, combo_text, edit, field, new_dialog, render_section, render_value, run, text_of};
@@ -111,6 +111,12 @@ pub fn new_project(
     let names: Vec<&str> = Language::ALL.iter().map(|l| l.name()).collect();
     let lang = combo(ui, line, &names, "Rust");
     let lang_status = note(ui, p, "", 40.0);
+    // O tipo (aprovado em 11/12): app, console, serviço ou biblioteca; a biblioteca só em Rust
+    // (`ProjectKind::refused_in`).
+    let line = field(ui, p, "Tipo");
+    let kind_names: Vec<&str> = ProjectKind::ALL.iter().map(|k| k.title()).collect();
+    let kind = combo(ui, line, &kind_names, kind_names[0]);
+    let kind_note = note(ui, p, ProjectKind::App.description(), 40.0);
     let folder_hint = note(ui, p, "", 40.0);
 
     // 2. Modelo: em branco, já configurado para onde o app vai rodar (decidido pelo autor em
@@ -181,6 +187,7 @@ pub fn new_project(
     let options = {
         let (platform_checks, permission_checks, render) = (platform_checks.clone(), permission_checks.clone(), render.clone());
         move |ui: &Ui| NewProjectOptions {
+            kind: ProjectKind::ALL.get(ui.get::<ComboBox>(kind).map_or(0, |c| c.item_index.max(0) as usize)).copied().unwrap_or_default(),
             template: {
                 let index = ui.get::<ComboBox>(template).map_or(0, |c| c.item_index.max(0) as usize);
                 aylis_project::TEMPLATES.get(index).map_or(String::new(), |t| t.name.to_string())
@@ -214,6 +221,9 @@ pub fn new_project(
                     }
                     if PathBuf::from(text_of(ui, dir)).join(&n).read_dir().is_ok_and(|mut e| e.next().is_some()) {
                         return Err(format!("a pasta {n} já existe e não está vazia"));
+                    }
+                    if Language::from_name(&combo_text(ui, lang)).is_some_and(|l| options(ui).kind.refused_in(l).is_some()) {
+                        return Err("a biblioteca (DLL) por enquanto só em Rust".into());
                     }
                     Ok(())
                 }
@@ -256,6 +266,7 @@ pub fn new_project(
                 let text = [
                     format!("{}: {}", ui.tr("Pasta"), PathBuf::from(text_of(ui, dir)).join(text_of(ui, name)).display()),
                     format!("{}: {}", ui.tr("Linguagem"), combo_text(ui, lang)),
+                    format!("{}: {}", ui.tr("Tipo"), ui.tr(o.kind.title())),
                     format!("{}: {}", ui.tr("Plataformas"), platforms.join(", ")),
                     format!("{}: {}", ui.tr("Modelo"), combo_text(ui, template)),
                     format!("{}: {}", ui.tr("Tema"), combo_text(ui, theme)),
@@ -319,6 +330,12 @@ pub fn new_project(
     };
     language_status(ui);
     ui.on(lang, "on_change", move |ui, _, _| language_status(ui));
+    ui.on(kind, "on_change", move |ui, _, _| {
+        let index = ui.get::<ComboBox>(kind).map_or(0, |c| c.item_index.max(0) as usize);
+        let k = ProjectKind::ALL.get(index).copied().unwrap_or_default();
+        let text = ui.tr(k.description());
+        let _ = ui.set_prop(kind_note, "text", text);
+    });
     {
         let (state, ids) = (state.clone(), *ids);
         ui.on_click(install, move |ui, _| crate::tooldialogs::languages(ui, &state, &ids));

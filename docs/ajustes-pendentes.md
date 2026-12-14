@@ -53,6 +53,11 @@ detalhe de cada correção, está no git (`git show d033a451:docs/ajustes-penden
 
 ## Componentes
 
+- **A altura da linha reciclada da `VirtualList` medida com o conteúdo anterior** (pedido de
+  12/12, item 135): não reproduzido (o teste
+  `virtual_list_chat::recycled_rows_keep_the_height_of_their_new_content` passa); falta o
+  modelo da linha de quem relatou (o que muda de tamanho no quadro seguinte ao `on_bind`).
+
 - **O resto do N7 da auditoria (faixas)** (09/12; o feito está no item 340 do roteiro): o
   `ComboBox.item_index` enorme (soma com estouro no `next_enabled`) e o `max_length`/índice do
   `Edit` e do `ComboBox` (os arquivos estavam com outra frente); o `TabControl` ao liberar a
@@ -70,6 +75,12 @@ detalhe de cada correção, está no git (`git show d033a451:docs/ajustes-penden
   registros).
 
 ## Ferramentas e publicação
+
+- **A biblioteca (DLL) em C++, Go e Free Pascal** (11/12): as três geram DLL nativa, mas os
+  forms do Aylis dentro dela pedem um cliente pela API C (`aylis-capi`, no mesmo processo), e os
+  clientes dessas linguagens só falam o protocolo com outro processo. Hoje o Novo projeto recusa
+  com o motivo (`ProjectKind::refused_in`); Python, TypeScript, Java e C# ficam recusados de vez
+  (runtime, sem DLL nativa).
 
 - **O Inno com o `/RELAUNCH` de ponta a ponta** (07/12): o script gerado já compila no ISCC
   (`win_installer::tests::the_inno_script_compiles_with_iscc`); falta rodar a atualização pelo

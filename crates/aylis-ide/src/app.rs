@@ -549,6 +549,7 @@ pub fn build(state: Shared) -> Ide {
     // traduções, DataModules usados, confiança) fica junto, como as "Project Options".
     needs_project.push(add_item(&mut ui, project_menu, "Opções do projeto…", "Ctrl+Shift+F11", Some(crate::projectsettings::open), &ids));
     needs_project.push(add_item(&mut ui, project_menu, "Abrir pasta do projeto", "", Some(|_, s, _| actions::open_project_folder(s)), &ids));
+    needs_project.push(add_item(&mut ui, project_menu, "Abrir local do executável", "", Some(|_, s, _| actions::open_exe_location(s)), &ids));
 
     let run_menu = ui.add(MenuItem::new("Executar"), menu);
     // Com ponto de parada, F9 executa no depurador; depurando, continua.

@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::{Error, Language, Project, RenderOptions};
+use crate::{Error, Language, Project, ProjectKind, RenderOptions};
 
 /// As plataformas de destino: a chave gravada no `.aylisproj` (`platforms`) e o nome.
 pub const TARGETS: [(&str, &str); 6] =
@@ -13,6 +13,9 @@ pub const TARGETS: [(&str, &str); 6] =
 /// O que o assistente escolheu além do nome, da pasta e da linguagem.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NewProjectOptions {
+    /// O tipo do projeto (app, console, serviço, biblioteca). O console e o serviço ignoram o
+    /// modelo, o tema e as permissões (não têm janela).
+    pub kind: ProjectKind,
     /// Um dos [`crate::TEMPLATES`] (vazio = o primeiro, o Desktop).
     pub template: String,
     /// As chaves de [`TARGETS`]; vazio = todas.
@@ -60,9 +63,15 @@ pub fn create_with(location: &Path, name: &str, language: Language, options: &Ne
     if !options.identifier.is_empty() {
         check_identifier(&options.identifier)?;
     }
-    let mut project = crate::create(location, name, language)?;
-    let template = if options.template.is_empty() { crate::TEMPLATES[0].name } else { options.template.as_str() };
-    crate::apply_template(&mut project, template)?;
+    let mut project = crate::create_kind(location, name, language, options.kind)?;
+    // O modelo é o tamanho do form e as plataformas: só para quem tem janela.
+    if options.kind.has_forms() {
+        let template = if options.template.is_empty() { crate::TEMPLATES[0].name } else { options.template.as_str() };
+        crate::apply_template(&mut project, template)?;
+    } else {
+        // Sem janela: só o desktop (o celular e o navegador não rodam console nem serviço).
+        project.platforms = ["windows", "linux", "macos"].map(String::from).to_vec();
+    }
     project.render = Some(options.render);
     if !options.locale.is_empty() {
         project.locale = options.locale.clone();
@@ -84,7 +93,7 @@ pub fn create_with(location: &Path, name: &str, language: Language, options: &Ne
         std::fs::copy(icon, &target).map_err(|e| format!("não consegui copiar o ícone {}: {e}", icon.display()))?;
         project.publish.icon = format!("assets/images/{}", file.to_string_lossy());
     }
-    if !options.permissions.is_empty() {
+    if !options.permissions.is_empty() && options.kind.has_forms() {
         add_permissions(&project, &options.permissions)?;
     }
     project.save()?;

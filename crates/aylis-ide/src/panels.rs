@@ -740,7 +740,7 @@ pub fn project(ui: &mut Ui, state: &Shared, ids: &Ids) {
         });
     }
     type FormAction = fn(&mut Ui, &Shared, &Ids, &str);
-    let items: [(&str, FormAction); 6] = [
+    let items: [(&str, FormAction); 7] = [
         ("Abrir", |_, s, _, f| actions::open_project_form(s, f)),
         ("Definir como principal", |_, s, _, f| actions::set_main_form(s, f)),
         ("Criar no início (liga/desliga)", |_, s, _, f| actions::toggle_auto_create(s, f)),
@@ -749,6 +749,7 @@ pub fn project(ui: &mut Ui, state: &Shared, ids: &Ids) {
             actions::open_code(ui, s, None);
         }),
         ("Abrir pasta do projeto", |_, s, _, _| actions::open_project_folder(s)),
+        ("Abrir local do executável", |_, s, _, _| actions::open_exe_location(s)),
         ("Remover do projeto…", |ui, s, i, f| actions::remove_form(ui, s, i, f)),
     ];
     for (text, action) in items {

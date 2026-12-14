@@ -334,5 +334,17 @@
   "mixer desligado": "mixer off",
   "ligue o player da Playlist": "link the Playlist's player",
   "a lista não tem a faixa {0}": "the list has no track {0}",
-  "o player da Playlist tem de ser um MediaPlayer ou um VideoPlayer": "the Playlist's player must be a MediaPlayer or a VideoPlayer"
+  "o player da Playlist tem de ser um MediaPlayer ou um VideoPlayer": "the Playlist's player must be a MediaPlayer or a VideoPlayer",
+  "Animação": "Animation",
+  "Aparência": "Appearance",
+  "Comportamento": "Behavior",
+  "Cursor de texto": "Text cursor",
+  "Dados": "Data",
+  "Fonte": "Font",
+  "Identidade": "Identity",
+  "Layout": "Layout",
+  "Outros": "Other",
+  "Pesquisa": "Lookup",
+  "Teclado": "Keyboard",
+  "Texto": "Text"
 }

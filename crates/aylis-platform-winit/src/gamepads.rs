@@ -3,6 +3,7 @@
 //! quadro; os eventos do `gilrs` só servem para atualizar o estado.
 
 use gilrs::ff::{BaseEffect, BaseEffectType, Effect, EffectBuilder, Replay, Ticks};
+use gilrs::ev::AxisOrBtn;
 use gilrs::{Axis, Button, Gilrs};
 use aylis_core::platform::{GamepadService, GamepadState};
 
@@ -45,6 +46,24 @@ const BUTTONS: [(Button, &str); 17] = [
     (Button::Mode, "guide"),
 ];
 
+/// O número (de 1 em diante) de um botão sem nome, pelo código do `gilrs`: no Windows
+/// (Windows.Gaming.Input) e no navegador, o índice do botão no aparelho; no Linux, o código do
+/// evdev, que começa em `BTN_JOYSTICK` (0x120, os 16 primeiros) e segue em `BTN_TRIGGER_HAPPY`
+/// (0x2c0, do 17º em diante).
+fn button_number(code: u32) -> u32 {
+    let index = code & 0xFFFF;
+    if cfg!(target_os = "linux") {
+        match index {
+            0x120..=0x12F => index - 0x120 + 1,
+            0x2C0..=0x2E7 => index - 0x2C0 + 17,
+            0x100..=0x11F => index - 0x100 + 1,
+            _ => index + 1,
+        }
+    } else {
+        index + 1
+    }
+}
+
 impl GamepadService for GilrsPads {
     fn pads(&mut self) -> Vec<GamepadState> {
         while self.gilrs.next_event().is_some() {}
@@ -65,6 +84,17 @@ impl GamepadService for GilrsPads {
                     trigger(Button::LeftTrigger2),
                     trigger(Button::RightTrigger2),
                 ];
+                // O que não é de um controle padrão (o joystick, o volante, o painel de botões):
+                // os botões e eixos que o mapeamento não nomeia, pelo número.
+                let unnamed_button = |code| matches!(pad.axis_or_btn_name(code), None | Some(AxisOrBtn::Btn(Button::Unknown)));
+                let unnamed_axis = |code| matches!(pad.axis_or_btn_name(code), None | Some(AxisOrBtn::Axis(Axis::Unknown)));
+                let mut buttons: Vec<u32> = pad.state().buttons().filter(|(code, data)| data.is_pressed() && unnamed_button(*code)).map(|(code, _)| button_number(code.into_u32())).collect();
+                buttons.sort_unstable();
+                buttons.dedup();
+                state.other_buttons = buttons;
+                let mut axes: Vec<(u32, f32)> = pad.state().axes().filter(|(code, _)| unnamed_axis(*code)).map(|(code, data)| (code.into_u32(), data.value())).collect();
+                axes.sort_by_key(|(code, _)| *code);
+                state.other_axes = axes.into_iter().map(|(_, v)| v).collect();
                 state
             })
             .collect()

@@ -138,3 +138,20 @@ fn the_check_follows_the_files_even_when_nothing_is_marked_changed() {
     assert!(!issues.iter().any(|i| i.error), "{:?}", issues.iter().map(|i| &i.message).collect::<Vec<_>>());
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// O `request_repaint()` no código de um form (Rust) é avisado: ele repinta todas as janelas
+/// inteiras, e o certo quase sempre é a janela do form ou só o controle.
+#[test]
+fn request_repaint_in_form_code_is_warned() {
+    let project = create(&temp("repaint"), "Loja", Language::Rust).unwrap();
+    let entry = &project.forms[0];
+    let source = aylis_project::codegen::entry_source(&project, entry);
+    let mut text = std::fs::read_to_string(&source).unwrap();
+    text.push_str("\nfn relogio(ui: &mut Ui) {\n    ui.request_repaint();\n    ui.request_repaint();\n}\n");
+    std::fs::write(&source, text).unwrap();
+    let mut ui = ui();
+    let issues = check::project(&project, Some(&mut ui), false);
+    let warned: Vec<_> = issues.iter().filter(|i| !i.error && i.message.contains("request_repaint() 2 vez(es)")).collect();
+    assert_eq!(warned.len(), 1, "{issues:#?}");
+    assert!(warned[0].message.contains("repaint_window(self.form.id)") && warned[0].form == entry.name);
+}

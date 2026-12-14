@@ -67,7 +67,17 @@ ui.control_mut(btn).unwrap().set_visible(false).set_width(120.0);   // já refaz
 
 O `get_mut` e o `control_mut` avisam o `Ui` sozinhos: o layout do form é refeito e o
 controle repintado. Só o que a pintura lê de fora do `Ui` (um dado compartilhado, o que chega
-de outra thread) precisa de `ui.damage(id)`.
+de outra thread) precisa de um pedido de pintura, e o pedido vai para o menor pedaço que mudou:
+
+| Pedido | Repinta | Quando |
+|---|---|---|
+| `ui.damage(id)` | só o controle | o dado de um controle mudou (o gráfico, o relógio de uma célula) |
+| `ui.repaint_window(self.form.id)` | a janela do form, inteira | muda muita coisa da janela de uma vez |
+| `ui.request_repaint()` | **todas** as janelas, inteiras | o que é de todas: o tema, o zoom, os ícones |
+
+Um `request_repaint` num relógio de 100 ms repinta 10 vezes por segundo também as janelas
+paradas. A verificação do projeto (`aylis-tool check`, o Executar da IDE) avisa quando o código
+de um form chama o `request_repaint`.
 
 ## Criar e liberar em tempo de execução
 

@@ -334,5 +334,17 @@
   "mixer desligado": "mixeur éteint",
   "ligue o player da Playlist": "liez le lecteur de la Playlist",
   "a lista não tem a faixa {0}": "la liste n'a pas de piste {0}",
-  "o player da Playlist tem de ser um MediaPlayer ou um VideoPlayer": "le lecteur de la Playlist doit être un MediaPlayer ou un VideoPlayer"
+  "o player da Playlist tem de ser um MediaPlayer ou um VideoPlayer": "le lecteur de la Playlist doit être un MediaPlayer ou un VideoPlayer",
+  "Animação": "Animation",
+  "Aparência": "Apparence",
+  "Comportamento": "Comportement",
+  "Cursor de texto": "Curseur de texte",
+  "Dados": "Données",
+  "Fonte": "Police",
+  "Identidade": "Identité",
+  "Layout": "Disposition",
+  "Outros": "Autres",
+  "Pesquisa": "Recherche",
+  "Teclado": "Clavier",
+  "Texto": "Texte"
 }

@@ -89,6 +89,7 @@ impl FrmMarkdownPreview {
 | `highlight` | Destacar | texto | O texto a destacar na página (sem diferença de maiúsculas), como o achado de uma busca: cada ocorrência ganha um fundo, e a página rola até a primeira. |
 | `code_open` | Blocos abertos | lista de números (separados por `;`) | Os números dos blocos de código abertos (na ordem do texto, a partir de 0), separados por `;`: o app guarda (pelo `on_code_toggle`) e devolve no `on_bind` de uma lista. |
 | `code_raw` | Blocos como código | lista de números (separados por `;`) | Os números dos blocos com prévia que mostram o código (como o `code_open`). |
+| `visited_links` | Links visitados | lista de textos (separados por `;`) | Os links já abertos, separados por `;`: o controle acrescenta o que a pessoa clica, e o app pode pôr os de antes (ou limpar). Pintados com o estilo `Markdown.link_visited`. |
 
 ## Eventos
 

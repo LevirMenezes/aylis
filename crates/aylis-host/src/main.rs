@@ -61,6 +61,9 @@ type Output = Arc<Mutex<Box<dyn transport::Outgoing>>>;
 static EVENTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 /// A tela encerrou sem esperar o backend (`Ui::terminate`).
 static TERMINATED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Um projeto sem janela (console, serviço): o que o backend escreve fora do protocolo (o
+/// `print` do usuário) é a saída do programa, não uma linha inválida.
+static PROGRAM_OUTPUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 struct Args {
     png: Option<String>,
@@ -157,6 +160,10 @@ fn parse(line: &str) -> Option<Value> {
     }
     match serde_json::from_str(line) {
         Ok(v) => Some(v),
+        Err(_) if PROGRAM_OUTPUT.load(std::sync::atomic::Ordering::Relaxed) => {
+            println!("{line}");
+            None
+        }
         Err(e) => {
             eprintln!("aylis-host: linha inválida do backend ({e}): {line}");
             None
@@ -185,6 +192,11 @@ fn run(args: Args) -> Result<(), Error> {
     // Os DataModules criados no início: o `on_create` deles espera o backend estar pronto (o
     // `run`), senão o evento sai antes de existir quem o trate.
     let created = aylis_project::data_modules(&ui);
+    // Console e serviço: sem janela (o laço do `aylis`, até o backend parar ou o `on_stop`).
+    let console = project.as_ref().map(|p| p.kind).filter(|k| k.is_console());
+    if console.is_some() {
+        PROGRAM_OUTPUT.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     // Desenvolvimento (a IDE executa com `--dev`): form salvo aparece sem reiniciar, e o
     // canal cifrado com a IDE (inspetor, rastro de eventos).
     let start = if args.dev { aylis_remote::script::start_line().ok_or("--dev: o stdin não trouxe a linha de início")? } else { Value::Null };
@@ -243,17 +255,59 @@ fn run(args: Args) -> Result<(), Error> {
     ui.on_terminate(|_| TERMINATED.store(true, std::sync::atomic::Ordering::Relaxed));
     let form = startup(&mut ui, &mut lines, &out, main_form)?;
     aylis_project::fire_created(&mut ui, &created);
-    let result = match (script, &args.png) {
-        (Some((script, output)), _) => scripted(ui, form, lines, &out, script, output),
-        (None, Some(path)) => headless(ui, form, lines, &out, path),
-        (None, None) => window(ui, form, lines, out.clone(), args.renderer),
+    let mut reader = None;
+    let result = match (script, &args.png, console) {
+        (Some((script, output)), _, _) => scripted(ui, form, lines, &out, script, output),
+        (None, Some(path), _) => headless(ui, form, lines, &out, path),
+        (None, None, Some(kind)) => {
+            let (result, thread) = no_window(ui, lines, out.clone(), kind);
+            reader = Some(thread);
+            result
+        }
+        (None, None, None) => window(ui, form, lines, out.clone(), args.renderer),
     };
     send(&out, &json!({ "event": "closed" }));
     drop(out);
     if let Some(mut child) = child {
         finish(&mut child);
     }
+    // O que o backend ainda escreveu ao terminar (a saída guardada no buffer dele).
+    if let Some(reader) = reader {
+        let _ = reader.join();
+    }
     result
+}
+
+/// Console e serviço (`kind` do projeto): sem janela, pelo laço do `aylis` ([`aylis::console`],
+/// [`aylis::service`]). As mensagens do backend entram pela fila do `post`; o console termina
+/// quando a tela e o backend param (o `ping`), o serviço no `on_stop`. Devolve também a thread que
+/// lê o backend, que segue até ele fechar a saída.
+fn no_window(mut ui: Ui, lines: transport::Incoming, out: Output, kind: aylis_project::ProjectKind) -> (Result<(), Error>, std::thread::JoinHandle<()>) {
+    aylis_remote::set_reader_posters(&mut ui, 1);
+    let poster = ui.poster();
+    let thread = std::thread::spawn(move || {
+        for line in lines {
+            let Ok(line) = line else { break };
+            let Some(message) = parse(&line) else { continue };
+            let out = out.clone();
+            poster.post(move |ui| {
+                if let Some(reply) = handle_message(ui, &message) {
+                    send(&out, &reply);
+                }
+                ui.process_events();
+            });
+        }
+        // O backend terminou: o programa também.
+        poster.post(|ui| ui.request_close());
+    });
+    let result = match kind {
+        aylis_project::ProjectKind::Service => aylis::service::foreground_ui(&mut ui),
+        _ => {
+            aylis::console::run_ui(&mut ui);
+            Ok(())
+        }
+    };
+    (result, thread)
 }
 
 /// Processa os comandos iniciais até o backend mandar `run` (sem `form`, abre o principal

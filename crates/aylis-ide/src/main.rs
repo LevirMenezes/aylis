@@ -23,6 +23,27 @@ use aylis_ide::document::{Document, new_document_ui};
 use aylis_ide::state::shared;
 use aylis_ide::{actions, app};
 
+thread_local! {
+    /// O estado e os painéis da IDE, para o aviso que a thread da limpeza manda pela fila.
+    static IDE: std::cell::RefCell<Option<(aylis_ide::state::Shared, app::Ids)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// O disco da pasta de compilação abaixo do mínimo das Opções: o aviso na barra de situação e
+/// nas Mensagens, com o que a limpeza soltou e o que está livre.
+fn low_disk(ui: &mut aylis_core::Ui, freed_mb: u64, free_gb: &str, min_gb: u64) {
+    let Some((state, ids)) = IDE.with(|t| t.borrow().clone()) else { return };
+    let text = ui.tr(&format!(
+        "Pouco espaço no disco da pasta de compilação: a limpeza soltou {} MB; livres agora: {} GB (mínimo nas Opções: {} GB)",
+        freed_mb, free_gb, min_gb
+    ));
+    {
+        let mut st = state.borrow_mut();
+        st.status = format!("⚠ {text}");
+        st.push(aylis_ide::jobs::OutputLine::new(text, aylis_ide::jobs::OutKind::Warning));
+    }
+    app::refresh(ui, &state, &ids);
+}
+
 fn main() -> ExitCode {
     attach_console();
     match run() {
@@ -60,7 +81,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     // As compilações substituídas ou esquecidas saem do target enquanto a IDE abre.
     // E todo o Rust da máquina passa a compilar na mesma pasta (o padrão; desliga nas Opções).
-    std::thread::spawn(|| {
+    // O aviso de disco acabando vai para a interface quando ela existir (o `Poster` chega depois).
+    let (poster_tx, poster_rx) = std::sync::mpsc::channel::<aylis_core::Poster>();
+    std::thread::spawn(move || {
         let _ = aylis_tools::cargo_config::apply();
         // O Claude Desktop configurado com um `aylis-tool` que sumiu (a pasta de compilação
         // mudou) passa a usar o que está ao lado desta IDE.
@@ -70,9 +93,32 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         // E de tempos em tempos, não só ao abrir: o cargo chamado direto (terminal, editor,
         // agentes) não passa pelo Aylis, e o disco enchia com a IDE aberta (07/12). Cada vez é
         // barata: sem faltar espaço, a limpeza só roda uma vez por hora.
+        // Com o disco abaixo do mínimo, o aviso na barra de situação e nas Mensagens: quando a
+        // limpeza solta algo e, se continuar faltando, uma vez por hora (o disco zerava sem
+        // ninguém saber, 12/12).
+        let mut poster: Option<aylis_core::Poster> = None;
+        let mut pending: Option<(u64, String, u64)> = None;
+        let mut warned: Option<std::time::Instant> = None;
+        let wait = std::time::Duration::from_secs(10 * 60);
         loop {
-            aylis_tools::cleanup::automatic(&aylis_tools::shared_target_dir());
-            std::thread::sleep(std::time::Duration::from_secs(10 * 60));
+            let target = aylis_tools::shared_target_dir();
+            if let Some(r) = aylis_tools::cleanup::automatic(&target).filter(|r| r.low_space)
+                && (r.bytes > 0 || warned.is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(3600)))
+            {
+                warned = Some(std::time::Instant::now());
+                let free = aylis_tools::cleanup::free_space(&target).map_or("?".to_string(), |f| format!("{:.1}", f as f64 / (1024.0 * 1024.0 * 1024.0)));
+                pending = Some((r.bytes / (1024 * 1024), free, aylis_tools::cleanup::Policy::from_settings().min_free_gb));
+            }
+            if let Some(p) = &poster
+                && let Some((freed, free, min)) = pending.take()
+            {
+                p.post(move |ui| low_disk(ui, freed, &free, min));
+            }
+            match poster_rx.recv_timeout(wait) {
+                Ok(p) => poster = Some(p),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => std::thread::sleep(wait),
+            }
         }
     });
     // Dois cliques num projeto já aberto em outra IDE (ou com uma na tela inicial): ele vai
@@ -103,6 +149,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Antes da gravação desta sessão começar: a anterior quebrou?
     let crash = aylis_ide::reportview::previous_crash(std::time::SystemTime::now());
     let mut ide = app::build(state.clone());
+    IDE.with(|t| *t.borrow_mut() = Some((state.clone(), *ide.ids)));
+    let _ = poster_tx.send(ide.ui.poster());
     // Aberta presa ao processo do agente (o job do cliente encerra os processos dele ao fechar):
     // fica na gravação e na barra de situação, porque se o cliente reiniciar a ponte a IDE some
     // sem erro nem registro do Windows (a IDE que sumiu na conferência de 08/11).

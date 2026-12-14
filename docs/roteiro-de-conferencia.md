@@ -2605,7 +2605,7 @@ O que precisa de Mac, celular ou outro hardware está em
      funcionou, ✗ problema e – pulado, o filtro e a busca), o texto do componente (para que serve,
      os recursos e o comportamento esperado, de `assets/catalogo.json`), o componente de verdade no
      palco com o conteúdo de exemplo da galeria (`aylis::samples`) e, à direita, as abas
-     Propriedades (mudar qualquer uma pelo nome), Métodos (chamar com argumentos em JSON) e Eventos
+     Propriedades (o `PropertyInspector`, item 361), Métodos (chamar com argumentos em JSON) e Eventos
      (o que o componente disparou, pelo `EventInterceptor`, com as contagens). "Funcionou" (F2),
      "Não funcionou" (F3, pede a observação e grava junto o tema, as propriedades mudadas, os
      últimos eventos e o esperado), "Pular" (F4) e "Recriar" (F5). Cada marcação vai na hora para
@@ -2615,3 +2615,170 @@ O que precisa de Mac, celular ou outro hardware está em
      Rodar: `cargo run -p revisao_componentes` (ou abrir `RevisaoComponentes.aylisproj` na IDE e F9).
      *Esperado:* marcar dois componentes, fechar e abrir de novo: volta no terceiro, com "2 de 266
      revisados"; o JSON tem os dois.
+356. **"Abrir pasta do projeto" e "Abrir local do executável"** (11/12). O "Abrir pasta do
+     projeto" passava o caminho para o Explorer como vinha. Com `C:/...` (o que o MCP e as
+     sessões mandam), com `\\?\` ou relativo, o Explorer abria a pasta Documentos. Agora o
+     caminho vai no formato do Windows (`aylis_tools::shell::open_folder`), e uma pasta que
+     não existe dá um aviso na barra de status. Novo: **Abrir local do executável**, no menu
+     Projeto e no menu de contexto dos forms. Ele abre a pasta do executável compilado mais
+     recente (debug ou release, ou a cópia da pasta de saída) com o arquivo selecionado. Teste:
+     `shell::tests::the_folder_path_is_what_the_explorer_understands`.
+     *Esperado:* com o projeto aberto pelo Claude, **Projeto → Abrir pasta do projeto** abre a
+     pasta do `.aylisproj`; depois de compilar, **Abrir local do executável** abre a pasta com o
+     `.exe` selecionado; sem compilar, a barra diz que o executável ainda não foi compilado.
+357. **O `Gamepad` lê joysticks** (11/12). Um joystick, volante, pedaleira ou painel de botões
+     (o que não é um controle padrão) agora aparece. Os botões sem nome chegam como `button_1`,
+     `button_2`... no `on_button_down`/`on_button_up` e no `pressed`. Os eixos vêm pelo método
+     `axis(n)` (de 1 a `axis_count`, de -1 a 1, com a zona morta). O `pressed_buttons` lista os
+     apertados agora. Teste: `device::gamepad_reads_the_buttons_and_axes_of_a_joystick` (com um
+     aparelho simulado).
+     *Esperado:* com um joystick ligado, um `Gamepad` com um `on_button_down` que mostra o
+     nome dá `button_1`, `button_2`... para cada botão; o manche mexe o `axis(1)` e o
+     `axis(2)`. A numeração no Linux segue o evdev e precisa ser conferida com um aparelho real.
+358. **Projeto de console** (11/12, tipos de projeto, parte 1). No **Novo projeto**, o passo 1
+     tem o **Tipo** (Aplicativo, Console, Serviço, Biblioteca; nas outras linguagens, veja o 363). O console
+     nasce com o DataModule `dmPrincipal` e o handler do `on_create`, e o designer não cria forms
+     visuais. Roda sem janela (`run_console`) e termina quando não há mais nada agendado. Testes:
+     `aylis-project/project_kinds` e `aylis-tools/project_kinds::the_console_runs_without_a_window_and_ends_when_idle`.
+     Guia: `docs/tipos-de-projeto.md`.
+     *Esperado:* crie um Console, escreva no `on_create` um `println!("oi")` e um
+     `ui.set_timeout(1000, |_| println!("fim"))` e dê F9: em Mensagens sai "oi", um segundo depois
+     "fim" e "Programa terminou."; Arquivo → Novo form recusa ("não tem forms visuais: acrescente um
+     DataModule"). Num terminal,
+     `aylis-tool new <pasta> Lote --kind console` cria o mesmo.
+359. **Projeto de serviço** (11/12, parte 2). O DataModule nasce com um `ServiceEvents`
+     (`on_start`, `on_stop`; `on_pause` e `on_continue` com `allow_pause`). O F9 roda como console:
+     Ctrl+C (ou `aylis::service::stop(ui)`) chama o `on_stop`. O executável se registra com
+     `--install` (que já inicia, com `start: auto`) e sai com `--uninstall`. O Publicar põe a
+     unidade do systemd e o `.plist` ao lado no Linux e no macOS; no Windows, o instalador (o 362).
+     Teste: `aylis-tools/project_kinds::the_service_runs_as_a_console_with_start_and_stop`.
+     No Linux (o Ubuntu do WSL com systemd), `--install`, `systemctl stop` (o `on_stop` rodou) e
+     `--uninstall` foram conferidos.
+     *Esperado:* num terminal **como administrador**, na pasta publicada,
+     `Servico.exe --install` e `sc start <nome>`: o `services.msc` mostra o serviço rodando (o
+     `on_start` gravou o que você pôs nele); `sc stop <nome>` roda o `on_stop`;
+     `Servico.exe --uninstall` tira. Sem administrador, o `--install` diz que falhou com a mensagem
+     do `sc`.
+360. **Projeto de biblioteca (DLL)** (11/12, parte 3). O `Cargo.toml` é `cdylib`, sem executável;
+     o `src/lib.rs` exporta a `show_main_form` (mostra o form principal) e a `last_error`. O F9
+     compila a DLL e chama a função pelo `aylis-tool load-library` (ou roda o programa hospedeiro do
+     `output.host`, com a DLL em `AYLIS_LIBRARY`). O ícone e a versão (o `.res`) vão na própria
+     DLL (`aylis_build::res_link_lines`: o `rustc-cdylib-link-arg`, porque o cargo recusa o
+     `-bins` sem programa). Teste:
+     `aylis-tools/project_kinds::the_library_is_loaded_and_the_exported_function_is_called`.
+     *Esperado:* crie uma Biblioteca, ponha um botão no form e dê F9: a DLL compila e o form abre;
+     fechar termina com "Programa terminou.". Publicar gera a pasta com a `.dll`. No Linux, o 364.
+361. **O `PropertyInspector`** (11/12; aba Additional). Um componente novo do framework: as
+     propriedades de outro componente (`target`) com um editor para cada tipo, como o Object
+     Inspector da IDE: lista de opções no enum, no estilo e no tema; caixa de marcação no lógico;
+     número com a faixa da propriedade; seletor de cor; texto no resto (Enter ou sair grava, Esc
+     desfaz). A propriedade sem valor (a cor ou o tamanho da fonte que vêm do tema) fica num campo vazio, e apagar o campo volta ao tema. Agrupa por categoria (`categories`, títulos traduzidos), filtra pelo nome
+     (`filter`), tem `read_only`, `name_width` e `row_height`; avisa `on_change` (o nome da
+     propriedade) e `on_error` (o valor recusado, e o editor volta). Acompanha o componente sem
+     timer: depois de cada mexida do usuário no app, relê e troca só os editores que mudaram
+     (`refresh` relê na hora). O app de revisão (item 356) usa ele na aba Propriedades. Testes:
+     `property_inspector` (4) e `revisao` (a lista do ActivityRings, o enum numa lista, o
+     AngleDial arrastado).
+     *Esperado:* no app de revisão, num componente com enum (o `h_align` de um Label), a
+     propriedade abre uma lista para escolher; arrastar o ponteiro de um AngleDial muda o número
+     do `angle` na hora; digitar um valor inválido nas margens mostra "Recusado" e o campo volta.
+362. **O instalador do serviço no Windows** (11/12). Com o instalador marcado, o Publicar de um
+     serviço gera o do tipo do projeto, que pede administrador e instala em `Arquivos de Programas`,
+     sem atalhos. O **MSI** registra pelo próprio Windows Installer (`ServiceInstall` com
+     `--service`, `ServiceControl` que inicia ao instalar com `start: auto` e para e tira ao
+     desinstalar); o **NSIS** e o **Inno** chamam o `--install` do executável ao instalar (e o
+     `--uninstall` antes de atualizar e ao desinstalar), com a mensagem se o nome já estiver em uso.
+     De carona, uma correção de todo MSI de app em Rust sem `static_crt`: cada arquivo extra (o
+     runtime do Visual C++) virou o seu componente, e o WiX parou de recusar (WIX0368). Testes:
+     `win_installer::the_service_installers_register_the_service_with_the_exe` (compila no ISCC e no
+     makensis) e `publish::the_service_msi_registers_the_service` (compila no `wix build`).
+     Conferido aqui: o `Servico-1.0.0.msi` publicado de verdade e, na VM do Windows 11 como
+     administrador (11/12), o `msiexec /i` registrou o serviço (`LocalSystem`, automático,
+     `--service`) e iniciou, o `on_start` e o `on_stop` rodaram no `sc start`/`sc stop`, e o
+     `msiexec /x` tirou o serviço e a pasta; o `Servico.exe --install`/`--uninstall` também.
+     **Não conferido:** o instalador NSIS/Inno instalado e o `sc pause`/`sc continue` (veja
+     `docs/testes-em-dispositivos.md`).
+     *Esperado:* num PowerShell **como administrador**, `msiexec /i Servico-1.0.0.msi`: o
+     `services.msc` mostra o serviço rodando; `sc stop <nome>` roda o `on_stop`; desinstalar em
+     Aplicativos tira o serviço e a pasta.
+363. **Console e serviço nas outras 7 linguagens** (11/12). Python, Free Pascal, C++, Go, C#,
+     TypeScript e Java criam console e serviço (o Novo projeto, o `aylis-tool new --kind`, o MCP).
+     Sem janela, o `aylis-host` (o F9) e a casca publicada rodam o laço do Aylis com o backend ao
+     lado: o `print` do handler sai como saída do programa; o console termina quando a tela e o
+     backend param (o `ping`/`pong`, `aylis_remote::remote_idle`); o serviço recebe `on_start` e
+     `on_stop` (também quando o backend manda `close`). A **biblioteca** fica só em Rust: as outras
+     linguagens são recusadas com o motivo (`ProjectKind::refused_in`). De carona: o `on_create`
+     de um DataModule raiz chamava um `sender_as_data_module` que não existia nas 7 linguagens (o
+     gerador agora monta o componente pelo evento; `GENERATOR_VERSION` 44). Testes:
+     `aylis-host/kind_projects` (console e serviço em cada linguagem; pula a que não tem a
+     ferramenta) e `the_library_is_refused_outside_rust`; os 15 rodaram aqui, nenhum pulado.
+     Conferido também o Publicar de um console em Python: o `ConsolePy.exe` escreveu o `print` e
+     terminou sozinho (saída 0). A casca publicada usa o Aylis do crates.io (o `sdk` padrão):
+     funciona para quem publica a partir da próxima versão do Aylis (até lá, com o `sdk` local).
+     *Esperado:* crie um Console em Python, ponha `print("oi")` no `dm_principal_create` e dê F9:
+     em Mensagens sai "oi" e "Programa terminou.". Um Serviço em C# com `Console.WriteLine` no
+     `on_start` e no `on_stop`: F9 mostra o primeiro, Parar mostra o segundo. Uma Biblioteca em Go:
+     o Novo projeto recusa ("a biblioteca (DLL) por enquanto só em Rust").
+364. **Biblioteca e serviço para Linux pelo WSL** (11/12). Com o alvo Linux no Windows, o F9 de
+     uma biblioteca compila a `lib<nome>.so` no WSL (`cargo build --lib`) e chama a função pelo
+     `aylis-tool load-library` de Linux (a janela no WSLg); o Publicar gera a `.so` (com a glibc
+     conferida) e, num serviço, o executável com a `<nome>.service` ao lado. Teste:
+     `wsl::the_library_runs_through_the_linux_load_library`. Conferido aqui: o F9 da biblioteca
+     de exemplo escreveu "ola da biblioteca (linux)"; o Publicar gerou a `libbiblioteca.so` e o
+     serviço com a unidade.
+     *Esperado:* numa Biblioteca, alvo Linux e F9: o form abre no WSLg; Publicar para Linux gera a
+     `.so`.
+365. **Pedidos de 12/12: a lista, os campos, o `Markdown`, a tela cheia, o `WebView` e o
+     `app_command`.**
+     - **A linha cortada no alto que cresce** (`VirtualList` com `measure_items`): a âncora
+       passa a ser o primeiro item inteiro à vista abaixo da linha cortada; o que a pessoa vê
+       fica parado, e a cortada cresce para cima. Teste:
+       `virtual_list_chat::a_row_cut_at_the_top_that_changes_size_keeps_the_list_in_place`
+       (agora confere a linha de baixo parada).
+       *Esperado:* num chat, rolando para cima com as imagens das mensagens antigas chegando, o
+       que está na tela não pula.
+     - **A linha de foco do `Edit`** (Windows 11, Material): a cor do destaque do controle
+       (`accent_color`), depois o token `field_bottom_focus` do tema e, sem nenhum, o
+       `primary` (como antes). Transparente, a linha some. Teste:
+       `modern::the_focused_edit_underline_follows_the_accent_and_the_theme`.
+       *Esperado:* um `Edit` com `accent_color` vermelha mostra a linha vermelha com foco.
+     - **O `Markdown`:** a cor da seleção pelo estilo (`Markdown.<variante>.selection`, o
+       `fill`; sem ele, o `primary` a 28%) e o link visitado (`Markdown.link_visited`; o
+       controle guarda o clicado em `visited_links`, e o app pode pôr os de antes). Teste:
+       `code_blocks_and_spans::an_opened_link_takes_the_visited_style`.
+       *Esperado:* clicar num link troca a cor dele para a do `link_visited` do tema.
+     - **A tela cheia pedida por código não fica guardada:** o `placements.json` só leva a tela
+       cheia do `window_state` do form; o `WindowCommand::SetFullscreen` de um visualizador não
+       reabre mais a janela em tela cheia. **E os cantos:** na tela cheia, retos
+       (`DWMWCP_DONOTROUND`), e os de antes ao sair.
+       *Esperado:* um form com `remember_placement`, `border_style: custom`; `SetFullscreen(true)`
+       por código: cantos retos; fechar o app assim e abrir de novo: a janela volta normal.
+     - **O `DocViewer` na verificação:** o `aylis-tool check`/`build`, o Executar e o designer
+       registram o `DocViewer` (como o 3D). Teste: `check_tests::the_check_loads_a_form_with_a_doc_viewer`.
+       *Esperado:* um form com `DocViewer` roda pelo F9 sem "classe 'DocViewer' não registrada".
+     - **`WebView.scripts`** (ligado por padrão, decidido em 12/12): desligado, a página não roda
+       JavaScript (WebView2, WebKit, Android; no navegador, o `sandbox` sem `allow-scripts`).
+       Teste: `environment::turning_scripts_off_reaches_the_platform_and_the_iframe_sandbox`.
+       *Esperado:* `html` = `<p id=x>a</p><script>x.textContent='b'</script>` com `scripts`
+       desligado mostra "a".
+     - **O `wheel` no `app_command`:** `notches` (dentes, com o passo do app) ou `delta_x`/`delta_y`
+       (pixels, o touchpad), com `modifiers`. Teste:
+       `protocol::the_wheel_command_reaches_the_on_wheel_of_the_control`.
+     - **O aviso do `request_repaint`:** a verificação do projeto avisa o código de form (Rust)
+       que chama o `request_repaint()`, sugerindo o `repaint_window(self.form.id)` ou o
+       `damage`; o guia `docs/tempo-de-execucao.md` traz a tabela dos três. Teste:
+       `check::request_repaint_in_form_code_is_warned`.
+366. **A limpeza da pasta de compilação única** (12/12; a pasta continua uma só). Conferido no
+     cargo: a trava cobre o build inteiro, mas o `cargo test` a solta antes de rodar os testes,
+     que leem `deps` sem ela. A limpeza agora distingue ninguém usando, só compilando (as regras
+     rodam perfil a perfil, com a trava) e alguém lendo sem a trava (`cargo test`, rustdoc, um
+     executável de teste, o `test-all`: não apaga unidade). Também:
+     - a emergência de disco vai em etapas e nunca tira o usado na última hora;
+     - a unidade com arquivo preso fica inteira;
+     - a marca `.aylis-cleanup` anda no Windows;
+     - o `check` e o build do mesmo alvo não se apagam.
+
+     O aviso de disco acabando sai na IDE (barra e Mensagens) e no `aylis-tool`. Testes: os 17 do
+     `cleanup` (6 novos).
+     *Esperado:* com a IDE aberta, a pasta para de crescer a cada versão; um `cargo test` com o
+     disco quase cheio não falha mais com LNK1120.

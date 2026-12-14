@@ -368,14 +368,17 @@ pub fn paint_field_underline(canvas: &mut dyn Canvas, ctx: &PaintCtx<'_>) {
 /// Como [`paint_field_underline`], na caixa `r` (o campo sem o texto de ajuda embaixo).
 pub fn paint_field_underline_in(canvas: &mut dyn Canvas, ctx: &PaintCtx<'_>, r: RectF) {
     let theme = ctx.theme;
+    // Com foco: o destaque do controle (`accent_color`), o token `field_bottom_focus` do tema e,
+    // sem nenhum, o `primary`. Transparente, a linha some.
+    let focus = ctx.colors.accent.or_else(|| theme.color_if_any("field_bottom_focus")).unwrap_or_else(|| theme.color("primary"));
     let (color, width) = match (ctx.look(), ctx.state.focused) {
-        (Look::Material2, true) => (theme.color("primary"), 2.0),
+        (Look::Material2, true) => (focus, 2.0),
         (Look::Material2, false) => (theme.color("text_muted"), 1.0),
-        (Look::Win11, true) => (theme.color("primary"), 2.0),
+        (Look::Win11, true) => (focus, 2.0),
         (Look::Win11, false) => (theme.color("field_bottom"), 1.0),
         // O campo "filled" do Material 3 também tem a linha embaixo.
         (Look::Material3, focused) if ctx.variant() == "filled" => {
-            if focused { (theme.color("primary"), 2.0) } else { (theme.color("text_muted"), 1.0) }
+            if focused { (focus, 2.0) } else { (theme.color("text_muted"), 1.0) }
         }
         _ => return,
     };

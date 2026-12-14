@@ -993,7 +993,7 @@ pub enum NativeView {
     /// O ambiente do navegador (só ao criar a vista; o relatório do Tabernáculo, W07):
     /// `background` é a cor antes da primeira pintura da página; `data_dir`, a pasta de dados
     /// (vazia: a do sistema); `browser_args`, os argumentos do navegador do sistema (o WebView2).
-    Web { url: String, html: String, generation: u64, navigation: Vec<String>, sandbox: String, background: Option<crate::Color>, data_dir: String, browser_args: String },
+    Web { url: String, html: String, generation: u64, navigation: Vec<String>, sandbox: String, background: Option<crate::Color>, data_dir: String, browser_args: String, scripts: bool },
 }
 
 /// Mensagem de uma página do navegador embutido para o app: o texto e a URL de quem mandou.

@@ -55,6 +55,61 @@ fn default_vscode_locations() -> Vec<PathBuf> {
     out
 }
 
+/// O caminho como o gerenciador de arquivos do sistema entende: absoluto e, no Windows, com
+/// `\` e sem o prefixo `\\?\`. O Explorer recebia `C:/projeto` (o caminho que o MCP e as
+/// sessões mandam), `\\?\C:\projeto` (o do `canonicalize`) ou um relativo, não o reconhecia e
+/// abria a pasta Documentos: o "Abrir pasta do projeto" quase nunca abria a pasta.
+pub fn native_path(path: &Path) -> PathBuf {
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    if !cfg!(windows) {
+        return absolute;
+    }
+    let text = absolute.to_string_lossy().replace('/', "\\");
+    let text = match text.strip_prefix(r"\\?\UNC\") {
+        Some(rest) => format!(r"\\{rest}"),
+        None => text.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(text),
+    };
+    PathBuf::from(text)
+}
+
+/// Abre a pasta `dir` no gerenciador de arquivos do sistema (o Explorer no Windows, o Finder
+/// no macOS, o padrão do Linux).
+pub fn open_folder(dir: &Path) -> Result<(), String> {
+    let dir = native_path(dir);
+    if !dir.is_dir() {
+        return Err(format!("a pasta {} não existe", dir.display()));
+    }
+    open(&dir.to_string_lossy())
+}
+
+/// Abre a pasta de `file` no gerenciador de arquivos com ele selecionado (o "Mostrar na pasta"):
+/// o Explorer com `/select`, o Finder com `open -R`; no Linux, só a pasta (o `xdg-open` não
+/// seleciona).
+pub fn reveal(file: &Path) -> Result<(), String> {
+    let file = native_path(file);
+    if !file.exists() {
+        return Err(format!("{} não existe", file.display()));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // O Explorer lê o `/select,` com o caminho entre aspas num argumento só, sem o escape
+        // do Rust (que poria aspas em volta do `/select` inteiro). Aspas no caminho não existem
+        // no Windows (o nome de arquivo não aceita).
+        let arg = format!("/select,\"{}\"", file.display());
+        Command::new("explorer").raw_arg(arg).spawn().map(|_| ()).map_err(|e| format!("explorer: {e}"))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let status = crate::process::quiet(Command::new("open").arg("-R").arg(&file)).status().map_err(|e| format!("open: {e}"))?;
+        if status.success() { Ok(()) } else { Err(format!("open saiu com {status}")) }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        open_folder(file.parent().unwrap_or(Path::new("/")))
+    }
+}
+
 /// Roda o VS Code com `args`, chamado direto (no Windows, o `code.cmd`: a biblioteca padrão do
 /// Rust escapa os argumentos de um `.cmd`, e recusa os que não dá para escapar com segurança).
 pub fn run_vscode<I: IntoIterator<Item = S>, S: AsRef<OsStr>>(args: I) -> Result<(), String> {
@@ -95,5 +150,20 @@ mod tests {
         assert!(!super::default_vscode_locations().is_empty());
         // Achado ou não, a busca não roda nada.
         let _ = super::vscode();
+    }
+
+    /// O Explorer só reconhece o caminho do Windows: com `/`, com `\\?\` ou relativo, abria a
+    /// pasta Documentos.
+    #[cfg(windows)]
+    #[test]
+    fn the_folder_path_is_what_the_explorer_understands() {
+        use std::path::Path;
+        let p = |s: &str| super::native_path(Path::new(s)).display().to_string();
+        assert_eq!(p("C:/Users/x/Meu Projeto"), r"C:\Users\x\Meu Projeto");
+        assert_eq!(p(r"\\?\C:\Users\x\proj"), r"C:\Users\x\proj");
+        assert_eq!(p(r"\\?\UNC\servidor\pasta"), r"\\servidor\pasta");
+        let relative = p("proj");
+        assert!(Path::new(&relative).is_absolute() && !relative.contains('/'), "{relative}");
+        assert!(super::open_folder(Path::new("C:/nao/existe/aqui")).is_err(), "pasta que não existe é erro, não a pasta Documentos");
     }
 }

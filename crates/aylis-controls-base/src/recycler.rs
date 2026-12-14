@@ -1241,9 +1241,19 @@ impl VirtualList {
 
     /// O item à vista no começo da área e quanto dele já passou: o que fica no mesmo pixel
     /// quando os tamanhos ou os itens antes dele mudam.
+    ///
+    /// Com a linha do alto cortada, a âncora é a primeira inteira abaixo dela: o que a pessoa
+    /// vê fica parado, e a cortada que cresce ou encolhe muda para cima (as mensagens antigas
+    /// entrando por cima no chat, com as imagens ainda chegando).
     fn view_anchor(&self, count: usize) -> (usize, f32) {
-        let line = self.line_at(self.offset, count).min(self.lines(count).saturating_sub(1));
-        (line * self.lanes(), self.offset - self.line_start(line, count))
+        let lines = self.lines(count);
+        let line = self.line_at(self.offset, count).min(lines.saturating_sub(1));
+        let delta = self.offset - self.line_start(line, count);
+        if delta > 0.5 && line + 1 < lines {
+            let next = line + 1;
+            return (next * self.lanes(), self.offset - self.line_start(next, count));
+        }
+        (line * self.lanes(), delta)
     }
 
     /// Volta o item `item` para o mesmo pixel (`delta` dele passado do começo da área).

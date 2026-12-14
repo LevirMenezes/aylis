@@ -268,9 +268,28 @@ fn linux_wsl(project: &Project, options: &Options, out: &Path, control: &Control
         Some(3) => return Err("o Rust não está instalado no Linux do WSL (Ferramentas → Verificar ambiente instala)".into()),
         Some(c) => return Err(format!("a compilação no WSL terminou com código {c} (veja as mensagens)")),
     }
+    if project.kind == aylis_project::ProjectKind::Library {
+        let lib = out.join(crate::wsl::linux_library_file(project));
+        sink(Event::Line(format!("{} ({})", lib.display(), size(&lib)), LineKind::Tool));
+        check_glibc(&lib, sink);
+        return Ok(Published { main: lib, dir: out.to_path_buf() });
+    }
     let exe = out.join(&app_file);
     sink(Event::Line(format!("{} ({})", exe.display(), size(&exe)), LineKind::Tool));
     check_glibc(&exe, sink);
+    if project.kind == aylis_project::ProjectKind::Service {
+        // A unidade do systemd ao lado (com o caminho do executável no Linux; o `--install` grava
+        // a dele com o caminho da hora). Sem pacote: o serviço se registra pelo `--install`.
+        let name = project.service_name();
+        if !aylis_project::valid_service_name(&name) {
+            return Err(format!("'{name}' não serve como nome de serviço (Projeto → Opções: letras, números, '-', '_' e '.')"));
+        }
+        let unit = out.join(format!("{name}.service"));
+        let exe_linux = crate::wsl::to_linux(&exe);
+        std::fs::write(&unit, aylis_project::service::systemd_unit(project, &exe_linux)).map_err(|e| format!("{}: {e}", unit.display()))?;
+        sink(Event::Line(format!("Serviço '{name}': no Linux, registre com \"sudo ./{app_file} --install\" e tire com --uninstall ({} ao lado).", unit.display()), LineKind::Tool));
+        return Ok(Published { main: exe, dir: out.to_path_buf() });
+    }
     if options.installer {
         // O mesmo `.deb` do Linux, montado aqui (o executável veio do WSL).
         let deb = linux_package(project, &[(app_file.clone(), exe)], &app_file, out, sink)?;
@@ -304,7 +323,8 @@ fn desktop_rust(project: &Project, options: &Options, out: &Path, control: &Cont
     sink(Event::Step(format!("Compilando {} ({})…", project.name, if options.debug { "desenvolvimento" } else { "otimizado" })));
     // O binário do projeto (`output.bin`, ou o `[[bin]]`; I08 do Tabernáculo).
     let package = project.bin_name();
-    let mut args = vec!["build", "--bin", package.as_str()];
+    let library = project.kind == aylis_project::ProjectKind::Library;
+    let mut args = if library { vec!["build", "--lib"] } else { vec!["build", "--bin", package.as_str()] };
     if !options.debug {
         args.push("--release");
     }
@@ -314,6 +334,9 @@ fn desktop_rust(project: &Project, options: &Options, out: &Path, control: &Cont
         args.extend(["--target", triple]);
     }
     let built = cargo("cargo", &args, &project.code_dir(), &[], control, sink)?;
+    if library {
+        return publish_library(project, &built, out, sink);
+    }
     let exe_path = built
         .artifacts
         .iter()
@@ -344,6 +367,11 @@ fn desktop_rust(project: &Project, options: &Options, out: &Path, control: &Cont
         extra.extend(webview2_fixed_runtime(project, out, control, sink)?);
         extra.extend(win_installer::copy_extra_files(project, out, sink)?);
     }
+    // O serviço: o que o registra no sistema (o executável faz com `--install`; a unidade e o
+    // `.plist` vão ao lado dele para quem registra à mão).
+    if project.kind == aylis_project::ProjectKind::Service {
+        extra.extend(service_files(project, &dest, out, sink)?);
+    }
     // A assinatura (Authenticode) com o certificado da máquina: o `.exe` antes de entrar no
     // instalador, e o instalador depois. Sem certificado, um aviso só; o Executar não assina.
     let signing = if cfg!(windows) && !options.debug {
@@ -358,6 +386,16 @@ fn desktop_rust(project: &Project, options: &Options, out: &Path, control: &Cont
     if updater {
         let manifest = write_update_manifest(project, &dest, &extra, None)?;
         sink(Event::Line(format!("{} (suba junto com o executável)", manifest.display()), LineKind::Tool));
+    }
+    // Console: a pasta com o executável (o instalador e o atalho no menu são de quem tem janela).
+    // O serviço tem instalador no Windows (registra o serviço) e se registra pelo `--install` nos
+    // outros sistemas.
+    let no_installer = project.kind == aylis_project::ProjectKind::Console || (project.kind == aylis_project::ProjectKind::Service && !cfg!(windows));
+    if no_installer {
+        if options.installer {
+            sink(Event::Line(format!("Sem instalador para um projeto de {}: a pasta publicada é o programa.", project.kind.title().to_lowercase()), LineKind::Tool));
+        }
+        return Ok(Published { main: dest, dir: out.to_path_buf() });
     }
     if options.installer && cfg!(windows) {
         // O tipo de instalador do projeto (`publish.windows.installer`): o `.msi` é o padrão.
@@ -383,6 +421,54 @@ fn desktop_rust(project: &Project, options: &Options, out: &Path, control: &Cont
     }
     linux_menu_shortcut(project, &dest, sink);
     Ok(Published { main: dest, dir: out.to_path_buf() })
+}
+
+/// A biblioteca publicada (`kind: library`): o `cdylib` (a DLL, `.so` ou `.dylib`) na pasta, com
+/// o nome que o cargo deu (o que o hospedeiro carrega).
+fn publish_library(project: &Project, built: &crate::process::CargoOutput, out: &Path, sink: Sink) -> Result<Published, String> {
+    let file = built
+        .artifacts
+        .iter()
+        .filter(|a| a.kinds.iter().any(|k| k == "cdylib"))
+        .flat_map(|a| a.filenames.iter())
+        .find(|f| f.extension().is_some_and(|x| x == std::env::consts::DLL_EXTENSION))
+        .ok_or("o cargo não informou a biblioteca (o crate-type \"cdylib\" do Cargo.toml)")?;
+    let dest = out.join(file.file_name().ok_or("biblioteca sem nome")?);
+    std::fs::copy(file, &dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+    sink(Event::Line(format!("{} ({})", dest.display(), size(&dest)), LineKind::Tool));
+    if cfg!(windows) {
+        visual_cpp_runtime(project, out, sink)?;
+    }
+    sink(Event::Line(format!("Funções exportadas: as `extern \"C\"` do src/lib.rs (a do esqueleto: {}).", aylis_project::LIBRARY_ENTRY), LineKind::Tool));
+    Ok(Published { main: dest, dir: out.to_path_buf() })
+}
+
+/// Ao lado do executável de um serviço: a unidade do systemd (Linux) e o `.plist` do launchd
+/// (macOS). O `--install` grava os dele com o caminho do executável na hora; estes levam o da
+/// pasta publicada, para editar se o programa for para outro lugar.
+fn service_files(project: &Project, exe: &Path, out: &Path, sink: Sink) -> Result<Vec<PathBuf>, String> {
+    let name = project.service_name();
+    if !aylis_project::valid_service_name(&name) {
+        return Err(format!("'{name}' não serve como nome de serviço (Projeto → Opções: letras, números, '-', '_' e '.')"));
+    }
+    let mut files = Vec::new();
+    let exe_text = exe.display().to_string();
+    if cfg!(target_os = "linux") {
+        let unit = out.join(format!("{name}.service"));
+        std::fs::write(&unit, aylis_project::service::systemd_unit(project, &exe_text)).map_err(|e| format!("{}: {e}", unit.display()))?;
+        files.push(unit);
+    }
+    if cfg!(target_os = "macos") {
+        let plist = out.join(format!("{name}.plist"));
+        std::fs::write(&plist, aylis_project::service::launchd_plist(project, &exe_text)).map_err(|e| format!("{}: {e}", plist.display()))?;
+        files.push(plist);
+    }
+    let exe_name = exe.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    sink(Event::Line(
+        format!("Serviço '{name}': registre com \"{exe_name} --install\" (como administrador; no Linux e no macOS, sudo) e tire com --uninstall."),
+        LineKind::Tool,
+    ));
+    Ok(files)
 }
 
 /// Um GUID estável derivado do texto (o UpgradeCode: o mesmo em todas as versões, para o
@@ -422,7 +508,15 @@ pub fn wix_source(project: &Project, exe_path: &Path, extra: &[PathBuf]) -> Stri
     let exe_name = exe_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let upgrade = stable_guid(&project.identifier());
     // Os arquivos ao lado do executável (o compilador DXC do traçado de raios).
-    let extra_files: String = extra.iter().enumerate().filter(|(_, p)| !p.is_dir()).map(|(i, p)| format!("\n          <File Id=\"Extra{i}\" Source=\"{}\" />", xml_escape(&p.display().to_string()))).collect();
+    // Um componente por arquivo: o WiX recusa o GUID automático num componente com mais de um
+    // arquivo com versão (o runtime do Visual C++ junto do executável dava o WIX0368).
+    let extra_files: String = extra
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| !p.is_dir())
+        .map(|(i, p)| format!("\n        <Component Id=\"Extra{i}\" Guid=\"*\">\n          <File Id=\"Extra{i}\" Source=\"{}\" KeyPath=\"yes\" />\n        </Component>", xml_escape(&p.display().to_string())))
+        .collect();
+    let extra_refs: String = extra.iter().enumerate().filter(|(_, p)| !p.is_dir()).map(|(i, _)| format!("\n      <ComponentRef Id=\"Extra{i}\" />")).collect();
     // As pastas (o runtime de versão fixa do WebView2) vão inteiras, com o nome delas: o
     // `Files` do WiX 5 gera um componente por arquivo.
     let extra_dirs: Vec<(usize, &PathBuf)> = extra.iter().enumerate().filter(|(_, p)| p.is_dir()).collect();
@@ -500,10 +594,34 @@ pub fn wix_source(project: &Project, exe_path: &Path, extra: &[PathBuf]) -> Stri
                 )
             })
             .unwrap_or_default();
-    let shortcut_end = match aumid {
-        Some(id) => format!(">\n          <ShortcutProperty Key=\"System.AppUserModel.ID\" Value=\"{id}\" />\n        </Shortcut>"),
-        None => " />".to_string(),
+    // O serviço (`kind: service`): o Windows Installer registra, inicia (início automático), para
+    // e tira o serviço; o executável roda com `--service` (o que o SCM chama). Sem atalho.
+    let service = project.kind == aylis_project::ProjectKind::Service;
+    let service_xml = if service {
+        let name = xml_escape(&project.service_name());
+        let display = xml_escape(project.service_display_name());
+        let description = project.service.description.trim();
+        let description = if description.is_empty() { String::new() } else { format!(" Description=\"{}\"", xml_escape(description)) };
+        let (start, control_start) = match project.service.start {
+            aylis_project::ServiceStart::Auto => ("auto", " Start=\"install\""),
+            aylis_project::ServiceStart::Manual => ("demand", ""),
+        };
+        format!(
+            "\n          <ServiceInstall Id=\"AylisService\" Name=\"{name}\" DisplayName=\"{display}\"{description} Type=\"ownProcess\" Start=\"{start}\" ErrorControl=\"normal\" Arguments=\"--service\" Vital=\"yes\" />\n          <ServiceControl Id=\"AylisServiceControl\" Name=\"{name}\"{control_start} Stop=\"both\" Remove=\"uninstall\" Wait=\"yes\" />"
+        )
+    } else {
+        String::new()
     };
+    let start_menu = if service {
+        String::new()
+    } else {
+        format!(
+            "\n    <StandardDirectory Id=\"ProgramMenuFolder\">\n      <Component Id=\"StartMenu\" Guid=\"*\">\n        <Shortcut Id=\"AppShortcut\" Name=\"{app}\" Target=\"[INSTALLFOLDER]{exe_name}\" WorkingDirectory=\"INSTALLFOLDER\"{shortcut_end}\n        <RegistryValue Root=\"HKCU\" Key=\"Software\\aylis\\{app}\" Name=\"atalho\" Type=\"integer\" Value=\"1\" KeyPath=\"yes\" />{app_ids}\n      </Component>{scheme_component}\n    </StandardDirectory>",
+            shortcut_end = shortcut_end(aumid),
+        )
+    };
+    let start_menu_ref = if service { "" } else { "\n      <ComponentRef Id=\"StartMenu\" />" };
+    let (scheme_ref, toast_ref) = if service { ("", "") } else { (scheme_ref, toast_ref) };
     format!(
         r#"<!-- Gerado pelo aylis (Publicar → Windows → instalador). -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
@@ -513,25 +631,26 @@ pub fn wix_source(project: &Project, exe_path: &Path, extra: &[PathBuf]) -> Stri
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="{app}">
         <Component Id="MainExe" Guid="*">
-          <File Id="AppExe" Source="{source}" KeyPath="yes" />{extra_files}
-        </Component>{dir_entries}
+          <File Id="AppExe" Source="{source}" KeyPath="yes" />{service_xml}
+        </Component>{extra_files}{dir_entries}
       </Directory>
-    </StandardDirectory>
-    <StandardDirectory Id="ProgramMenuFolder">
-      <Component Id="StartMenu" Guid="*">
-        <Shortcut Id="AppShortcut" Name="{app}" Target="[INSTALLFOLDER]{exe_name}" WorkingDirectory="INSTALLFOLDER"{shortcut_end}
-        <RegistryValue Root="HKCU" Key="Software\aylis\{app}" Name="atalho" Type="integer" Value="1" KeyPath="yes" />{app_ids}
-      </Component>{scheme_component}
-    </StandardDirectory>
+    </StandardDirectory>{start_menu}
     <Feature Id="Main" Title="{app}">
-      <ComponentRef Id="MainExe" />
-      <ComponentRef Id="StartMenu" />{scheme_ref}{toast_ref}{dir_files}
+      <ComponentRef Id="MainExe" />{extra_refs}{start_menu_ref}{scheme_ref}{toast_ref}{dir_files}
     </Feature>{webview_acl}
   </Package>
 </Wix>
 "#,
         source = xml_escape(&exe_path.display().to_string()),
     )
+}
+
+/// O fim do `<Shortcut>` do menu Iniciar: com o AppUserModelID, a propriedade dentro dele.
+fn shortcut_end(aumid: Option<&str>) -> String {
+    match aumid {
+        Some(id) => format!(">\n          <ShortcutProperty Key=\"System.AppUserModel.ID\" Value=\"{id}\" />\n        </Shortcut>"),
+        None => " />".to_string(),
+    }
 }
 
 /// Python, TypeScript, C#, Java, Go, C++ e Free Pascal: dois programas numa pasta. O
@@ -637,6 +756,16 @@ fn desktop_shell(project: &Project, options: &Options, out: &Path, control: &Con
     crate::codesign::apply(&signing, &to_sign, true, control, sink)?;
     let note = if needs.is_empty() { String::new() } else { format!("; a máquina precisa d{needs}") };
     sink(Event::Line(format!("{} ({}{note})", dest.display(), size(&dest)), LineKind::Tool));
+    // O serviço: a unidade e o `.plist` ao lado (o `--install` da tela registra); como no Rust,
+    // sem instalador fora do Windows. O console sai sem instalador.
+    if project.kind == aylis_project::ProjectKind::Service {
+        service_files(project, &dest, &app, sink)?;
+    }
+    let no_installer = project.kind == aylis_project::ProjectKind::Console || (project.kind == aylis_project::ProjectKind::Service && !cfg!(windows));
+    if options.installer && no_installer {
+        sink(Event::Line(format!("Sem instalador para um projeto de {}: a pasta publicada é o programa.", project.kind.title().to_lowercase()), LineKind::Tool));
+        return Ok(Published { main: dest, dir: app });
+    }
     if options.installer {
         // No Linux, o `.deb` com a pasta inteira (a tela e o backend).
         if cfg!(target_os = "linux") {
@@ -2982,6 +3111,48 @@ mod tests {
         assert!(run.status.success(), "{log}
 {wxs}");
         assert!(msi.is_file(), "o .msi: {log}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// O `.msi` de um serviço registra, inicia, para e tira o serviço (o `ServiceInstall` e o
+    /// `ServiceControl` do WiX, com o `--service` que o SCM chama), sem atalho no menu; compila
+    /// no `wix build` de verdade (sem o WiX, só o texto). Instalar de fato pede administrador
+    /// (testes-em-dispositivos).
+    #[test]
+    fn the_service_msi_registers_the_service() {
+        let base = std::env::temp_dir().join(format!("aylis_wix_service_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let mut project = aylis_project::create_kind(&base.join("proj"), "Coletor", aylis_project::Language::Rust, aylis_project::ProjectKind::Service).unwrap();
+        project.service.description = "Coleta as leituras & grava".into();
+        let exe = base.join("coletor.exe");
+        std::fs::write(&exe, b"MZ").unwrap();
+        let wxs = wix_source(&project, &exe, &[]);
+        let name = project.service_name();
+        assert!(wxs.contains(&format!(r#"<ServiceInstall Id="AylisService" Name="{name}" DisplayName="Coletor" Description="Coleta as leituras &amp; grava" Type="ownProcess" Start="auto" ErrorControl="normal" Arguments="--service""#)), "{wxs}");
+        assert!(wxs.contains(&format!(r#"<ServiceControl Id="AylisServiceControl" Name="{name}" Start="install" Stop="both" Remove="uninstall" Wait="yes" />"#)), "{wxs}");
+        assert!(!wxs.contains("StartMenu") && !wxs.contains("<Shortcut"), "sem atalho: {wxs}");
+        // Início manual: registra sem iniciar.
+        project.service.start = aylis_project::ServiceStart::Manual;
+        let manual = wix_source(&project, &exe, &[]);
+        assert!(manual.contains(r#"Start="demand""#) && !manual.contains(r#"Start="install""#), "{manual}");
+        project.service.start = aylis_project::ServiceStart::Auto;
+        if let Some(wix) = wix() {
+            // Com o runtime do Visual C++ ao lado (DLLs com versão, um componente cada: juntas no
+            // do executável, o WiX recusava com o WIX0368).
+            let extra = crate::vcruntime::copy_beside_for(&base, "x64").unwrap_or_default();
+            let wxs = wix_source(&project, &exe, &extra);
+            assert_eq!(wxs.matches("<Component Id=\"Extra").count(), extra.len(), "{wxs}");
+            let wxs_path = base.join("instalador.wxs");
+            std::fs::write(&wxs_path, &wxs).unwrap();
+            let msi = base.join("Coletor.msi");
+            let run = wix_command(&wix).unwrap().arg("build").arg(&wxs_path).arg("-arch").arg("x64").arg("-o").arg(&msi).output().unwrap();
+            let log = format!("{}{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+            assert!(run.status.success(), "{log}\n{wxs}");
+            assert!(msi.is_file(), "o .msi: {log}");
+        } else {
+            eprintln!("sem o WiX: só o texto do .wxs");
+        }
         let _ = std::fs::remove_dir_all(&base);
     }
 }

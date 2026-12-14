@@ -355,6 +355,13 @@ fn the_version_resource_goes_to_the_bins_the_tests_and_the_examples() {
     std::fs::create_dir_all(dir.join("examples")).unwrap();
     assert_eq!(kinds(&dir), ["cargo:rustc-link-arg-bins", "cargo:rustc-link-arg-tests", "cargo:rustc-link-arg-examples"]);
     assert!(res_link_lines(std::path::Path::new("out/app.res"), &dir).iter().all(|l| l.ends_with("app.res")));
+    // O projeto de biblioteca: o `cdylib` sem programa leva o `.res` na própria DLL (o cargo
+    // recusa o `-bins` sem programa).
+    std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"app\"\n\n[lib]\ncrate-type = [\"cdylib\", \"rlib\"]\n").unwrap();
+    assert_eq!(kinds(&dir), ["cargo:rustc-cdylib-link-arg", "cargo:rustc-link-arg-tests", "cargo:rustc-link-arg-examples"]);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("src/main.rs"), "fn main() {}").unwrap();
+    assert_eq!(kinds(&dir)[0], "cargo:rustc-link-arg-bins");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

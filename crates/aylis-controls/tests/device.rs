@@ -304,6 +304,47 @@ fn gamepad_reports_buttons_sticks_and_connection() {
     assert_eq!(*log.borrow(), ["on_disconnect:", "on_change:"]);
 }
 
+/// Um joystick (o que não é um controle padrão): os botões sem nome chegam como `button_N`, e
+/// os eixos pelo `axis(n)`.
+#[test]
+fn gamepad_reads_the_buttons_and_axes_of_a_joystick() {
+    use aylis_core::platform::GamepadState;
+    let mut ui = Ui::new();
+    aylis_controls::register(&mut ui);
+    let form = ui.add_root(Form::new("t", 100.0, 100.0));
+    let pads = std::sync::Arc::new(std::sync::Mutex::new(vec![GamepadState { name: "Arcade Stick".into(), ..Default::default() }]));
+    ui.services_mut().gamepads = Some(Box::new(FakePads(pads.clone())));
+    let pad = ui.create("Gamepad", Some(form)).unwrap();
+    let log = record(&mut ui, pad, &["on_button_down", "on_button_up", "on_change"]);
+    let mut t = 0.0;
+    let mut frame = |ui: &mut Ui| {
+        t += 0.6;
+        ui.set_time(t);
+        ui.run_timers();
+    };
+    frame(&mut ui);
+    frame(&mut ui);
+    log.borrow_mut().clear();
+    {
+        let mut p = pads.lock().unwrap();
+        p[0].other_buttons = vec![3, 12];
+        p[0].other_axes = vec![0.05, -0.7, 1.0];
+    }
+    frame(&mut ui);
+    assert_eq!(*log.borrow(), ["on_button_down:button_3", "on_button_down:button_12", "on_change:"]);
+    assert_eq!(ui.invoke(pad, "pressed", &[PropValue::from("button_12")]).unwrap(), PropValue::Bool(true));
+    assert_eq!(ui.invoke(pad, "pressed", &[PropValue::from("button_4")]).unwrap(), PropValue::Bool(false));
+    assert_eq!(ui.get_prop(pad, "pressed_buttons").unwrap(), PropValue::from("button_3;button_12"));
+    assert_eq!(ui.get_prop(pad, "axis_count").unwrap(), PropValue::from(3u32));
+    assert_eq!(ui.invoke(pad, "axis", &[PropValue::Int(1)]).unwrap(), PropValue::Float(0.0), "dentro da zona morta");
+    assert!((ui.invoke(pad, "axis", &[PropValue::Int(2)]).unwrap().to_f64().unwrap() + 0.7).abs() < 1e-6);
+    assert_eq!(ui.invoke(pad, "axis", &[PropValue::Int(9)]).unwrap(), PropValue::Float(0.0), "eixo que não existe");
+    log.borrow_mut().clear();
+    pads.lock().unwrap()[0].other_buttons = vec![12];
+    frame(&mut ui);
+    assert_eq!(*log.borrow(), ["on_button_up:button_3"]);
+}
+
 #[test]
 fn screen_answers_the_monitors_through_invoke() {
     use aylis_core::monitors::Monitor;

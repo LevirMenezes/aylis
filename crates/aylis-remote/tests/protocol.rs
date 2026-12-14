@@ -645,3 +645,31 @@ fn the_components_of_a_frame_include_its_open_popover() {
     let outer = names(&mut ui, main);
     assert!(!outer.contains(&"popAcoes".to_string()), "{outer:?}");
 }
+
+/// A rodinha do mouse pelo comando `wheel`: o `on_wheel` do componente sob o ponto recebe o
+/// mesmo de uma roda de verdade (dentes com o passo do app, ou pixels do touchpad).
+#[test]
+fn the_wheel_command_reaches_the_on_wheel_of_the_control() {
+    let mut ui = ui();
+    run(&mut ui, json!({ "cmd": "load", "layout": {
+        "class": "Form", "name": "Frm", "width": 400, "height": 300, "children": [
+            { "class": "Panel", "name": "pnlPlanta", "align": "client" }
+        ]
+    }}));
+    let panel = ui.find("pnlPlanta").unwrap();
+    let got = Rc::new(RefCell::new(Vec::new()));
+    let g = got.clone();
+    ui.on(panel, "on_wheel", move |_, _, args| {
+        if let aylis_core::EventArgs::Wheel(w) = args {
+            g.borrow_mut().push((w.delta.y, w.lines, w.modifiers.ctrl, w.position.x));
+        }
+    });
+    let step = ui.scroll_options().wheel_step;
+    run(&mut ui, json!({ "cmd": "wheel", "target": "pnlPlanta", "x": 300, "y": 200, "notches": 2, "modifiers": "Ctrl" }));
+    run(&mut ui, json!({ "cmd": "wheel", "target": "pnlPlanta", "delta_y": -15.5 }));
+    let got = got.borrow();
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert_eq!(got[0], (2.0 * step, true, true, 300.0));
+    assert_eq!((got[1].0, got[1].1), (-15.5, false));
+    assert!(execute(&mut ui, &json!({ "cmd": "wheel", "target": "pnlPlanta" })).is_err(), "sem dentes nem delta");
+}

@@ -1817,11 +1817,15 @@ fn run_tool_on(ui: &mut Ui, state: &Shared, ids: &Ids, name: &str, args: &Value)
                 "" => aylis_project::Language::Rust,
                 l => aylis_project::Language::from_name(l).ok_or_else(|| format!("linguagem desconhecida: {l}"))?,
             };
+            let kind = match arg(args, "kind") {
+                "" => aylis_project::ProjectKind::App,
+                k => aylis_project::ProjectKind::parse(k).ok_or_else(|| format!("tipo de projeto desconhecido: {k} (app, console, service ou library)"))?,
+            };
             std::fs::create_dir_all(&dir).map_err(|e| format!("não consegui criar {}: {e}", dir.display()))?;
             // `here`: o projeto direto em `dir`, que pode já ter outras coisas (o app dentro de um
             // repositório); sem ele, numa pasta nova `dir/<nome>`.
             let here = args.get("here").and_then(Value::as_bool).unwrap_or(false);
-            let project = if here { aylis_project::create_at(&dir, arg(args, "name"), language)? } else { aylis_project::create(&dir, arg(args, "name"), language)? };
+            let project = if here { aylis_project::create_at_kind(&dir, arg(args, "name"), language, kind)? } else { aylis_project::create_kind(&dir, arg(args, "name"), language, kind)? };
             // Criado aqui: confiável (um projeto que já existia não passa por este caminho).
             aylis_tools::trust::trust(&project.dir())?;
             // O guia para agentes, como no Novo projeto (marcado por padrão).

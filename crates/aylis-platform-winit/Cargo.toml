@@ -48,14 +48,14 @@ nfc = ["dep:pcsc"]
 bluetooth = ["dep:btleplug", "dep:tokio", "dep:futures", "dep:uuid"]
 
 [dependencies]
-aylis-core = { version = "0.22.2", path = "../aylis-core" }
+aylis-core = { version = "0.23.0", path = "../aylis-core" }
 winit = "0.30"
 web-time = "1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # A posição guardada dos forms (`remember_placement`).
 serde_json = "1"
-aylis-skia = { version = "0.22.2", path = "../aylis-skia", optional = true }
+aylis-skia = { version = "0.23.0", path = "../aylis-skia", optional = true }
 # HTTP (o HttpService: blocos do mapa, imagens de endereços), com rustls (sem OpenSSL).
 ureq = "3"
 softbuffer = { version = "0.4", optional = true }
@@ -66,7 +66,7 @@ softbuffer = { version = "0.4", optional = true }
 ureq = { version = "3", features = ["platform-verifier"] }
 
 [target.'cfg(windows)'.dependencies]
-aylis-d2d = { version = "0.22.2", path = "../aylis-d2d", optional = true }
+aylis-d2d = { version = "0.23.0", path = "../aylis-d2d", optional = true }
 # A área de transferência do Windows: texto, HTML, imagem e os formatos do app gravados de uma
 # vez (o arboard grava um só; o clipboard-win já vinha com ele).
 clipboard-win = { version = "5", optional = true }
@@ -133,6 +133,10 @@ wry = { version = "0.57", optional = true }
 # Cópia com o `with_uid` (o uID fixo do ícone no Windows; third_party/tray_icon/AYLIS.md). No
 # crates.io, publicada como `aylis-tray-icon` (o nome do original é do Tauri).
 tray-icon = { package = "aylis-tray-icon", version = "0.28.0", path = "../../third_party/tray_icon", optional = true, default-features = false }
+
+# O pedido de parar dos programas sem janela (os sinais `SIGTERM`/`SIGINT`, `service.rs`).
+[target.'cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))'.dependencies]
+libc = "0.2"
 
 # Linux: o WebKitGTK do wry roda no laço do GTK, que o aylis avança junto com o dele.
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -222,7 +226,7 @@ objc2-ui-kit = { version = "0.3.2", optional = true, default-features = false, f
 
 # No navegador as features acima não se aplicam: desenha sempre com Canvas 2D.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-aylis-web = { version = "0.22.2", path = "../aylis-web" }
+aylis-web = { version = "0.23.0", path = "../aylis-web" }
 # A árvore de acessibilidade (vira elementos ARIA sobre o canvas).
 accesskit = "0.25"
 wasm-bindgen-futures = "0.4"

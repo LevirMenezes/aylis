@@ -179,6 +179,8 @@ mod local {
             let errors = errors.clone();
             let _ = std::thread::Builder::new().name("aylis-backend-stderr".into()).spawn(move || {
                 for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                    // No console (e no terminal de quem abriu o app), o stderr do backend aparece.
+                    let _ = writeln!(std::io::stderr(), "{line}");
                     if let Ok(mut text) = errors.lock() {
                         text.push_str(&line);
                         text.push('\n');
@@ -195,6 +197,9 @@ mod local {
         let stdin: Stdin = Arc::new(Mutex::new(child.stdin.take()));
         let events = stdin.clone();
         aylis_remote::forward_events(ui, move |_, event| write_line(&events, &event.to_string()));
+        // A thread que lê o backend segura um `Poster`: o laço sem janela não a conta (quem diz
+        // se o backend ainda trabalha é o `pong` dele).
+        aylis_remote::set_reader_posters(ui, 1);
         let poster = ui.poster();
         let replies = stdin.clone();
         std::thread::Builder::new()
@@ -206,7 +211,12 @@ mod local {
                     if line.trim().is_empty() {
                         continue;
                     }
-                    let Ok(message) = serde_json::from_str::<Value>(&line) else { continue };
+                    let Ok(message) = serde_json::from_str::<Value>(&line) else {
+                        // Fora do protocolo: o que o programa escreveu (o `print` do usuário), que
+                        // no console sai no terminal.
+                        let _ = writeln!(std::io::stdout(), "{line}");
+                        continue;
+                    };
                     talked = true;
                     let replies = replies.clone();
                     poster.post(move |ui| {
@@ -230,12 +240,31 @@ mod local {
                             text.push_str("\n\n");
                             text.push_str(&detail);
                         }
+                        // Sem janela (console, serviço): o motivo no stderr, e o programa termina.
+                        if crate::console::is_console() {
+                            eprintln!("{text}");
+                            ui.request_close();
+                            return;
+                        }
                         aylis_controls::message_dlg(ui, &text, aylis_controls::DlgKind::Error, &[aylis_core::ModalResult::Ok], |ui, _| ui.request_close());
                     });
                 }
             })
             .map_err(|e| e.to_string())?;
         Ok(BackendProcess { child, stdin })
+    }
+
+    /// Os backends presos ao `Ui` ([`attach_backend`]): saem com ele.
+    #[derive(Default)]
+    struct Attached(Vec<BackendProcess>);
+
+    /// Como o [`spawn_backend`], com o processo preso ao `Ui`: o backend recebe o `closed` e
+    /// termina quando o `Ui` sai de cena (o console e o serviço das outras linguagens, em que
+    /// quem cria o programa não segura o resultado).
+    pub fn attach_backend(ui: &mut Ui, command: &[&str], dir: &Path) -> Result<(), String> {
+        let process = spawn_backend(ui, command, dir)?;
+        ui.extension::<Attached>().0.push(process);
+        Ok(())
     }
 
     fn exe(name: &str) -> String {
@@ -312,7 +341,7 @@ mod local {
 }
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
-pub use local::{BackendProcess, spawn_backend};
+pub use local::{BackendProcess, attach_backend, spawn_backend};
 
 #[cfg(target_arch = "wasm32")]
 mod web {

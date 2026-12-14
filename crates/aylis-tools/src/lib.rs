@@ -47,6 +47,7 @@ pub mod lint;
 pub mod line_coverage;
 pub mod linux_deps;
 pub mod lsp;
+pub mod library;
 pub mod mcp;
 pub mod packages;
 pub mod build;

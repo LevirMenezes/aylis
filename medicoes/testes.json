@@ -1,9 +1,9 @@
 {
   "_": "aylis-tool test-all: o resultado de cada alvo de teste do workspace (sem os tempos: duas rodadas boas dão o mesmo arquivo).",
   "summary": {
-    "targets": 479,
-    "failed": 1,
-    "tests": 2793
+    "targets": 486,
+    "failed": 3,
+    "tests": 2841
   },
   "targets": {
     "abas/arrastar": {
@@ -368,7 +368,7 @@
     },
     "aylis-controls/device": {
       "status": "ok",
-      "passed": 7,
+      "passed": 8,
       "failed": 0,
       "ignored": 0
     },
@@ -608,7 +608,7 @@
     },
     "aylis-controls/modern": {
       "status": "ok",
-      "passed": 19,
+      "passed": 20,
       "failed": 0,
       "ignored": 0
     },
@@ -699,6 +699,12 @@
     "aylis-controls/plain_text": {
       "status": "ok",
       "passed": 4,
+      "failed": 0,
+      "ignored": 0
+    },
+    "aylis-controls/property_inspector": {
+      "status": "ok",
+      "passed": 5,
       "failed": 0,
       "ignored": 0
     },
@@ -1022,7 +1028,7 @@
     },
     "aylis-controls/virtual_list_chat": {
       "status": "ok",
-      "passed": 20,
+      "passed": 21,
       "failed": 0,
       "ignored": 0
     },
@@ -1584,6 +1590,12 @@
       "failed": 0,
       "ignored": 6
     },
+    "aylis-host/kind_projects": {
+      "status": "ok",
+      "passed": 15,
+      "failed": 0,
+      "ignored": 0
+    },
     "aylis-host/language_projects": {
       "status": "ok",
       "passed": 11,
@@ -1693,10 +1705,13 @@
       "ignored": 0
     },
     "aylis-ide/docs_fresh": {
-      "status": "ok",
-      "passed": 2,
-      "failed": 0,
-      "ignored": 0
+      "status": "falhou",
+      "passed": 1,
+      "failed": 1,
+      "ignored": 0,
+      "failures": [
+        "the_landing_docs_are_what_the_generator_writes_now"
+      ]
     },
     "aylis-ide/document": {
       "status": "ok",
@@ -1955,7 +1970,7 @@
     },
     "aylis-markdown/code_blocks_and_spans": {
       "status": "ok",
-      "passed": 17,
+      "passed": 18,
       "failed": 0,
       "ignored": 0
     },
@@ -1990,10 +2005,13 @@
       "ignored": 0
     },
     "aylis-media/audio_devices": {
-      "status": "ok",
-      "passed": 2,
-      "failed": 0,
-      "ignored": 0
+      "status": "falhou",
+      "passed": 1,
+      "failed": 1,
+      "ignored": 0,
+      "failures": [
+        "the_exclude_self_loopback_does_not_hear_this_app"
+      ]
     },
     "aylis-media/audio_outputs": {
       "status": "ok",
@@ -2129,7 +2147,7 @@
     },
     "aylis-project/check": {
       "status": "ok",
-      "passed": 6,
+      "passed": 7,
       "failed": 0,
       "ignored": 0
     },
@@ -2184,6 +2202,12 @@
     "aylis-project/project": {
       "status": "ok",
       "passed": 35,
+      "failed": 0,
+      "ignored": 0
+    },
+    "aylis-project/project_kinds": {
+      "status": "ok",
+      "passed": 6,
       "failed": 0,
       "ignored": 0
     },
@@ -2345,7 +2369,7 @@
     },
     "aylis-remote/protocol": {
       "status": "ok",
-      "passed": 28,
+      "passed": 29,
       "failed": 0,
       "ignored": 0
     },
@@ -2417,7 +2441,7 @@
     },
     "aylis-tools/bin:aylis-tool": {
       "status": "ok",
-      "passed": 1,
+      "passed": 2,
       "failed": 0,
       "ignored": 0
     },
@@ -2441,7 +2465,7 @@
     },
     "aylis-tools/lib": {
       "status": "ok",
-      "passed": 231,
+      "passed": 241,
       "failed": 0,
       "ignored": 2
     },
@@ -2454,6 +2478,12 @@
     "aylis-tools/prelude_names": {
       "status": "ok",
       "passed": 1,
+      "failed": 0,
+      "ignored": 0
+    },
+    "aylis-tools/project_kinds": {
+      "status": "ok",
+      "passed": 3,
       "failed": 0,
       "ignored": 0
     },
@@ -2531,7 +2561,7 @@
     },
     "aylis-webview/environment": {
       "status": "ok",
-      "passed": 1,
+      "passed": 2,
       "failed": 0,
       "ignored": 0
     },
@@ -2865,6 +2895,24 @@
       "failed": 0,
       "ignored": 0
     },
+    "revisao_componentes/bin:revisao_componentes": {
+      "status": "ok",
+      "passed": 0,
+      "failed": 0,
+      "ignored": 0
+    },
+    "revisao_componentes/lib": {
+      "status": "ok",
+      "passed": 0,
+      "failed": 0,
+      "ignored": 0
+    },
+    "revisao_componentes/revisao": {
+      "status": "ok",
+      "passed": 1,
+      "failed": 0,
+      "ignored": 0
+    },
     "teste_aparelho/bin:teste_aparelho": {
       "status": "ok",
       "passed": 0,
@@ -2881,7 +2929,7 @@
       "status": "ok",
       "passed": 13,
       "failed": 0,
-      "ignored": 12
+      "ignored": 15
     }
   }
 }

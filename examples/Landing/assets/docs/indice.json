@@ -121,6 +121,10 @@
           "arquivo": "guias/threads.md"
         },
         {
+          "titulo": "Tipos de projeto: app, console, serviço e biblioteca",
+          "arquivo": "guias/tipos-de-projeto.md"
+        },
+        {
           "titulo": "Vídeo e pintura: o que se configura e como medir",
           "arquivo": "guias/video-e-pintura.md"
         },
@@ -336,6 +340,10 @@
           "arquivo": "componentes/DirectionPad.md"
         },
         {
+          "titulo": "DocViewer",
+          "arquivo": "componentes/DocViewer.md"
+        },
+        {
           "titulo": "EasingEditor",
           "arquivo": "componentes/EasingEditor.md"
         },
@@ -418,6 +426,10 @@
         {
           "titulo": "PaintCanvas",
           "arquivo": "componentes/PaintCanvas.md"
+        },
+        {
+          "titulo": "PropertyInspector",
+          "arquivo": "componentes/PropertyInspector.md"
         },
         {
           "titulo": "ShadowEditor",
@@ -681,6 +693,10 @@
         {
           "titulo": "SaveDialog",
           "arquivo": "componentes/SaveDialog.md"
+        },
+        {
+          "titulo": "ServiceEvents",
+          "arquivo": "componentes/ServiceEvents.md"
         },
         {
           "titulo": "Taskbar",

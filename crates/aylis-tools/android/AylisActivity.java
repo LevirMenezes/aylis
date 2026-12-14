@@ -1829,7 +1829,7 @@ public class AylisActivity extends NativeActivity {
         return p;
     }
 
-    public void webCreate(final long id) {
+    public void webCreate(final long id, final boolean scripts) {
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
@@ -1838,7 +1838,8 @@ public class AylisActivity extends NativeActivity {
                 }
                 WebView w = new WebView(AylisActivity.this);
                 WebSettings s = w.getSettings();
-                s.setJavaScriptEnabled(true);
+                // O `scripts` do WebView: desligado, a página de outra pessoa sem JavaScript.
+                s.setJavaScriptEnabled(scripts);
                 s.setDomStorageEnabled(true);
                 w.setWebViewClient(new WebViewClient() {
                     @Override

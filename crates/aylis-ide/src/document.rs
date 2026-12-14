@@ -142,8 +142,9 @@ fn builtin_theme(dark: bool) -> std::sync::Arc<Theme> {
 pub fn new_document_ui(dark: bool) -> Ui {
     let mut ui = Ui::new();
     aylis_remote::register_all(&mut ui);
-    // O 3D fica fora do registro remoto (que também roda no navegador).
+    // O 3D e o `DocViewer` ficam fora do registro remoto (que também roda no navegador).
     aylis_3d::register(&mut ui);
+    aylis_docview::register(&mut ui);
     ui.services_mut().locale = Some(Box::new(LocaleInfo::pt_br()));
     if dark {
         ui.set_shared_theme(builtin_theme(true));

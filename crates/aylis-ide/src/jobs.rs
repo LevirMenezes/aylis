@@ -1155,14 +1155,8 @@ fn compile_here(project: &aylis_project::Project, options: &aylis_tools::build::
 
 /// Abre a pasta no gerenciador de arquivos.
 pub fn open_folder(dir: &Path) -> Result<(), String> {
-    let program = if cfg!(windows) {
-        "explorer"
-    } else if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
-    };
-    std::process::Command::new(program).arg(dir).spawn().map(|_| ()).map_err(|e| e.to_string())
+    // Pelo caminho do sistema (`C:\...`): o `explorer C:/...` abria a pasta Documentos.
+    aylis_tools::shell::open_folder(dir)
 }
 
 /// Um passo que já é o programa (ou a instalação dele) rodando: a compilação acabou.

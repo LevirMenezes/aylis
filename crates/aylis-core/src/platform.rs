@@ -1113,6 +1113,13 @@ pub struct GamepadState {
     /// `[esquerdo x, esquerdo y, direito x, direito y, gatilho esquerdo, gatilho direito]`:
     /// os analógicos de -1 a 1 (y positivo para baixo, como na tela), os gatilhos de 0 a 1.
     pub axes: [f32; 6],
+    /// Os botões apertados que não são de um controle padrão (um joystick, um volante, uma
+    /// pedaleira, um painel de botões): o número de cada um, de 1 em diante, em ordem. O
+    /// componente os chama de `button_1`, `button_2`...
+    pub other_buttons: Vec<u32>,
+    /// Os eixos que não são de um controle padrão (o manche, o acelerador, o leme), de -1 a 1,
+    /// na ordem do aparelho. O componente os chama de `axis(1)`, `axis(2)`...
+    pub other_axes: Vec<f32>,
 }
 
 impl GamepadState {
@@ -1128,8 +1135,28 @@ impl GamepadState {
     }
 
     pub fn pressed(&self, name: &str) -> bool {
+        if let Some(n) = other_button_number(name) {
+            return self.other_buttons.contains(&n);
+        }
         GAMEPAD_BUTTONS.iter().position(|b| *b == name).is_some_and(|i| self.buttons & (1 << i) != 0)
     }
+
+    /// Os nomes de todos os botões apertados agora: os do controle padrão e depois os outros
+    /// (`button_3`).
+    pub fn pressed_names(&self) -> Vec<String> {
+        let standard = GAMEPAD_BUTTONS.iter().enumerate().filter(|(i, _)| self.buttons & (1 << i) != 0).map(|(_, b)| (*b).to_string());
+        standard.chain(self.other_buttons.iter().map(|n| other_button_name(*n))).collect()
+    }
+}
+
+/// O nome de um botão fora do controle padrão: `button_<número>`.
+pub fn other_button_name(number: u32) -> String {
+    format!("button_{number}")
+}
+
+/// O número de um `button_<número>` (de 1 em diante).
+pub fn other_button_number(name: &str) -> Option<u32> {
+    name.strip_prefix("button_").and_then(|n| n.parse().ok()).filter(|&n| n >= 1)
 }
 
 /// Os controles de jogo (o componente `Gamepad`). O componente consulta a cada quadro.

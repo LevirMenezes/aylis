@@ -56,3 +56,8 @@ aylis-controls = { path = "../aylis-controls" }
 # O `aylis-tool build` e o `check` carregam os forms com as mesmas classes do designer da IDE,
 # o Model3D inclusive (fora do registro remoto, que também roda no navegador).
 aylis-3d = { path = "../aylis-3d" }
+# O DocViewer (fora do registro remoto, como o 3D): sem ele, o form com um não carregava.
+aylis-docview = { path = "../aylis-docview" }
+# O `load-library`: o Executar de um projeto de biblioteca carrega a DLL e chama a função
+# exportada (o mesmo que o `aylis-platform-winit` já usa no Linux).
+libloading = "0.8"

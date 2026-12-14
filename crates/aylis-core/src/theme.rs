@@ -1274,6 +1274,12 @@ impl Theme {
         self.colors.get(token).copied().or_else(|| self.resolve_color(token)).unwrap_or(Color::TRANSPARENT)
     }
 
+    /// A cor do token, se o tema tem: para o token opcional que cai noutro
+    /// (`field_bottom_focus`, caindo no `primary`).
+    pub fn color_if_any(&self, token: &str) -> Option<Color> {
+        self.colors.get(token).copied().or_else(|| self.resolve_color(token))
+    }
+
     pub fn color_of(&self, c: &ColorRef) -> Color {
         match c {
             ColorRef::Value(v) => *v,

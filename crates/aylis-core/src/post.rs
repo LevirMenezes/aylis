@@ -49,6 +49,11 @@ pub(crate) struct PostQueue {
 }
 
 impl PostQueue {
+    /// Nada esperando na fila.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.jobs.lock().map_or(true, |jobs| jobs.is_empty())
+    }
+
     /// Acorda a tela pelos quadros: o canal da plataforma ou, sem ele, o acorde comum.
     fn wake_for_frames(self: &Arc<Self>) {
         let wake = self.frame_wake.lock().ok().and_then(|w| w.clone());

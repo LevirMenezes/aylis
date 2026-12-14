@@ -234,8 +234,8 @@ pub(crate) fn has_webview() -> bool {
 }
 
 #[cfg_attr(not(android_webview), allow(dead_code))]
-pub(crate) fn web_create(id: u64) {
-    with_env(|env, a| env.call_method(a, "webCreate", "(J)V", &[JValue::Long(id as i64)]).map(|_| ()));
+pub(crate) fn web_create(id: u64, scripts: bool) {
+    with_env(|env, a| env.call_method(a, "webCreate", "(JZ)V", &[JValue::Long(id as i64), JValue::Bool(u8::from(scripts))]).map(|_| ()));
 }
 
 #[cfg_attr(not(android_webview), allow(dead_code))]

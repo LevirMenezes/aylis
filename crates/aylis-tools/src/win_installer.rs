@@ -119,6 +119,8 @@ struct Texts {
     /// O instalador do Windows ARM64 numa máquina que não é ARM64.
     need_arm64: &'static str,
     description: &'static str,
+    /// O `--install` do serviço falhou (o executável registra o serviço; [`Plan::service`]).
+    service_failed: &'static str,
 }
 
 fn texts(locale: &str) -> Texts {
@@ -134,6 +136,7 @@ fn texts(locale: &str) -> Texts {
             need_64: "precisa do Windows de 64 bits.",
             need_arm64: "é para Windows ARM64 (esta máquina não é ARM).",
             description: "Instalador do",
+            service_failed: "O serviço não pôde ser registrado (o nome já está em uso por outro serviço?).",
         },
         "es" => Texts {
             code: "es",
@@ -146,6 +149,7 @@ fn texts(locale: &str) -> Texts {
             need_64: "necesita Windows de 64 bits.",
             need_arm64: "es para Windows ARM64 (este equipo no es ARM).",
             description: "Instalador de",
+            service_failed: "No se pudo registrar el servicio (¿el nombre ya lo usa otro servicio?).",
         },
         _ => Texts {
             code: "en",
@@ -158,6 +162,7 @@ fn texts(locale: &str) -> Texts {
             need_64: "needs 64-bit Windows.",
             need_arm64: "is for Windows ARM64 (this computer is not ARM).",
             description: "Installer for",
+            service_failed: "The service could not be registered (is the name already used by another service?).",
         },
     }
 }
@@ -191,6 +196,11 @@ struct Plan<'a> {
     uninstall_keys: Vec<String>,
     /// As pastas de dados (`publish.windows.data_dir`) com os marcadores do projeto.
     data_dirs: Vec<String>,
+    /// O nome do serviço, num projeto de serviço (`kind: service`): o instalador pede
+    /// administrador, instala para todos (Arquivos de Programas, desinstalação no HKLM), sem
+    /// atalho nem opções de app, e registra o serviço pelo próprio executável (`--install`; na
+    /// atualização e na desinstalação, `--uninstall` antes, que para o serviço e solta o arquivo).
+    service: Option<String>,
 }
 
 impl<'a> Plan<'a> {
@@ -216,13 +226,19 @@ impl<'a> Plan<'a> {
             uninstall_keys: project.publish.windows.uninstall_registry.iter().filter_map(|k| aylis_project::uninstall_registry_key(k).ok()).collect(),
             data_dirs: project.publish.windows.data_dir.iter().map(|d| d.trim().to_string()).filter(|d| !d.is_empty()).collect(),
             schemes: super::windows_url_schemes(project).into_iter().map(|(s, d)| (s, if d.is_empty() { app.clone() } else { d })).collect(),
+            service: Some(project.service_name()).filter(|_| project.kind == aylis_project::ProjectKind::Service),
             app,
             publisher,
         }
     }
 
     fn install_dir(&self, nsis: bool) -> String {
-        let dir = if self.w.install_dir.is_empty() { format!("{{localappdata}}\\Programs\\{}", self.app) } else { self.w.install_dir.clone() };
+        let dir = match (self.w.install_dir.is_empty(), self.service.is_some()) {
+            (false, _) => self.w.install_dir.clone(),
+            // O serviço roda como sistema: fora da pasta de um usuário.
+            (true, true) => format!("{{programfiles}}\\{}", self.app),
+            (true, false) => format!("{{localappdata}}\\Programs\\{}", self.app),
+        };
         expand(&dir, nsis)
     }
 
@@ -233,6 +249,10 @@ impl<'a> Plan<'a> {
     }
 
     fn offers(&self, option: &str) -> Option<bool> {
+        // As opções de app (iniciar com o Windows, atalho, administrador) não valem num serviço.
+        if self.service.is_some() {
+            return None;
+        }
         match option.to_ascii_lowercase().as_str() {
             "on" | "true" | "yes" => Some(true),
             "off" | "false" | "no" => Some(false),
@@ -388,6 +408,9 @@ fn nsis_script(p: &Plan, target: &Path) -> String {
     let desktop = p.offers(&p.w.desktop_shortcut);
     let admin = p.offers(&p.w.run_as_admin);
     let choices = autostart.is_some() || desktop.is_some() || admin.is_some();
+    // O serviço instala para todos: o registro da instalação no HKLM.
+    let service = p.service.is_some();
+    let root = if service { "HKLM" } else { "HKCU" };
     let mut s = String::new();
     let mut line = |text: &str| {
         s.push_str(text);
@@ -403,8 +426,8 @@ fn nsis_script(p: &Plan, target: &Path) -> String {
     line(&format!("Name {}", nsis_str(app)));
     line(&format!("OutFile {}", nsis_str(&target.display().to_string())));
     line(&format!("InstallDir \"{}\"", p.install_dir(true)));
-    line(&format!("InstallDirRegKey HKCU {} \"InstallDir\"", nsis_str(&format!("Software\\{app}"))));
-    line("RequestExecutionLevel user");
+    line(&format!("InstallDirRegKey {root} {} \"InstallDir\"", nsis_str(&format!("Software\\{app}"))));
+    line(if service { "RequestExecutionLevel admin" } else { "RequestExecutionLevel user" });
     line("SetCompressor /SOLID lzma");
     if let Some(icon) = &p.icon {
         line(&format!("!define MUI_ICON {}", nsis_str(&icon.display().to_string())));
@@ -492,6 +515,13 @@ fn nsis_script(p: &Plan, target: &Path) -> String {
     line("FunctionEnd");
     line(&format!("Section {} SecMain", nsis_str(app)));
     line("  SectionIn RO");
+    if service {
+        // A atualização: o serviço da versão anterior para e sai (solta o executável).
+        line(&format!("  ${{If}} ${{FileExists}} \"{exe_target}\""));
+        line(&format!("    nsExec::ExecToLog '\"{exe_target}\" --uninstall'"));
+        line("    Pop $0");
+        line("  ${EndIf}");
+    }
     line(&format!("  SetOutPath \"{exe_dir}\""));
     line(&format!("  File {}", nsis_str(&p.exe.display().to_string())));
     for f in &p.extra {
@@ -508,21 +538,32 @@ fn nsis_script(p: &Plan, target: &Path) -> String {
     }
     line("  SetOutPath \"$INSTDIR\"");
     line("  WriteUninstaller \"$INSTDIR\\uninstall.exe\"");
-    line(&format!("  CreateDirectory {}", nsis_str(&format!("$SMPROGRAMS\\{app}"))));
-    line(&format!("  CreateShortcut {} \"{exe_target}\"", nsis_str(&format!("$SMPROGRAMS\\{app}\\{app}.lnk"))));
-    if let Some(id) = &p.aumid {
+    if !service {
+        line(&format!("  CreateDirectory {}", nsis_str(&format!("$SMPROGRAMS\\{app}"))));
+        line(&format!("  CreateShortcut {} \"{exe_target}\"", nsis_str(&format!("$SMPROGRAMS\\{app}\\{app}.lnk"))));
+    }
+    if let Some(id) = p.aumid.as_ref().filter(|_| !service) {
         line(&format!("  Push {}", nsis_str(&format!("$SMPROGRAMS\\{app}\\{app}.lnk"))));
         line(&format!("  Push \"{id}\""));
         line("  Call AylisSetAppUserModelId");
     }
-    line(&format!("  WriteRegStr HKCU {} \"InstallDir\" \"$INSTDIR\"", nsis_str(&format!("Software\\{app}"))));
+    line(&format!("  WriteRegStr {root} {} \"InstallDir\" \"$INSTDIR\"", nsis_str(&format!("Software\\{app}"))));
     for (name, value) in [("DisplayName", nsis_str(app)), ("DisplayVersion", nsis_str(&p.version)), ("Publisher", nsis_str(&p.publisher)), ("DisplayIcon", format!("\"{exe_target}\""))] {
-        line(&format!("  WriteRegStr HKCU {} \"{name}\" {value}", nsis_str(&uninst)));
+        line(&format!("  WriteRegStr {root} {} \"{name}\" {value}", nsis_str(&uninst)));
     }
-    line(&format!("  WriteRegStr HKCU {} \"UninstallString\" '\"$INSTDIR\\uninstall.exe\"'", nsis_str(&uninst)));
-    line(&format!("  WriteRegDWORD HKCU {} \"NoModify\" 1", nsis_str(&uninst)));
-    line(&format!("  WriteRegDWORD HKCU {} \"NoRepair\" 1", nsis_str(&uninst)));
-    for (scheme, description) in &p.schemes {
+    line(&format!("  WriteRegStr {root} {} \"UninstallString\" '\"$INSTDIR\\uninstall.exe\"'", nsis_str(&uninst)));
+    line(&format!("  WriteRegDWORD {root} {} \"NoModify\" 1", nsis_str(&uninst)));
+    line(&format!("  WriteRegDWORD {root} {} \"NoRepair\" 1", nsis_str(&uninst)));
+    if service {
+        // O executável registra (e, com início automático, inicia) o serviço.
+        line(&format!("  nsExec::ExecToLog '\"{exe_target}\" --install'"));
+        line("  Pop $0");
+        line("  ${If} $0 != 0");
+        line(&format!("    MessageBox MB_OK|MB_ICONSTOP {}", nsis_str(t.service_failed)));
+        line("    Abort");
+        line("  ${EndIf}");
+    }
+    for (scheme, description) in p.schemes.iter().filter(|_| !service) {
         let key = format!("Software\\Classes\\{scheme}");
         line(&format!("  WriteRegStr HKCU {} \"\" {}", nsis_str(&key), nsis_str(&format!("URL:{description}"))));
         line(&format!("  WriteRegStr HKCU {} \"URL Protocol\" \"\"", nsis_str(&key)));
@@ -531,7 +572,7 @@ fn nsis_script(p: &Plan, target: &Path) -> String {
     }
     // O ativador das notificações (o toque com o app fechado, os botões que não abrem o app): o
     // `CustomActivator` do AppUserModelID e o `LocalServer32` do CLSID apontando para o exe.
-    if let Some((id, clsid)) = activator(p) {
+    if let Some((id, clsid)) = activator(p).filter(|_| !service) {
         let key = format!("Software\\Classes\\AppUserModelId\\{id}");
         line(&format!("  WriteRegStr HKCU {} \"DisplayName\" {}", nsis_str(&key), nsis_str(app)));
         line(&format!("  WriteRegStr HKCU {} \"CustomActivator\" \"{clsid}\"", nsis_str(&key)));
@@ -616,7 +657,9 @@ fn nsis_script(p: &Plan, target: &Path) -> String {
     // Abre o app no fim: o `run_after_install` sempre; a atualização pelo `Updater` (em
     // silêncio, com `/RELAUNCH`), também sem ele.
     line("Function .onInstSuccess");
-    if p.w.run_after_install {
+    if service {
+        // O serviço não abre como app: o sistema o inicia.
+    } else if p.w.run_after_install {
         line(&format!("  Exec '\"{exe_target}\"'"));
     } else {
         line("  ${GetParameters} $R0");
@@ -633,6 +676,11 @@ fn nsis_script(p: &Plan, target: &Path) -> String {
         line("FunctionEnd");
     }
     line("Section \"Uninstall\"");
+    if service {
+        // Para e tira o serviço antes de apagar o executável.
+        line(&format!("  nsExec::ExecToLog '\"{exe_target}\" --uninstall'"));
+        line("  Pop $0");
+    }
     line(&format!("  Delete \"{exe_target}\""));
     for f in &p.extra {
         if let Some(name) = f.file_name() {
@@ -647,8 +695,8 @@ fn nsis_script(p: &Plan, target: &Path) -> String {
     line(&format!("  RMDir {}", nsis_str(&format!("$SMPROGRAMS\\{app}"))));
     line(&format!("  Delete {}", nsis_str(&format!("$DESKTOP\\{app}.lnk"))));
     line(&format!("  DeleteRegValue HKCU \"{run_key}\" {}", nsis_str(app)));
-    line(&format!("  DeleteRegKey HKCU {}", nsis_str(&uninst)));
-    line(&format!("  DeleteRegKey HKCU {}", nsis_str(&format!("Software\\{app}"))));
+    line(&format!("  DeleteRegKey {root} {}", nsis_str(&uninst)));
+    line(&format!("  DeleteRegKey {root} {}", nsis_str(&format!("Software\\{app}"))));
     for (scheme, _) in &p.schemes {
         line(&format!("  DeleteRegKey HKCU {}", nsis_str(&format!("Software\\Classes\\{scheme}"))));
     }
@@ -717,6 +765,7 @@ fn inno_script(p: &Plan, out: &Path, guid: &str) -> String {
     let admin = p.offers(&p.w.run_as_admin);
     let choices = autostart.is_some() || desktop.is_some() || admin.is_some();
     let base = p.out_name.trim_end_matches(".exe");
+    let service = p.service.is_some();
     let mut s = String::new();
     let mut line = |text: &str| {
         s.push_str(text);
@@ -737,7 +786,8 @@ fn inno_script(p: &Plan, out: &Path, guid: &str) -> String {
     line(&format!("DefaultDirName={}", p.install_dir(false)));
     line(&format!("DefaultGroupName={app}"));
     line("DisableProgramGroupPage=yes");
-    line("PrivilegesRequired=lowest");
+    // O serviço instala para todos (o registro do serviço pede administrador).
+    line(if service { "PrivilegesRequired=admin" } else { "PrivilegesRequired=lowest" });
     // O de ARM64 só numa máquina ARM64; o de x64 também nela (emulado).
     let arch = if p.arm64 { "arm64" } else { "x64compatible" };
     line(&format!("ArchitecturesAllowed={arch}"));
@@ -783,6 +833,48 @@ fn inno_script(p: &Plan, out: &Path, guid: &str) -> String {
             )),
             None => line(&format!("Source: {}; DestDir: \"{exe_dir}\"; Flags: ignoreversion", inno_str(&f.display().to_string()))),
         }
+    }
+    if service {
+        // O executável para e tira o serviço antes de a desinstalação apagar os arquivos.
+        line("");
+        line("[UninstallRun]");
+        line(&format!("Filename: \"{exe_rel}\"; Parameters: \"--uninstall\"; Flags: runhidden waituntilterminated; RunOnceId: \"AylisService\""));
+        line("");
+        line("[Code]");
+        line("function AylisService(const Args: String): Integer;");
+        line("begin");
+        line(&format!("  if not Exec(ExpandConstant('{exe_rel}'), Args, '', SW_HIDE, ewWaitUntilTerminated, Result) then"));
+        line("    Result := -1;");
+        line("end;");
+        line("");
+        // A atualização: o serviço da versão anterior para e sai (solta o executável).
+        line("function PrepareToInstall(var NeedsRestart: Boolean): String;");
+        line("begin");
+        line("  Result := '';");
+        line(&format!("  if FileExists(ExpandConstant('{exe_rel}')) then"));
+        line("    AylisService('--uninstall');");
+        line("end;");
+        line("");
+        // O executável registra (e, com início automático, inicia) o serviço.
+        line("procedure CurStepChanged(CurStep: TSetupStep);");
+        line("begin");
+        line("  if (CurStep = ssPostInstall) and (AylisService('--install') <> 0) then");
+        line(&format!("    MsgBox('{}', mbError, MB_OK);", t.service_failed.replace('\'', "''")));
+        line("end;");
+        if !p.data_dirs.is_empty() {
+            line("");
+            line("procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);");
+            line("begin");
+            line("  if CurUninstallStep = usPostUninstall then");
+            line(&format!("    if MsgBox('{}', mbConfirmation, MB_YESNO) = IDYES then", t.remove_data.replace('\'', "''")));
+            line("    begin");
+            for dir in &p.data_dirs {
+                line(&format!("      DelTree(ExpandConstant('{}'), True, True, True);", expand(dir, false).replace('\'', "''")));
+            }
+            line("    end;");
+            line("end;");
+        }
+        return s;
     }
     line("");
     line("[Icons]");
@@ -1196,6 +1288,69 @@ mod tests {
         let inno = inno_script(&p, Path::new("C:/out"), "{0000}");
         assert!(inno.contains("Check: AylisRelaunch") && inno.contains("function AylisRelaunch: Boolean;"), "{inno}");
         assert_eq!(inno.matches("[Code]").count(), 1, "uma seção [Code] só");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// O instalador de um serviço (NSIS e Inno): pede administrador, instala em Arquivos de
+    /// Programas, sem atalho nem opções de app, e registra o serviço pelo próprio executável
+    /// (`--install`), com o `--uninstall` antes da atualização e na desinstalação.
+    #[test]
+    fn the_service_installers_register_the_service_with_the_exe() {
+        let base = std::env::temp_dir().join(format!("aylis_service_installers_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let mut project = aylis_project::create_kind(&base, "Coletor", aylis_project::Language::Rust, aylis_project::ProjectKind::Service).unwrap();
+        project.publish.windows.desktop_shortcut = "on".into();
+        project.publish.windows.run_after_install = true;
+        let p = Plan::new(&project, Path::new("C:/build/coletor.exe"), &[]);
+        assert!(p.service.is_some());
+
+        let nsis = nsis_script(&p, Path::new("C:/out/Coletor-setup.exe"));
+        assert!(nsis.contains("RequestExecutionLevel admin"), "{nsis}");
+        assert!(nsis.contains(r#"InstallDir "$PROGRAMFILES64\Coletor""#), "{nsis}");
+        assert!(nsis.contains(r#"nsExec::ExecToLog '"$INSTDIR\coletor.exe" --install'"#), "{nsis}");
+        assert!(nsis.contains(r#"WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Coletor""#), "{nsis}");
+        assert!(!nsis.contains("CreateShortcut") && !nsis.contains("MUI_PAGE_COMPONENTS"), "sem atalho nem opções: {nsis}");
+        let main = &nsis[nsis.find("Section \"Coletor\" SecMain").unwrap()..nsis.find("SectionEnd").unwrap()];
+        assert!(main.find("--uninstall").unwrap() < main.find("File ").unwrap(), "a atualização tira o serviço antes de copiar: {main}");
+        let uninstall = &nsis[nsis.find("Section \"Uninstall\"").unwrap()..];
+        assert!(uninstall.find("--uninstall").unwrap() < uninstall.find("Delete ").unwrap(), "{uninstall}");
+        let success = &nsis[nsis.find("Function .onInstSuccess").unwrap()..];
+        assert!(!success[..success.find("FunctionEnd").unwrap()].contains("Exec"), "não abre o serviço como app");
+
+        let inno = inno_script(&p, Path::new("C:/out"), "{0000}");
+        assert!(inno.contains("PrivilegesRequired=admin") && inno.contains(r"DefaultDirName={autopf}\Coletor"), "{inno}");
+        assert!(inno.contains("AylisService('--install')") && inno.contains("AylisService('--uninstall')"), "{inno}");
+        assert!(inno.contains(r#"Filename: "{app}\coletor.exe"; Parameters: "--uninstall"; Flags: runhidden waituntilterminated; RunOnceId: "AylisService""#), "{inno}");
+        assert!(!inno.contains("[Icons]") && !inno.contains("[Tasks]"), "{inno}");
+
+        // Os scripts compilam de verdade (com as ferramentas na máquina; sem elas, pula).
+        let exe = base.join("coletor.exe");
+        std::fs::write(&exe, b"MZ").unwrap();
+        let out = base.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let p = Plan::new(&project, &exe, &[]);
+        match iscc() {
+            Some(iscc) => {
+                let script = base.join("servico.iss");
+                std::fs::write(&script, format!("\u{feff}{}", inno_script(&p, &out, "6F1D2C3B-0000-4000-8000-000000000002"))).unwrap();
+                let run = Command::new(&iscc).arg("/Qp").arg(&script).output().unwrap();
+                let log = format!("{}{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+                assert!(run.status.success() && out.join(&p.out_name).is_file(), "{log}");
+            }
+            None => eprintln!("sem o Inno Setup: o .iss não foi compilado"),
+        }
+        match makensis() {
+            Some(makensis) => {
+                let target = out.join("nsis-setup.exe");
+                let script = base.join("servico.nsi");
+                std::fs::write(&script, format!("\u{feff}{}", nsis_script(&p, &target))).unwrap();
+                let run = Command::new(&makensis).arg("/V2").arg(&script).output().unwrap();
+                let log = format!("{}{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+                assert!(run.status.success() && target.is_file(), "{log}");
+            }
+            None => eprintln!("sem o NSIS: o .nsi não foi compilado"),
+        }
         let _ = std::fs::remove_dir_all(&base);
     }
 

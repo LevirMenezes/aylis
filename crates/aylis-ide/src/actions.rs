@@ -1127,6 +1127,22 @@ pub fn open_project_folder(state: &Shared) {
     };
 }
 
+/// Abre a pasta do executável compilado (o mais recente, debug ou release) com ele selecionado.
+pub fn open_exe_location(state: &Shared) {
+    let project = state.borrow().project.clone();
+    let status = match project {
+        None => "Nenhum projeto aberto".to_string(),
+        Some(project) => match aylis_tools::run::latest_desktop_exe(&project) {
+            None => "O executável ainda não foi compilado (Executar → Compilar)".to_string(),
+            Some(exe) => match aylis_tools::shell::reveal(&exe) {
+                Ok(()) => format!("Executável: {}", exe.display()),
+                Err(e) => format!("⚠ {e}"),
+            },
+        },
+    };
+    state.borrow_mut().status = status;
+}
+
 pub fn set_main_form(state: &Shared, form: &str) {
     let mut st = state.borrow_mut();
     let Some(project) = st.project.as_mut() else { return };

@@ -916,3 +916,13 @@ drawings	Desenhos	Drawings	Dibujos	Dessins	Zeichnungen	Рисунки	绘图	描
 allow_plain	Aceita tecla sem modificador	Allow plain keys	Aceptar teclas sin modificador	Accepter les touches seules	Einzeltasten erlauben	Разрешить клавиши без модификатора	允许无修饰键	修飾キーなしを許可	السماح بمفتاح دون معدِّل	মডিফায়ার ছাড়া কী অনুমোদন	बिना मॉडिफ़ायर कुंजी की अनुमति	Izinkan tombol tanpa pengubah
 keyboard_controls	Controles pelo teclado	Keyboard controls	Controles por teclado	Contrôles au clavier	Tastatursteuerung	Управление с клавиатуры	键盘控制	キーボード操作	التحكم بلوحة المفاتيح	কীবোর্ড নিয়ন্ত্রণ	कीबोर्ड नियंत्रण	Kontrol keyboard
 screens	Telas	Screens	Pantallas	Écrans	Bildschirme	Экраны	屏幕	画面	الشاشات	স্ক্রিনসমূহ	स्क्रीनें	Layar
+allow_pause	Aceita pausar	Allow pause	Permitir pausa	Autoriser la pause	Pause erlauben	Разрешить паузу	允许暂停	一時停止を許可	السماح بالإيقاف المؤقت	বিরতি অনুমোদন	विराम की अनुमति	Izinkan jeda
+categories	Agrupar por categoria	Group by category	Agrupar por categoría	Grouper par catégorie	Nach Kategorie gruppieren	Группировать по категориям	按类别分组	カテゴリ別に表示	تجميع حسب الفئة	বিভাগ অনুযায়ী সাজান	श्रेणी के अनुसार समूह	Kelompokkan per kategori
+name_width	Largura dos nomes	Name width	Ancho de los nombres	Largeur des noms	Namensbreite	Ширина имён	名称宽度	名前の幅	عرض الأسماء	নামের প্রস্থ	नामों की चौड़ाई	Lebar nama
+pressed_buttons	Botões apertados	Pressed buttons	Botones pulsados	Boutons enfoncés	Gedrückte Tasten	Нажатые кнопки	按下的按钮	押されたボタン	الأزرار المضغوطة	চাপা বোতাম	दबाए गए बटन	Tombol yang ditekan
+axis_count	Quantidade de eixos	Axis count	Cantidad de ejes	Nombre d'axes	Anzahl der Achsen	Количество осей	轴数	軸の数	عدد المحاور	অক্ষের সংখ্যা	अक्षों की संख्या	Jumlah sumbu
+visited_links	Links visitados	Visited links	Enlaces visitados	Liens visités	Besuchte Links	Посещённые ссылки	已访问的链接	訪問済みリンク	الروابط التي تمت زيارتها	দেখা লিঙ্ক	देखे गए लिंक	Tautan yang dikunjungi
+scripts	JavaScript da página	Page JavaScript	JavaScript de la página	JavaScript de la page	JavaScript der Seite	JavaScript страницы	页面 JavaScript	ページの JavaScript	جافا سكريبت الصفحة	পৃষ্ঠার JavaScript	पेज का JavaScript	JavaScript halaman
+error_kind	Tipo do erro	Error kind	Tipo de error	Type d'erreur	Fehlerart	Тип ошибки	错误类型	エラーの種類	نوع الخطأ	ত্রুটির ধরন	त्रुटि का प्रकार	Jenis kesalahan
+page_indicator	Indicador de página	Page indicator	Indicador de página	Indicateur de page	Seitenanzeige	Индикатор страницы	页码指示	ページ表示	مؤشر الصفحة	পৃষ্ঠা নির্দেশক	पेज संकेतक	Indikator halaman
+sheet	Planilha	Sheet	Hoja	Feuille	Tabellenblatt	Лист	工作表	シート	الورقة	শিট	शीट	Lembar

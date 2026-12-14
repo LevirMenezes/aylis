@@ -27,6 +27,7 @@ pub mod new_project;
 pub mod packages;
 pub mod render;
 pub mod rename;
+pub mod service;
 pub mod symbols;
 pub mod sync;
 
@@ -111,6 +112,147 @@ impl Language {
             Language::Pascal => "pascal",
         }
     }
+}
+
+/// O tipo do projeto (o `kind` do `.aylisproj`, aprovado pelo autor em 11/12): o app de janela
+/// de sempre, um programa de console, um serviço do sistema ou uma biblioteca (DLL). Escolhido
+/// no "Novo projeto", junto com a linguagem; por enquanto, os três novos só em Rust.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProjectKind {
+    /// O app com janela (forms).
+    #[default]
+    App,
+    /// Um executável sem janela: lê e escreve no terminal, com DataModules e componentes não
+    /// visuais (`Timer`, `ClientDataSet`...) rodando no laço sem janela
+    /// (`aylis::Application::run_console`).
+    Console,
+    /// O console com o ciclo de serviço do sistema (serviço do Windows, unidade do systemd,
+    /// launchd no macOS): o `ServiceEvents` avisa o `on_start`, o `on_stop`, o `on_pause` e o
+    /// `on_continue`.
+    Service,
+    /// Uma biblioteca (`cdylib`: DLL, `.so`, `.dylib`) com as funções que o usuário exporta;
+    /// pode ter forms, que o programa hospedeiro mostra chamando uma delas.
+    Library,
+}
+
+impl ProjectKind {
+    pub const ALL: [ProjectKind; 4] = [ProjectKind::App, ProjectKind::Console, ProjectKind::Service, ProjectKind::Library];
+
+    /// A chave gravada no `.aylisproj` e usada na linha de comando (`app`, `console`...).
+    pub fn key(self) -> &'static str {
+        match self {
+            ProjectKind::App => "app",
+            ProjectKind::Console => "console",
+            ProjectKind::Service => "service",
+            ProjectKind::Library => "library",
+        }
+    }
+
+    /// O nome mostrado (o "Novo projeto" da IDE).
+    pub fn title(self) -> &'static str {
+        match self {
+            ProjectKind::App => "Aplicativo",
+            ProjectKind::Console => "Console",
+            ProjectKind::Service => "Serviço",
+            ProjectKind::Library => "Biblioteca (DLL)",
+        }
+    }
+
+    /// O que o "Novo projeto" diz do tipo.
+    pub fn description(self) -> &'static str {
+        match self {
+            ProjectKind::App => "Um aplicativo com janelas (forms).",
+            ProjectKind::Console => "Um programa sem janela, no terminal: DataModules e componentes não visuais (Timer, ClientDataSet...).",
+            ProjectKind::Service => "Um serviço do sistema (Windows, systemd, launchd): o console com os eventos on_start, on_stop e on_pause.",
+            ProjectKind::Library => "Uma biblioteca (DLL, .so, .dylib) com as funções que você exporta; pode ter forms que o programa hospedeiro mostra.",
+        }
+    }
+
+    /// Pela chave (`console`) ou pelo nome mostrado, sem diferença de maiúsculas.
+    pub fn parse(text: &str) -> Option<ProjectKind> {
+        let text = text.trim();
+        Self::ALL.into_iter().find(|k| k.key().eq_ignore_ascii_case(text) || k.title().eq_ignore_ascii_case(text))
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == ProjectKind::App
+    }
+
+    /// Tem forms visuais (a janela): o app e a biblioteca. O console e o serviço só têm
+    /// DataModules.
+    pub fn has_forms(self) -> bool {
+        matches!(self, ProjectKind::App | ProjectKind::Library)
+    }
+
+    /// Roda sem janela (o console e o serviço).
+    pub fn is_console(self) -> bool {
+        matches!(self, ProjectKind::Console | ProjectKind::Service)
+    }
+
+    /// Por que este tipo não existe na linguagem (`None`: existe). Console e serviço valem nas
+    /// 8 (nas outras 7, o backend da linguagem recebe os eventos sem janela, pelo `aylis-host`
+    /// ou pela casca publicada). A biblioteca é só em Rust: Python, TypeScript, Java e C# rodam
+    /// num runtime e não dão uma DLL nativa que outro programa carregue do jeito do `cdylib`; C++,
+    /// Go e Free Pascal dão, mas os forms do Aylis dentro de uma DLL pedem o cliente pela API C
+    /// (no mesmo processo), que essas linguagens ainda não têm.
+    pub fn refused_in(self, language: Language) -> Option<String> {
+        if self != ProjectKind::Library || language == Language::Rust {
+            return None;
+        }
+        Some(match language {
+            Language::Cpp | Language::Go | Language::Pascal => format!(
+                "a biblioteca (DLL) por enquanto só em Rust: em {} ela precisa do cliente do Aylis pela API C (no mesmo processo), que ainda não existe",
+                language.name()
+            ),
+            _ => format!("a biblioteca (DLL) só em Rust: {} roda num runtime e não gera uma DLL nativa que outro programa carregue", language.name()),
+        })
+    }
+}
+
+/// Como o serviço começa quando o sistema liga (o `service.start` do `.aylisproj`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ServiceStart {
+    /// Sozinho, com o sistema (o padrão).
+    #[default]
+    Auto,
+    /// Só quando alguém manda (`sc start`, `systemctl start`).
+    Manual,
+}
+
+/// O serviço do sistema de um projeto `service` (o `service` do `.aylisproj`): o que o
+/// `--install` do executável registra.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ServiceSettings {
+    /// O nome do serviço no sistema (`sc`, `systemctl`; letras, números, `-` e `_`). Vazio = o do
+    /// pacote no Linux ([`Project::linux_package_id`]).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    /// O nome mostrado na lista de serviços. Vazio = o do app.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub display_name: String,
+    /// A descrição na lista de serviços.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "is_default_start")]
+    pub start: ServiceStart,
+}
+
+fn is_default_start(start: &ServiceStart) -> bool {
+    *start == ServiceStart::Auto
+}
+
+impl ServiceSettings {
+    pub fn is_empty(&self) -> bool {
+        *self == ServiceSettings::default()
+    }
+}
+
+/// Um nome de serviço aceito: letras e números ASCII, `-`, `_` e `.`, sem começar por ponto (vai
+/// para o registro do Windows, para o nome da unidade do systemd e para o rótulo do launchd).
+pub fn valid_service_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 80 && !name.starts_with('.') && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
 /// O que era código na raiz do projeto no layout antigo (de qualquer linguagem).
@@ -212,6 +354,12 @@ pub struct Project {
     pub name: String,
     #[serde(default)]
     pub language: Language,
+    /// O tipo: app (o padrão; ausente no arquivo), console, serviço ou biblioteca.
+    #[serde(default, skip_serializing_if = "ProjectKind::is_default")]
+    pub kind: ProjectKind,
+    /// O serviço do sistema (projetos `service`).
+    #[serde(default, skip_serializing_if = "ServiceSettings::is_empty")]
+    pub service: ServiceSettings,
     /// Nome do form principal (fechá-lo encerra o aplicativo).
     pub main_form: String,
     pub forms: Vec<FormEntry>,
@@ -543,11 +691,36 @@ pub struct OutputSettings {
     /// Comandos depois da compilação (com o executável pronto, em `AYLIS_OUTPUT_EXE`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub after_build: Vec<BuildCommand>,
+    /// Projetos `library`: o programa hospedeiro que o Executar abre depois de compilar a
+    /// biblioteca (o programa que a carrega e chama), com o caminho dela em
+    /// `AYLIS_LIBRARY`. Vazio = o `aylis-tool load-library` carrega a biblioteca e chama o
+    /// [`entry`](Self::entry).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub host: String,
+    /// Projetos `library`: a função exportada que o Executar chama sem hospedeiro
+    /// (`extern "C" fn() -> i32`). Vazio = `show_main_form`, a do esqueleto.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub entry: String,
 }
+
+/// A função que o esqueleto da biblioteca exporta e que o Executar chama sem hospedeiro.
+pub const LIBRARY_ENTRY: &str = "show_main_form";
 
 impl OutputSettings {
     pub fn is_empty(&self) -> bool {
-        self.dir.is_empty() && self.name.is_empty() && self.cleanup_days.is_none() && !self.close_running && self.before_build.is_empty() && self.after_build.is_empty()
+        self.dir.is_empty()
+            && self.name.is_empty()
+            && self.cleanup_days.is_none()
+            && !self.close_running
+            && self.before_build.is_empty()
+            && self.after_build.is_empty()
+            && self.host.is_empty()
+            && self.entry.is_empty()
+    }
+
+    /// A função que o Executar de uma biblioteca chama ([`entry`](Self::entry)).
+    pub fn library_entry(&self) -> &str {
+        if self.entry.trim().is_empty() { LIBRARY_ENTRY } else { self.entry.trim() }
     }
 }
 
@@ -1028,6 +1201,19 @@ impl Project {
         if self.publish.app_name.is_empty() { &self.name } else { &self.publish.app_name }
     }
 
+    /// O nome do serviço no sistema (projetos `service`): o `service.name` ou o do pacote do
+    /// Linux ([`linux_package_id`](Self::linux_package_id)).
+    pub fn service_name(&self) -> String {
+        let chosen = self.service.name.trim();
+        if chosen.is_empty() { self.linux_package_id() } else { chosen.to_string() }
+    }
+
+    /// O nome do serviço na lista de serviços: o `service.display_name` ou o do app.
+    pub fn service_display_name(&self) -> &str {
+        let chosen = self.service.display_name.trim();
+        if chosen.is_empty() { self.app_name() } else { chosen }
+    }
+
     /// Versão do aplicativo publicado (`1.2.0`, `1.2.0-beta.1`; veja [`is_valid_version`]).
     pub fn version(&self) -> &str {
         if self.publish.version.is_empty() { "1.0.0" } else { &self.publish.version }
@@ -1352,6 +1538,10 @@ impl Project {
 
     /// Acrescenta um form novo e vazio (grava o `.json` em `forms/`). Devolve a entrada.
     pub fn add_form(&mut self, name: &str, caption: &str) -> Result<FormEntry, Error> {
+        // Console e serviço não têm janela: só DataModules.
+        if !self.kind.has_forms() {
+            return Err(format!("um projeto de {} não tem forms visuais: acrescente um DataModule", self.kind.title().to_lowercase()));
+        }
         if !is_identifier(name) {
             return Err(format!("'{name}' não é um nome válido (letras, números e _)"));
         }
@@ -1590,11 +1780,17 @@ pub use aylis_build::is_valid_version;
 pub const SDK_CRATES_IO: &str = "crates.io";
 
 pub fn create(location: &Path, name: &str, language: Language) -> Result<Project, Error> {
+    create_kind(location, name, language, ProjectKind::App)
+}
+
+/// O [`create`] de um tipo de projeto ([`ProjectKind`]): o console e o serviço nascem com um
+/// DataModule (`dmPrincipal`) no lugar do form; a biblioteca, com o form e as funções exportadas.
+pub fn create_kind(location: &Path, name: &str, language: Language, kind: ProjectKind) -> Result<Project, Error> {
     let dir = location.join(name);
     if dir.read_dir().is_ok_and(|mut entries| entries.next().is_some()) {
         return Err(format!("a pasta {} já existe e não está vazia", dir.display()));
     }
-    create_at(&dir, name, language)
+    create_at_kind(&dir, name, language, kind)
 }
 
 /// O [`create`] direto na pasta `dir`, que pode já existir com outras coisas (o app dentro de
@@ -1602,6 +1798,14 @@ pub fn create(location: &Path, name: &str, language: Language) -> Result<Project
 /// forms ou a pasta do código na linguagem. Sem isso, criava-se noutra pasta e movia-se depois,
 /// e o projeto movido abria em modo restrito (relatório do RTSPlayer, 10/11).
 pub fn create_at(dir: &Path, name: &str, language: Language) -> Result<Project, Error> {
+    create_at_kind(dir, name, language, ProjectKind::App)
+}
+
+/// O [`create_at`] de um tipo de projeto (veja [`create_kind`]).
+pub fn create_at_kind(dir: &Path, name: &str, language: Language, kind: ProjectKind) -> Result<Project, Error> {
+    if let Some(reason) = kind.refused_in(language) {
+        return Err(reason);
+    }
     let valid = !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-' || c == ' ');
     if !valid || name.trim() != name {
         return Err(format!("'{name}' não serve como nome de projeto (use letras, números, espaço, - e _)"));
@@ -1618,7 +1822,9 @@ pub fn create_at(dir: &Path, name: &str, language: Language) -> Result<Project, 
         format: FORMAT_VERSION,
         name: name.to_string(),
         language,
-        main_form: "frmPrincipal".into(),
+        kind,
+        service: ServiceSettings::default(),
+        main_form: if kind.has_forms() { "frmPrincipal".into() } else { "dmPrincipal".into() },
         forms: Vec::new(),
         theme: String::new(),
         colors: Default::default(),
@@ -1656,17 +1862,45 @@ pub fn create_at(dir: &Path, name: &str, language: Language) -> Result<Project, 
         system_roots: false,
         path: dir.join(format!("{name}.{EXTENSION}")),
     };
-    project.add_form("frmPrincipal", name)?;
-    project.forms[0].auto_create = true;
+    if kind.has_forms() {
+        project.add_form("frmPrincipal", name)?;
+        project.forms[0].auto_create = true;
+    } else {
+        project.add_data_module("dmPrincipal")?;
+        console_module(&project, kind)?;
+        project.refresh_form("dmPrincipal");
+    }
     // Uma fonte embutida como padrão: a do sistema muda de uma plataforma para outra (e com
     // ela as medidas e as quebras de linha); a embutida é a mesma em todas.
-    if let Some(entry) = assets::font_catalog().into_iter().find(|f| f.family == DEFAULT_FONT) {
+    // Sem janela (console, serviço), sem texto desenhado: sem fonte.
+    if let Some(entry) = assets::font_catalog().into_iter().find(|f| f.family == DEFAULT_FONT).filter(|_| kind.has_forms()) {
         assets::add_font(&project, &entry)?;
         project.font = DEFAULT_FONT.into();
     }
     project.save()?;
     codegen::generate(&project)?;
     Ok(project)
+}
+
+/// O esqueleto do DataModule principal de um console ou serviço: o `on_create` (o console
+/// começa por ele) e, no serviço, um `ServiceEvents` com o `on_start` e o `on_stop`. Só os
+/// handlers vazios; o que fazer é do app.
+fn console_module(project: &Project, kind: ProjectKind) -> Result<(), Error> {
+    let entry = project.form("dmPrincipal").ok_or("o projeto não tem o dmPrincipal")?;
+    let path = project.file(&entry.file);
+    let mut root = serde_json::json!({ "class": "DataModule", "name": "dmPrincipal" });
+    if kind == ProjectKind::Service {
+        root["children"] = serde_json::json!([{
+            "class": "ServiceEvents",
+            "name": "svcEvents",
+            "on_start": codegen::default_handler_name("svcEvents", "on_start"),
+            "on_stop": codegen::default_handler_name("svcEvents", "on_stop"),
+        }]);
+    } else {
+        root["on_create"] = serde_json::json!(codegen::default_handler_name("dmPrincipal", "on_create"));
+    }
+    let text = serde_json::to_string_pretty(&serde_json::json!({ "aylis": 1, "root": root })).map_err(|e| e.to_string())?;
+    std::fs::write(&path, text + "\n").map_err(|e| format!("não consegui gravar {}: {e}", path.display()))
 }
 
 /// Um modelo do "Novo projeto": em branco, já configurado para onde o app vai rodar

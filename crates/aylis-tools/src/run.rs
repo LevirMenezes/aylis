@@ -111,6 +111,10 @@ pub fn run(project: &Project, options: &Options, control: &Control, sink: Sink) 
     if options.coverage {
         return crate::line_coverage::run(project, options, control, sink);
     }
+    // Console, serviço e biblioteca: só no desktop (sem janela no celular nem no navegador).
+    if project.kind != aylis_project::ProjectKind::App && !matches!(options.target, Target::Desktop | Target::Linux | Target::WindowsArm64) {
+        return Err(format!("um projeto de {} só roda no desktop (Windows, Linux, macOS)", project.kind.title().to_lowercase()));
+    }
     match (options.target, project.language) {
         (Target::Desktop, Language::Rust) => desktop_rust(project, options, control, sink),
         (Target::Desktop, Language::Python) => desktop_python(project, options, control, sink),
@@ -197,10 +201,18 @@ pub fn compile_desktop(project: &Project, release: bool, control: &Control, sink
 /// Os executáveis que a compilação vai gravar: o do cargo (no `target`) e, com pasta de saída
 /// (Projeto → Opções), a cópia de lá.
 fn written_exes(project: &Project, release: bool) -> Vec<PathBuf> {
-    let built = crate::shared_target_dir().join(if release { "release" } else { "debug" }).join(crate::env::exe(&project.bin_name()));
+    let file = if project.kind == aylis_project::ProjectKind::Library { library_file(project) } else { crate::env::exe(&project.bin_name()) };
+    let built = crate::shared_target_dir().join(if release { "release" } else { "debug" }).join(file);
     let mut out = vec![built.clone()];
     out.extend(project.output_exe(&built));
     out
+}
+
+/// O executável de desktop mais recente do projeto (debug ou release, a cópia da pasta de
+/// saída quando há), se já foi compilado: o "Abrir local do executável" da IDE.
+pub fn latest_desktop_exe(project: &Project) -> Option<PathBuf> {
+    let modified = |p: &PathBuf| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    [false, true].into_iter().flat_map(|release| written_exes(project, release)).filter(|p| p.is_file()).max_by_key(|p| modified(p))
 }
 
 /// O arquivo existe e está em uso (um executável rodando não abre para escrita): a compilação
@@ -331,7 +343,9 @@ fn build_desktop_exe_for(project: &Project, release: bool, triple: Option<&str>,
     let bin = project.bin_name();
     // O canal com a IDE (inspetor, hot reload, rastro): só no que a IDE compila para rodar.
     let dev = prepare_dev(project, sink);
-    let mut args = vec!["build", "--bin", bin.as_str()];
+    // A biblioteca (`kind: library`): o `cdylib`, sem executável.
+    let library = project.kind == aylis_project::ProjectKind::Library;
+    let mut args = if library { vec!["build", "--lib"] } else { vec!["build", "--bin", bin.as_str()] };
     if release {
         args.push("--release");
     }
@@ -345,12 +359,24 @@ fn build_desktop_exe_for(project: &Project, release: bool, triple: Option<&str>,
     if built.warnings > 0 {
         sink(Event::Line(format!("{} aviso(s)", built.warnings), LineKind::Tool));
     }
-    let exe = built
-        .artifacts
-        .iter()
-        .filter(|a| a.kinds.iter().any(|k| k == "bin"))
-        .find_map(|a| a.executable.clone())
-        .ok_or_else(|| "o cargo não informou o executável".to_string())?;
+    let exe = if library {
+        // O `cdylib` (a DLL, `.so` ou `.dylib`): o arquivo com a extensão da plataforma.
+        built
+            .artifacts
+            .iter()
+            .filter(|a| a.kinds.iter().any(|k| k == "cdylib"))
+            .flat_map(|a| a.filenames.iter())
+            .find(|f| f.extension().is_some_and(|x| x == std::env::consts::DLL_EXTENSION))
+            .cloned()
+            .ok_or_else(|| "o cargo não informou a biblioteca (o crate-type \"cdylib\" do Cargo.toml)".to_string())?
+    } else {
+        built
+            .artifacts
+            .iter()
+            .filter(|a| a.kinds.iter().any(|k| k == "bin"))
+            .find_map(|a| a.executable.clone())
+            .ok_or_else(|| "o cargo não informou o executável".to_string())?
+    };
     // Com pasta de saída (Projeto → Opções), roda de lá, ao lado do que o app precisa.
     let Some(target) = project.output_exe(&exe) else { return Ok(exe) };
     if let Some(dir) = target.parent() {
@@ -368,7 +394,36 @@ fn build_desktop_exe_for(project: &Project, release: bool, triple: Option<&str>,
 
 fn desktop_rust(project: &Project, options: &Options, control: &Control, sink: Sink) -> Result<String, String> {
     let exe = build_desktop(project, options.release, control, sink)?;
+    if project.kind == aylis_project::ProjectKind::Library {
+        return run_library(project, &exe, options, control, sink);
+    }
     run_desktop_exe(project, exe, options, control, sink)
+}
+
+/// O arquivo da biblioteca que o cargo grava (`vendas.dll`, `libvendas.so`, `libvendas.dylib`).
+pub fn library_file(project: &Project) -> String {
+    format!("{}{}{}", std::env::consts::DLL_PREFIX, project.lib_name(), std::env::consts::DLL_SUFFIX)
+}
+
+/// O Executar de uma biblioteca: o programa hospedeiro do projeto (`output.host`, com o
+/// caminho dela em `AYLIS_LIBRARY`) ou, sem ele, o `aylis-tool load-library`, que a carrega e
+/// chama a função exportada (`output.entry`; a `show_main_form` do esqueleto).
+fn run_library(project: &Project, library: &Path, options: &Options, control: &Control, sink: Sink) -> Result<String, String> {
+    let host = project.output.host.trim();
+    let mut command = if host.is_empty() {
+        let tool = crate::library::tool_exe().ok_or("o aylis-tool não está ao lado da IDE (ele carrega a biblioteca para executar)")?;
+        let mut c = Command::new(tool);
+        c.arg("load-library").arg(library).arg(project.output.library_entry());
+        sink(Event::Step(format!("Carregando {} e chamando {}…", library.display(), project.output.library_entry())));
+        c
+    } else {
+        let path = Path::new(host);
+        let path = if path.is_absolute() { path.to_path_buf() } else { project.dir().join(path) };
+        sink(Event::Step(format!("Executando o hospedeiro {}…", path.display())));
+        Command::new(path)
+    };
+    command.current_dir(project.dir()).env("RUST_BACKTRACE", "1").env("AYLIS_LIBRARY", library).args(dev_port_args(options));
+    watch_with(&mut command, start_line(None, options).as_deref(), control, sink)
 }
 
 /// Roda o executável do app em Rust compilado, com a saída nas mensagens (e, para depurar na

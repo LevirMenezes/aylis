@@ -95,6 +95,7 @@
   "aylis-controls/plain_text": [
     "crates/aylis-controls/tests/visual"
   ],
+  "aylis-controls/property_inspector": "pure",
   "aylis-controls/push": "pure",
   "aylis-controls/questions": "pure",
   "aylis-controls/radio": "pure",
@@ -237,6 +238,9 @@
   "aylis-host/debug_languages": "ignored",
   "aylis-host/language_projects": {
     "always": "cria e roda projetos em TypeScript, C#, Java, Go, C++ e Pascal (ferramentas das linguagens)"
+  },
+  "aylis-host/kind_projects": {
+    "always": "cria e roda consoles e serviços em Python, TypeScript, C#, Java, Go, C++ e Pascal (ferramentas das linguagens)"
   },
   "aylis-host/languages": {
     "always": "compila e roda os clientes nas linguagens (node, javac, go, dotnet, g++, fpc, python...)"
@@ -478,6 +482,12 @@
     "resources/lottie",
     "examples/Landing"
   ],
+  "aylis-project/project_kinds": [
+    "resources/components.json",
+    "resources/fonts",
+    "resources/icons",
+    "resources/lottie"
+  ],
   "aylis-project/publish_options": "pure",
   "aylis-project/published_version": "pure",
   "aylis-project/stroke_svg_import": [
@@ -535,6 +545,9 @@
   "aylis-tools/lsp_servers": "ignored",
   "aylis-tools/prelude_names": {
     "always": "compila um projeto com todas as classes (cargo check)"
+  },
+  "aylis-tools/project_kinds": {
+    "always": "compila e executa um console, um serviço e uma biblioteca com o cargo de verdade"
   },
   "aylis-tools/tools": {
     "always": "PowerShell/sleep e verificação dos depuradores do sistema"

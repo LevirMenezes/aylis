@@ -28,10 +28,16 @@
 //! substituição por crate. Se uma unidade apagada ainda for usada, o cargo vê que falta e
 //! compila de novo.
 //!
+//! Nenhuma regra tira o compilado na última hora, e cada perfil só é limpo com a trava dele
+//! (`.cargo-lock`): as regras rodam com um cargo compilando (o `cargo check` do editor quase
+//! sempre está), e só esperam quando alguém lê as unidades sem a trava (os testes e os doctests
+//! de um `cargo test`; veja `Busy`).
+//!
 //! Com o disco abaixo de `min_free_gb` livres (`cleanup_min_free_gb` nas Opções; 0 desliga), a
 //! limpeza automática não espera a hora: depois das regras acima, se ainda faltar espaço, saem
-//! as unidades e o incremental usados há mais tempo, até o disco voltar ao mínimo (o usado na
-//! última hora fica: é o que se está compilando).
+//! o que o índice não quer mais, o incremental antigo e, sem ninguém lendo as unidades fora da
+//! trava, as unidades usadas há mais tempo, até o disco voltar ao mínimo (o usado na última
+//! hora fica: é o que se está compilando).
 //!
 //! As pastas irmãs da compartilhada (`target-rel`, `target-pr1` ao lado de `target`), que o
 //! cargo cria com um `CARGO_TARGET_DIR` próprio, saem inteiras: sem uso há `untracked_days`,
@@ -121,44 +127,41 @@ fn clean_coverage(target: &Path, policy: &Policy, now: SystemTime) -> Cleanup {
 }
 
 /// A limpeza automática: no máximo uma vez por hora (o `aylis-tool` chama antes de compilar,
-/// a IDE ao abrir). Guarda a hora da última em `target/.aylis-cleanup`.
+/// a IDE ao abrir e a cada 10 minutos). Guarda a hora da última em `target/.aylis-cleanup`.
 pub fn automatic(target: &Path) -> Option<Cleanup> {
-    automatic_unless(target, rust_running())
+    automatic_with(target, rust_activity(), &Policy::from_settings(), free_space(target), SystemTime::now())
 }
 
-/// O [`automatic`] com a resposta de "tem cargo, rustc ou rustdoc rodando" (os testes passam).
-/// Ocupado, não limpa nem marca a hora: tenta de novo na próxima vez.
-fn automatic_unless(target: &Path, busy: bool) -> Option<Cleanup> {
-    automatic_with(target, busy, &Policy::from_settings(), free_space(target), SystemTime::now())
-}
-
-/// O [`automatic`] com os prazos, o espaço livre do disco e "agora" dados (os testes).
+/// O [`automatic`] com quem usa a pasta, os prazos, o espaço livre do disco e "agora" dados
+/// (os testes).
 ///
-/// Faltando espaço, roda mesmo com outro cargo trabalhando na máquina (com várias sessões
-/// compilando, quase sempre há um, e o disco chegou a zero com a limpeza esperando, 07/12):
-/// aí o "ocupado" é por pasta e por unidade (a trava do perfil e o usado na última hora), e
-/// as regras de substituição, que podem tirar o recente, ficam para quando a máquina parar.
-fn automatic_with(target: &Path, busy: bool, policy: &Policy, free: Option<u64>, now: SystemTime) -> Option<Cleanup> {
+/// As regras (o substituído, as versões antigas, os dias) rodam com um cargo compilando na
+/// máquina: cada perfil só com a trava dele, e o usado na última hora fica. Antes elas
+/// esperavam a máquina parar, e com a IDE aberta o `cargo check` do editor roda quase sempre:
+/// o substituído nunca saía (27 GB, 12/12). Só esperam quando alguém lê as unidades sem a trava
+/// ([`Busy::Reading`]: os testes e os doctests de um `cargo test`).
+///
+/// Faltando espaço, roda mesmo assim e não espera a hora (com várias sessões compilando, o disco
+/// chegou a zero com a limpeza esperando, 07/12), na ordem de [`free_up`].
+fn automatic_with(target: &Path, busy: Busy, policy: &Policy, free: Option<u64>, now: SystemTime) -> Option<Cleanup> {
     if !target.is_dir() {
         return None;
     }
-    // Faltando espaço, não espera a hora.
     let short = shortage(policy, free);
-    if busy && short == 0 {
-        return None;
-    }
     let marker = target.join(".aylis-cleanup");
     let recent = std::fs::metadata(&marker)
         .and_then(|m| m.modified())
         .ok()
-        .and_then(|t| t.elapsed().ok())
+        .and_then(|t| now.duration_since(t).ok())
         .is_some_and(|e| e < Duration::from_secs(3600));
-    if recent && short == 0 {
+    let rules = !recent && busy != Busy::Reading;
+    // Faltando espaço, não espera a hora.
+    if !rules && short == 0 {
         return None;
     }
     let mut r = Cleanup::default();
-    if !busy {
-        let _ = std::fs::write(&marker, b"");
+    if rules {
+        mark(&marker, now);
         r += clean_with(target, policy, now);
         r += clean_coverage(target, policy, now);
         r += clean_sibling_units(target, policy, now);
@@ -169,10 +172,31 @@ fn automatic_with(target: &Path, busy: bool, policy: &Policy, free: Option<u64>,
         r += clean_siblings(target, now, short - r.bytes, now);
     }
     if short > r.bytes {
-        r += free_up(target, short - r.bytes, now);
+        r += free_up(target, short - r.bytes, policy, now, busy);
     }
     r.low_space = short > 0;
     Some(r)
+}
+
+/// Marca a hora da limpeza. Pela data, e não regravando o arquivo: no Windows, gravar 0 bytes
+/// num arquivo vazio não muda a data, e a marca ficou em 22/11 (a limpeza rodava a cada chamada).
+fn mark(marker: &Path, now: SystemTime) {
+    if let Ok(f) = std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(marker) {
+        let _ = f.set_modified(now);
+    }
+}
+
+/// O aviso de disco acabando, para a saída do `aylis-tool` (a IDE monta o dela, traduzido):
+/// o que a limpeza soltou e o que está livre agora. `None`: não faltava espaço.
+pub fn low_space_notice(target: &Path, r: &Cleanup) -> Option<String> {
+    r.low_space.then(|| {
+        format!(
+            "pouco espaço no disco da pasta de compilação: a limpeza soltou {} MB; livres agora: {} GB (mínimo nas Opções: {} GB)",
+            r.bytes / (1024 * 1024),
+            free_space(target).map_or("?".to_string(), |f| format!("{:.1}", f as f64 / GB as f64)),
+            Policy::from_settings().min_free_gb
+        )
+    })
 }
 
 /// As pastas de compilação irmãs da compartilhada (`F:\aylis\target-rel` ao lado de
@@ -289,64 +313,174 @@ pub fn free_space(path: &Path) -> Option<u64> {
     }
 }
 
-/// Apaga o usado há mais tempo (unidades de todos os perfis e pastas do incremental) até soltar
-/// `needed` bytes; o usado na última hora fica.
-fn free_up(target: &Path, needed: u64, now: SystemTime) -> Cleanup {
-    enum Item {
-        Unit(String),
-        Incremental(PathBuf),
+/// Solta `needed` bytes por falta de espaço, nesta ordem, cada etapa com a trava do perfil e sem
+/// o usado na última hora (a cobertura antes da compartilhada em cada uma: é uma cópia, refeita
+/// no próximo "Executar com cobertura"):
+/// 1. as unidades que o índice não quer mais (versões antigas, projetos apagados);
+/// 2. o `incremental` antigo (só o rustc o lê, compilando, com a trava);
+/// 3. só sem ninguém lendo as unidades fora da trava ([`Busy::Reading`]), as unidades usadas
+///    há mais tempo. Uma unidade em dia não é regravada (a data dela é a da última compilação),
+///    então "usada há mais de uma hora" não quer dizer que ninguém a use: com um `cargo test`
+///    nos testes ou nos doctests, já sem a trava, ela sumia no meio (os `.rlib` dos erros 2 e
+///    1006 e o LNK1120, 12/12).
+fn free_up(target: &Path, needed: u64, policy: &Policy, now: SystemTime, busy: Busy) -> Cleanup {
+    let coverage = coverage_dir(target);
+    let coverage_policy = Policy { untracked_days: COVERAGE_DAYS, project_days: COVERAGE_DAYS, shared_days: COVERAGE_DAYS, min_free_gb: policy.min_free_gb };
+    let mut places: Vec<(PathBuf, std::rc::Rc<Verdict>)> = Vec::new();
+    for (dir, policy) in [(coverage.as_path(), &coverage_policy), (target, policy)] {
+        let v = std::rc::Rc::new(verdict(&Index::load(dir), policy, now));
+        places.extend(profiles(dir).into_iter().map(|p| (p, v.clone())));
     }
+    let old = |used: SystemTime| now.duration_since(used).is_ok_and(|d| d > IN_USE);
     let mut r = Cleanup::default();
-    // A cobertura primeiro: é uma cópia, refeita no próximo "Executar com cobertura".
-    for profile in profiles(&coverage_dir(target)).into_iter().chain(profiles(target)) {
-        let Some(_lock) = cargo_lock(&profile) else { continue };
-        let mut items: Vec<(SystemTime, Item)> = Vec::new();
-        for e in std::fs::read_dir(profile.join(".fingerprint")).into_iter().flatten().flatten() {
-            let name = e.file_name().to_string_lossy().to_string();
-            let (Some((_, hash)), Some(used)) = (name_and_hash(&name), newest(&e.path())) else { continue };
-            items.push((used, Item::Unit(hash.to_string())));
+    for stage in [Stage::Unwanted, Stage::Incremental, Stage::Oldest] {
+        if stage == Stage::Oldest && busy == Busy::Reading {
+            break;
         }
-        for e in std::fs::read_dir(profile.join("incremental")).into_iter().flatten().flatten() {
-            if let Some(used) = newest(&e.path()) {
-                items.push((used, Item::Incremental(e.path())));
-            }
-        }
-        items.retain(|(used, _)| now.duration_since(*used).is_ok_and(|d| d > IN_USE));
-        items.sort_by_key(|(used, _)| *used);
-        // Os perfis em ordem; cada um, do mais antigo para o mais novo.
-        for (_, item) in items {
+        for (profile, v) in &places {
             if r.bytes >= needed {
                 return r;
             }
-            match item {
-                Item::Unit(hash) => r += delete_units(&profile, &HashSet::from([hash])),
-                Item::Incremental(path) => r.bytes += delete(&path),
+            let Some(_lock) = cargo_lock(profile) else { continue };
+            let folder = if stage == Stage::Incremental { "incremental" } else { ".fingerprint" };
+            let mut items: Vec<(SystemTime, PathBuf, Option<String>)> = Vec::new();
+            for e in std::fs::read_dir(profile.join(folder)).into_iter().flatten().flatten() {
+                let Some(used) = newest(&e.path()).filter(|u| old(*u)) else { continue };
+                let name = e.file_name().to_string_lossy().to_string();
+                let hash = name_and_hash(&name).map(|(_, h)| h.to_string());
+                let wanted = match (&stage, &hash) {
+                    (Stage::Incremental, _) => true,
+                    (_, None) => false,
+                    (Stage::Unwanted, Some(h)) => v.known.contains(h) && !v.keep.contains(h),
+                    (Stage::Oldest, Some(_)) => true,
+                };
+                if wanted {
+                    items.push((used, e.path(), hash));
+                }
+            }
+            items.sort_by_key(|(used, ..)| *used);
+            for (_, path, hash) in items {
+                if r.bytes >= needed {
+                    return r;
+                }
+                match hash.filter(|_| stage != Stage::Incremental) {
+                    Some(hash) => r += delete_units(profile, &HashSet::from([hash])),
+                    None => r.bytes += delete(&path),
+                }
             }
         }
     }
     r
 }
 
-/// Um cargo, rustc ou rustdoc rodando nesta máquina. A trava do perfil (`.cargo-lock`) só
-/// protege enquanto o cargo compila: depois, nos binários de teste e nos doctests, ela já foi
-/// solta e os `.rlib` ainda são lidos. Com a pasta de compilação única, uma compilação pelo
-/// Aylis no meio de um `cargo test` apagava como "substituídas" as bibliotecas que os doctests
-/// iam usar (a suíte do workspace perdia os crates, 12/11).
-fn rust_running() -> bool {
+/// As etapas do [`free_up`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Unwanted,
+    Incremental,
+    Oldest,
+}
+
+/// Quem usa as unidades da pasta de compilação agora.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Busy {
+    /// Nenhuma ferramenta do Rust rodando.
+    Idle,
+    /// Só compilando (`cargo build`, `check`, `clippy`, o rustc): o cargo segura a trava do
+    /// perfil enquanto decide o que está em dia e compila (conferido no cargo 1.99: as três
+    /// travas, `.cargo-lock`, `.cargo-build-lock` e `.cargo-artifact-lock`), e o que sai com a
+    /// trava na mão ele vê que falta e compila de novo.
+    Building,
+    /// Alguém lê as unidades sem a trava: o `cargo test` (ele a solta depois de compilar e roda
+    /// os testes e os doctests com os `.rlib` e os `.exe` de `deps`), o rustdoc, um executável
+    /// de teste rodando (`<nome>-<hash>.exe`, também pelo `aylis-tool test-all`).
+    Reading,
+}
+
+/// O que as ferramentas do Rust desta máquina estão fazendo (veja [`Busy`]). Com a pasta de
+/// compilação única, uma limpeza no meio de um `cargo test` apagava as bibliotecas que os
+/// doctests iam usar (12/11); o rust-analyzer só conta pelos cargo que ele chama.
+fn rust_activity() -> Busy {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
+        use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
         let mut system = System::new();
         system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
-        let busy = |name: &str| {
-            let name = name.to_ascii_lowercase();
-            let name = name.strip_suffix(".exe").unwrap_or(&name);
-            matches!(name, "cargo" | "rustc" | "rustdoc")
-        };
-        system.processes().values().any(|p| busy(&p.name().to_string_lossy()))
+        let me = sysinfo::get_current_pid().ok();
+        let mut busy = Busy::Idle;
+        // Os que dependem da linha de comando (o cargo, o aylis-tool): lida só deles, que é cara.
+        let mut ask = Vec::new();
+        for (pid, p) in system.processes() {
+            if Some(*pid) == me {
+                continue;
+            }
+            match process_kind(&p.name().to_string_lossy()) {
+                ProcessKind::Reader => return Busy::Reading,
+                ProcessKind::Builder => busy = Busy::Building,
+                ProcessKind::Cargo => {
+                    busy = Busy::Building;
+                    ask.push((*pid, true));
+                }
+                ProcessKind::AylisTool => ask.push((*pid, false)),
+                ProcessKind::Other => {}
+            }
+        }
+        if ask.is_empty() {
+            return busy;
+        }
+        let pids: Vec<_> = ask.iter().map(|(pid, _)| *pid).collect();
+        system.refresh_processes_specifics(ProcessesToUpdate::Some(&pids), false, ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always));
+        for (pid, cargo) in ask {
+            let args: Vec<String> = system.process(pid).map(|p| p.cmd().iter().map(|a| a.to_string_lossy().to_string()).collect()).unwrap_or_default();
+            // Um cargo cuja linha não se lê (de outro usuário): pode estar nos testes.
+            if (cargo && args.is_empty()) || reads_units(&args, cargo) {
+                return Busy::Reading;
+            }
+        }
+        busy
     }
     #[cfg(target_arch = "wasm32")]
-    false
+    Busy::Idle
+}
+
+/// O que um processo é para a limpeza, pelo nome.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+#[derive(Debug, PartialEq, Eq)]
+enum ProcessKind {
+    Reader,
+    Builder,
+    /// O cargo (o do rustup também se chama assim): depende do subcomando.
+    Cargo,
+    /// O `aylis-tool`: só o `test-all` roda executáveis de teste.
+    AylisTool,
+    Other,
+}
+
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+fn process_kind(name: &str) -> ProcessKind {
+    let name = name.to_ascii_lowercase();
+    let name = name.strip_suffix(".exe").unwrap_or(&name);
+    match name {
+        "rustdoc" | "cargo-nextest" | "cargo-llvm-cov" | "cargo-miri" => ProcessKind::Reader,
+        "rustc" | "clippy-driver" | "cargo-clippy" => ProcessKind::Builder,
+        "cargo" => ProcessKind::Cargo,
+        "aylis-tool" => ProcessKind::AylisTool,
+        // Um executável de teste de `deps` (`aylis_core-0123456789abcdef.exe`).
+        _ if name_and_hash(name).is_some() => ProcessKind::Reader,
+        _ => ProcessKind::Other,
+    }
+}
+
+/// A linha de comando de um cargo (ou do `aylis-tool`) que lê unidades sem a trava do perfil.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+fn reads_units(args: &[String], cargo: bool) -> bool {
+    let before_end = args.iter().skip(1).take_while(|a| *a != "--");
+    if cargo {
+        before_end.map(String::as_str).any(|a| matches!(a, "test" | "t" | "bench" | "doc" | "rustdoc" | "miri" | "nextest" | "llvm-cov"))
+    } else {
+        before_end.map(String::as_str).any(|a| a == "test-all")
+    }
 }
 
 /// Os prazos da limpeza.
@@ -399,7 +533,7 @@ pub fn clean(target: &Path, days: u64) -> Cleanup {
         // O disco medido de novo: o que as irmãs soltaram já conta.
         let rest = shortage(&policy, free_space(target));
         if rest > 0 {
-            r += free_up(target, rest, now);
+            r += free_up(target, rest, &policy, now, rust_activity());
         }
         r.low_space = true;
     }
@@ -612,25 +746,56 @@ fn cargo_lock(profile: &Path) -> Option<std::fs::File> {
 }
 
 /// Apaga as unidades `stale` do perfil, de todas as pastas.
+///
+/// Uma unidade sai inteira ou fica: primeiro o que pode estar aberto (o `.exe` de um teste
+/// rodando, a `.dll` de um proc-macro carregada pelo rust-analyzer, o `.pdb` no depurador), e
+/// se algo não sai, o resto fica. Antes o resto saía, com a impressão digital: o cargo compilava
+/// de novo e não conseguia gravar por cima do arquivo preso. A impressão digital vai por último:
+/// se faltar uma saída com ela no lugar, o cargo vê que falta e compila de novo.
 fn delete_units(profile: &Path, stale: &HashSet<String>) -> Cleanup {
     let mut r = Cleanup::default();
     if stale.is_empty() {
         return r;
     }
-    // A impressão digital por último: se algo falhar no meio, o cargo ainda vê a unidade
-    // incompleta e compila de novo.
-    for folder in ["deps", "examples", "build", ".fingerprint"] {
+    let mut files: HashMap<String, Vec<PathBuf>> = HashMap::new();
+    for folder in ["deps", "examples", "build"] {
         for e in std::fs::read_dir(profile.join(folder)).into_iter().flatten().flatten() {
             let name = e.file_name().to_string_lossy().to_string();
-            if name_and_hash(&name).is_some_and(|(_, h)| stale.contains(h)) {
-                r.bytes += delete(&e.path());
-                if folder == ".fingerprint" {
-                    r.units += 1;
-                }
+            if let Some((_, h)) = name_and_hash(&name).filter(|(_, h)| stale.contains(*h)) {
+                files.entry(h.to_string()).or_default().push(e.path());
             }
         }
     }
+    // O que pode estar aberto primeiro (`false` vem antes).
+    let not_loadable = |p: &PathBuf| {
+        let ext = p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        !matches!(ext.as_str(), "exe" | "dll" | "so" | "dylib" | "pdb")
+    };
+    for e in std::fs::read_dir(profile.join(".fingerprint")).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        let Some((_, hash)) = name_and_hash(&name).filter(|(_, h)| stale.contains(*h)) else { continue };
+        let mut paths = files.remove(hash).unwrap_or_default();
+        paths.sort_by_key(not_loadable);
+        let mut whole = true;
+        for p in paths {
+            let bytes = size(&p);
+            if remove(&p) {
+                r.bytes += bytes;
+            } else {
+                whole = false;
+                break;
+            }
+        }
+        if whole {
+            r.bytes += delete(&e.path());
+            r.units += 1;
+        }
+    }
     r
+}
+
+fn remove(p: &Path) -> bool {
+    if p.is_dir() { std::fs::remove_dir_all(p).is_ok() } else { std::fs::remove_file(p).is_ok() }
 }
 
 /// O resultado de um perfil: o que saiu e os hashes que havia nele.
@@ -646,11 +811,14 @@ fn clean_profile(profile: &Path, limit: SystemTime, now: SystemTime, v: &Verdict
     let mut targets: HashMap<String, Vec<(String, SystemTime)>> = HashMap::new();
     let mut present = HashSet::new();
     let mut stale = HashSet::new();
+    let mut used_at = HashMap::new();
+    let checks = check_units(profile);
     for e in std::fs::read_dir(profile.join(".fingerprint")).into_iter().flatten().flatten() {
         let name = e.file_name().to_string_lossy().to_string();
         let Some((package, hash)) = name_and_hash(&name) else { continue };
         present.insert(hash.to_string());
         let Some(used) = newest(&e.path()) else { continue };
+        used_at.insert(hash.to_string(), (used, e.path()));
         if v.keep.contains(hash) {
             continue;
         }
@@ -660,13 +828,23 @@ fn clean_profile(profile: &Path, limit: SystemTime, now: SystemTime, v: &Verdict
             }
             continue;
         }
-        targets.entry(target_key(&e.path(), package)).or_default().push((hash.to_string(), used));
+        // O `cargo check` (o do editor, o rust-analyzer) e o build do mesmo alvo vivem juntos:
+        // não se substituem (antes, um tirava o outro a cada limpeza, e tudo compilava de novo).
+        let mut key = target_key(&e.path(), package);
+        if checks.contains(hash) {
+            key.push_str(" (check)");
+        }
+        targets.entry(key).or_default().push((hash.to_string(), used));
     }
     let mut r = ProfileCleanup { cleanup: Cleanup::default(), present, deleted: HashSet::new() };
     let Some(_lock) = cargo_lock(profile) else { return r };
     stale.extend(targets.into_values().flat_map(|g| superseded(g, limit, now, usize::MAX)));
+    // O compilado na última hora fica: é o que um cargo de agora (com a trava solta entre um
+    // e outro) acabou de fazer.
+    stale.retain(|h| used_at.get(h).is_none_or(|(used, _)| now.duration_since(*used).is_ok_and(|d| d > IN_USE)));
     r.cleanup = delete_units(profile, &stale);
-    r.deleted = stale;
+    // Só o que saiu mesmo (uma unidade com um arquivo preso fica inteira).
+    r.deleted = stale.into_iter().filter(|h| used_at.get(h).is_none_or(|(_, fp)| !fp.exists())).collect();
     // O incremental: por crate, as pastas mais novas.
     let mut crates: HashMap<String, Vec<(PathBuf, SystemTime)>> = HashMap::new();
     for e in std::fs::read_dir(profile.join("incremental")).into_iter().flatten().flatten() {
@@ -677,10 +855,29 @@ fn clean_profile(profile: &Path, limit: SystemTime, now: SystemTime, v: &Verdict
     }
     for group in crates.into_values() {
         for folder in superseded(group, limit, now, INCREMENTAL_PER_CRATE) {
-            r.cleanup.bytes += delete(&folder);
+            if newest(&folder).is_some_and(|used| now.duration_since(used).is_ok_and(|d| d > IN_USE)) {
+                r.cleanup.bytes += delete(&folder);
+            }
         }
     }
     r
+}
+
+/// As unidades de `cargo check` do perfil: as que só têm `.rmeta` (e o `.d`) em `deps`. O alvo
+/// e o nome da impressão digital são os mesmos do build (`lib-aylis_core`).
+fn check_units(profile: &Path) -> HashSet<String> {
+    let (mut meta, mut full) = (HashSet::new(), HashSet::new());
+    for e in std::fs::read_dir(profile.join("deps")).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        let Some((_, hash)) = name_and_hash(&name) else { continue };
+        match name.rsplit('.').next() {
+            Some("rmeta") => meta.insert(hash.to_string()),
+            Some("d") => false,
+            _ => full.insert(hash.to_string()),
+        };
+    }
+    meta.retain(|h| !full.contains(h));
+    meta
 }
 
 #[cfg(test)]
@@ -821,23 +1018,210 @@ mod tests {
         let _ = std::fs::remove_dir_all(&target);
     }
 
-    /// Com um cargo, rustc ou rustdoc rodando (um `cargo test` nos doctests, já sem a trava),
-    /// a limpeza automática espera e nem marca a hora: na próxima vez ela roda.
+    /// Com alguém lendo as unidades sem a trava (um `cargo test` nos testes ou nos doctests), a
+    /// limpeza automática espera e nem marca a hora; só compilando, ela roda.
     #[test]
-    fn the_automatic_cleanup_waits_while_rust_tools_run() {
+    fn the_automatic_cleanup_waits_while_tests_read_the_units() {
         let target = std::env::temp_dir().join(format!("aylis_cleanup_busy_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&target);
         std::fs::create_dir_all(target.join("debug")).unwrap();
-        assert_eq!(automatic_unless(&target, true), None);
+        let (policy, now) = (Policy::default(), SystemTime::now());
+        assert_eq!(automatic_with(&target, Busy::Reading, &policy, Some(50 * GB), now), None);
         assert!(!target.join(".aylis-cleanup").exists(), "ocupado: a hora não é marcada");
-        assert!(automatic_unless(&target, false).is_some());
+        assert!(automatic_with(&target, Busy::Building, &policy, Some(50 * GB), now).is_some());
         assert!(target.join(".aylis-cleanup").exists());
-        // Este próprio teste, rodado pelo `cargo test` (que define `CARGO`), está sob o cargo:
-        // a máquina está ocupada. Pelo `aylis-tool test-all`, o pai é o `aylis-tool`.
+        // Este próprio teste roda sob o `cargo test` (que define `CARGO`) ou o `aylis-tool
+        // test-all`: os dois leem as unidades sem a trava.
         if std::env::var_os("CARGO").is_some() {
-            assert!(rust_running());
+            assert_eq!(rust_activity(), Busy::Reading);
         }
         let _ = std::fs::remove_dir_all(&target);
+    }
+
+    /// A marca da hora muda de data a cada limpeza: no Windows, regravar o arquivo vazio não
+    /// mudava, e a limpeza rodava a cada chamada (a marca de `F:\aylis\target` era de 22/11).
+    #[test]
+    fn the_hour_mark_moves_forward() {
+        let target = std::env::temp_dir().join(format!("aylis_cleanup_mark_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&target);
+        std::fs::create_dir_all(target.join("debug")).unwrap();
+        let now = SystemTime::now();
+        let marker = target.join(".aylis-cleanup");
+        std::fs::write(&marker, b"").unwrap();
+        std::fs::File::options().write(true).open(&marker).unwrap().set_modified(now - Duration::from_secs(2 * 3600)).unwrap();
+        let policy = Policy::default();
+        assert!(automatic_with(&target, Busy::Idle, &policy, Some(50 * GB), now).is_some(), "a última foi há 2 horas");
+        assert_eq!(automatic_with(&target, Busy::Idle, &policy, Some(50 * GB), now), None, "na mesma hora, não de novo");
+        let _ = std::fs::remove_dir_all(&target);
+    }
+
+    /// A data `at` em todos os arquivos de uma unidade (a impressão digital e `deps`).
+    fn touch_unit(profile: &Path, hash: &str, at: SystemTime) {
+        let set = |p: &Path| std::fs::File::options().write(true).open(p).unwrap().set_modified(at).unwrap();
+        for e in std::fs::read_dir(profile.join(".fingerprint")).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(hash)) {
+            std::fs::read_dir(e.path()).unwrap().flatten().for_each(|f| set(&f.path()));
+        }
+        for e in std::fs::read_dir(profile.join("deps")).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains(hash)) {
+            set(&e.path());
+        }
+    }
+
+    /// Uma pasta do incremental com um arquivo de data `at`.
+    fn incremental(profile: &Path, name: &str, at: SystemTime) -> PathBuf {
+        let dir = profile.join("incremental").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("query-cache.bin"), vec![0u8; 100]).unwrap();
+        std::fs::File::options().write(true).open(dir.join("query-cache.bin")).unwrap().set_modified(at).unwrap();
+        dir
+    }
+
+    /// Com um cargo só compilando (o `cargo check` do editor, que quase sempre está rodando com a
+    /// IDE aberta), as regras rodam: a versão antiga sai; o compilado na última hora fica, mesmo
+    /// substituído.
+    #[test]
+    fn the_rules_run_while_an_editor_check_builds() {
+        let target = std::env::temp_dir().join(format!("aylis_cleanup_building_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&target);
+        let profile = target.join("debug");
+        let (old, x, y, z) = ("00000000000000b0", "00000000000000b1", "00000000000000b2", "00000000000000b3");
+        for h in [old, x, y, z] {
+            unit(&profile, "core", h, "lib-core", "core");
+        }
+        // No futuro (a data das pastas é a de agora): "agora" é daqui a 60 horas.
+        let real = SystemTime::now();
+        let now = real + Duration::from_secs(60 * 3600);
+        let min = |m: u64| now - Duration::from_secs(m * 60);
+        touch_unit(&profile, old, min(59 * 60));
+        touch_unit(&profile, x, min(40));
+        touch_unit(&profile, y, min(30));
+        touch_unit(&profile, z, min(0));
+        let r = automatic_with(&target, Busy::Building, &Policy::default(), Some(50 * GB), now).expect("roda com o cargo compilando");
+        assert_eq!(r.units, 1, "{r:?}");
+        let exists = |h: &str| profile.join(".fingerprint").join(format!("core-{h}")).exists();
+        assert!(!exists(old), "a versão antiga sai");
+        assert!(exists(x) && exists(y) && exists(z), "o compilado na última hora fica");
+        let _ = std::fs::remove_dir_all(&target);
+    }
+
+    /// Faltando espaço com um `cargo test` nos testes (já sem a trava): saem o que o índice não
+    /// quer mais e o incremental antigo; uma unidade em dia, mesmo velha, fica (o teste pode
+    /// ligá-la). Só compilando, ela sai também.
+    #[test]
+    fn a_short_disk_never_takes_a_unit_a_running_test_can_read() {
+        let target = std::env::temp_dir().join(format!("aylis_cleanup_readers_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&target);
+        let profile = target.join("debug");
+        let project = target.join("projetos").join("app");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join("Cargo.toml"), b"[package]").unwrap();
+        let (loose, unwanted, wanted) = ("00000000000000d0", "00000000000000d1", "00000000000000d2");
+        unit(&profile, "solto", loose, "lib-solto", "solto");
+        unit(&profile, "k", unwanted, "lib-k", "k");
+        unit(&profile, "k", wanted, "lib-k", "k");
+        let real = SystemTime::now();
+        let now = real + Duration::from_secs(6 * 3600);
+        let hours_ago = |h: u64| now - Duration::from_secs(h * 3600);
+        touch_unit(&profile, loose, hours_ago(5));
+        touch_unit(&profile, unwanted, hours_ago(5));
+        touch_unit(&profile, wanted, now);
+        let old_incremental = incremental(&profile, "k-0aaa", hours_ago(5));
+        let new_incremental = incremental(&profile, "k-0bbb", now);
+        // O projeto passou para a `wanted` há dois dias (outra versão): a `unwanted` sobrou.
+        let mut index = Index::default();
+        let mut entry = ProjectEntry { built: at(now), ..Default::default() };
+        entry.units.insert(unwanted.into(), UnitUse { used: at(hours_ago(50)), own: false, target: "debug/k/lib/k".into() });
+        entry.units.insert(wanted.into(), UnitUse { used: at(now), own: false, target: "debug/k/lib/k".into() });
+        index.projects.insert(build_index::project_key(&project), entry);
+        index.save(&target).unwrap();
+        let exists = |h: &str| std::fs::read_dir(profile.join(".fingerprint")).unwrap().flatten().any(|e| e.file_name().to_string_lossy().ends_with(h));
+        let policy = Policy { min_free_gb: 10, ..Policy::default() };
+
+        let r = automatic_with(&target, Busy::Reading, &policy, Some(0), now).unwrap();
+        assert!(r.low_space && r.units == 1, "{r:?}");
+        assert!(!exists(unwanted) && !old_incremental.exists(), "o que o índice não quer e o incremental antigo saem");
+        assert!(exists(loose), "a unidade fora do índice fica: o teste em andamento pode ligá-la");
+        assert!(exists(wanted) && new_incremental.exists(), "o recente fica");
+
+        // Só compilando: a usada há mais tempo sai também.
+        automatic_with(&target, Busy::Building, &policy, Some(0), now).unwrap();
+        assert!(!exists(loose) && exists(wanted));
+        let _ = std::fs::remove_dir_all(&target);
+    }
+
+    /// O `cargo check` (só `.rmeta`) e o build do mesmo alvo não se substituem: o build de 30
+    /// horas atrás fica ao lado do check de agora; a versão antiga do build sai.
+    #[test]
+    fn a_check_does_not_replace_the_build_of_the_same_target() {
+        let target = std::env::temp_dir().join(format!("aylis_cleanup_check_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&target);
+        let profile = target.join("debug");
+        let (old, build, check) = ("00000000000000e5", "00000000000000e6", "00000000000000e7");
+        unit(&profile, "core", old, "lib-core", "core");
+        unit(&profile, "core", build, "lib-core", "core");
+        // O check: a impressão digital igual, e em `deps` só o `.rmeta` e o `.d`.
+        let fp = profile.join(".fingerprint").join(format!("core-{check}"));
+        std::fs::create_dir_all(&fp).unwrap();
+        for f in ["invoked.timestamp", "lib-core", "lib-core.json"] {
+            std::fs::write(fp.join(f), b"").unwrap();
+        }
+        std::fs::write(profile.join("deps").join(format!("libcore-{check}.rmeta")), vec![0u8; 100]).unwrap();
+        std::fs::write(profile.join("deps").join(format!("core-{check}.d")), b"").unwrap();
+        assert_eq!(check_units(&profile), HashSet::from([check.to_string()]));
+        let real = SystemTime::now();
+        let now = real + Duration::from_secs(60 * 3600);
+        let hours_ago = |h: u64| now - Duration::from_secs(h * 3600);
+        touch_unit(&profile, old, hours_ago(59));
+        touch_unit(&profile, build, hours_ago(30));
+        touch_unit(&profile, check, hours_ago(2));
+        let r = plain(&profile, days_before(now, 7), now);
+        assert_eq!(r.units, 1, "{r:?}");
+        let exists = |h: &str| profile.join(".fingerprint").join(format!("core-{h}")).exists();
+        assert!(!exists(old) && exists(build) && exists(check));
+        let _ = std::fs::remove_dir_all(&target);
+    }
+
+    /// Uma unidade com um arquivo preso (a `.dll` de um proc-macro carregada pelo rust-analyzer,
+    /// o `.exe` de um teste rodando) fica inteira: sem o resto, o cargo compilaria de novo e não
+    /// conseguiria gravar por cima do arquivo preso.
+    #[cfg(windows)]
+    #[test]
+    fn a_unit_with_a_file_in_use_stays_whole() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let target = std::env::temp_dir().join(format!("aylis_cleanup_open_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&target);
+        let profile = target.join("debug");
+        let hash = "00000000000000f9";
+        unit(&profile, "macros", hash, "lib-macros", "macros");
+        let dll = profile.join("deps").join(format!("macros-{hash}.dll"));
+        std::fs::write(&dll, vec![0u8; 100]).unwrap();
+        // Aberta sem dividir com quem apaga, como uma biblioteca carregada.
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&dll).unwrap();
+        let r = delete_units(&profile, &HashSet::from([hash.to_string()]));
+        assert_eq!(r.units, 0, "{r:?}");
+        assert!(profile.join(".fingerprint").join(format!("macros-{hash}")).exists());
+        assert!(profile.join("deps").join(format!("libmacros-{hash}.rlib")).exists(), "o resto fica");
+        drop(held);
+        assert_eq!(delete_units(&profile, &HashSet::from([hash.to_string()])).units, 1);
+        assert!(!dll.exists());
+        let _ = std::fs::remove_dir_all(&target);
+    }
+
+    /// Quem lê as unidades sem a trava, pelo nome do processo e pela linha de comando.
+    #[test]
+    fn the_processes_that_read_units_are_recognized() {
+        assert_eq!(process_kind("rustdoc.exe"), ProcessKind::Reader);
+        assert_eq!(process_kind("aylis_core-0123456789abcdef.exe"), ProcessKind::Reader, "um executável de teste");
+        assert_eq!(process_kind("rustc"), ProcessKind::Builder);
+        assert_eq!(process_kind("CARGO.EXE"), ProcessKind::Cargo);
+        assert_eq!(process_kind("aylis-tool.exe"), ProcessKind::AylisTool);
+        assert_eq!(process_kind("rust-analyzer.exe"), ProcessKind::Other, "conta pelos cargo que chama");
+        let args = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
+        assert!(reads_units(&args("cargo +1.99.0 test --workspace --no-run"), true));
+        assert!(reads_units(&args("C:\\x\\cargo.exe --config a=b t -p core"), true));
+        assert!(!reads_units(&args("cargo check --workspace --message-format=json"), true));
+        assert!(!reads_units(&args("cargo run -- test"), true), "depois do --, é do programa");
+        assert!(reads_units(&args("aylis-tool test-all --jobs 2"), false));
+        assert!(!reads_units(&args("aylis-tool mcp"), false));
     }
 
     /// Com o disco abaixo do mínimo livre, a limpeza não espera a hora e apaga o usado há mais
@@ -868,19 +1252,19 @@ mod tests {
         let policy = Policy { min_free_gb: 10, ..Policy::default() };
 
         // Com espaço: as regras de dias guardam tudo (é tudo recente).
-        let r = automatic_with(&target, false, &policy, Some(50 * GB), now).unwrap();
+        let r = automatic_with(&target, Busy::Idle, &policy, Some(50 * GB), now).unwrap();
         assert_eq!((r.units, r.low_space), (0, false));
         // Na mesma hora, com espaço, não roda de novo.
-        assert_eq!(automatic_with(&target, false, &policy, Some(50 * GB), now), None);
+        assert_eq!(automatic_with(&target, Busy::Idle, &policy, Some(50 * GB), now), None);
         // Desligado (0): nem com o disco cheio.
-        assert_eq!(automatic_with(&target, false, &Policy { min_free_gb: 0, ..policy }, Some(0), now), None);
+        assert_eq!(automatic_with(&target, Busy::Idle, &Policy { min_free_gb: 0, ..policy }, Some(0), now), None);
 
         // Faltando 1 byte: sai só a mais antiga.
-        let r = automatic_with(&target, false, &policy, Some(10 * GB - 1), now).unwrap();
+        let r = automatic_with(&target, Busy::Idle, &policy, Some(10 * GB - 1), now).unwrap();
         assert!(r.low_space && r.units == 1, "{r:?}");
         assert!(!exists(older) && exists(old) && exists(fresh));
         // Faltando muito: sai a outra antiga, e a em uso fica.
-        let r = automatic_with(&target, false, &policy, Some(0), now).unwrap();
+        let r = automatic_with(&target, Busy::Idle, &policy, Some(0), now).unwrap();
         assert_eq!(r.units, 1);
         assert!(!exists(old) && exists(fresh), "a usada na última hora fica");
         let _ = std::fs::remove_dir_all(&target);
@@ -915,15 +1299,15 @@ mod tests {
         let policy = Policy { min_free_gb: 10, ..Policy::default() };
         let gone = |name: &str| !base.join(name).exists();
 
-        // Com espaço e outro cargo rodando: nada.
-        assert_eq!(automatic_with(&target, true, &policy, Some(50 * GB), now), None);
-        // Faltando 1 byte, com outro cargo rodando: sai só a usada há mais tempo.
-        let r = automatic_with(&target, true, &policy, Some(10 * GB - 1), now).unwrap();
+        // Com espaço e um `cargo test` rodando os testes: nada.
+        assert_eq!(automatic_with(&target, Busy::Reading, &policy, Some(50 * GB), now), None);
+        // Faltando 1 byte, com outro cargo compilando: sai só a usada há mais tempo.
+        let r = automatic_with(&target, Busy::Building, &policy, Some(10 * GB - 1), now).unwrap();
         assert!(r.low_space && r.units == 1 && r.bytes > 0, "{r:?}");
         assert!(gone("target-rel") && !gone("target-pr") && !gone("target-now"));
         // Faltando muito: a outra irmã velha, e depois as unidades velhas da compartilhada; a
         // irmã usada na última hora e a pasta que não é de compilação ficam.
-        automatic_with(&target, true, &policy, Some(0), now).unwrap();
+        automatic_with(&target, Busy::Building, &policy, Some(0), now).unwrap();
         assert!(gone("target-pr") && !gone("target-now") && !gone("target-notes"));
         assert!(!target.join("debug").join("deps").join("libshared-00000000000000f0.rlib").exists(), "depois das irmãs, a compartilhada");
 
@@ -961,7 +1345,7 @@ mod tests {
         touch(busy_profile.join(".fingerprint").join(format!("core-{new}")), 52);
         touch(busy_profile.join("deps"), 52);
         let now = real + Duration::from_secs(52 * 3600);
-        let r = automatic_with(&target, false, &Policy::default(), Some(50 * GB), now).unwrap();
+        let r = automatic_with(&target, Busy::Idle, &Policy::default(), Some(50 * GB), now).unwrap();
         assert_eq!(r.units, 1, "{r:?}");
         let has = |profile: &Path, h: &str| profile.join(".fingerprint").join(format!("core-{h}")).exists();
         assert!(!has(&old_profile, old) && has(&old_profile, new));

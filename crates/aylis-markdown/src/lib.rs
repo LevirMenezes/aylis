@@ -123,6 +123,9 @@ pub struct Markdown {
     pub code_renderer_header: bool,
     /// O separador das colunas na prévia dos blocos `csv` (`auto`: achado pelo texto).
     pub csv_separator: CsvSeparator,
+    /// Os links já abertos, separados por `;`: o controle acrescenta o que a pessoa clica, e o
+    /// app pode pôr os de antes (ou limpar). Pintados com o estilo `Markdown.link_visited`.
+    pub visited_links: String,
     /// Os esquemas de link que viram trecho com estilo (`mention` em `[Ana](mention:42)`): o
     /// estilo `Markdown.mention` do tema, e o clique dispara `on_span_click`.
     pub spans: String,
@@ -228,6 +231,7 @@ impl Default for Markdown {
             code_renderers: String::new(),
             code_renderer_header: true,
             csv_separator: CsvSeparator::Auto,
+            visited_links: String::new(),
             spans: String::new(),
             selectable: true,
             highlight_mode: HighlightMode::Phrase,
@@ -271,6 +275,11 @@ fn numbers(list: &str) -> Vec<usize> {
 }
 
 /// Os nomes de uma lista `mermaid; plantuml` (também com vírgula).
+/// Os links visitados: separados só por `;` (um endereço pode ter vírgula).
+fn visited_list(list: &str) -> Vec<String> {
+    list.split(';').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect()
+}
+
 fn names(list: &str) -> Vec<String> {
     list.split([';', ',']).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect()
 }
@@ -489,6 +498,8 @@ impl Markdown {
     fn dress(&self, palette: &mut Palette, theme: &Theme, rendered: Vec<f32>) {
         let variant = self.base.style();
         palette.link_look = SpanLook::from_theme(theme, "Markdown", variant, "link");
+        palette.link_visited_look = SpanLook::from_theme(theme, "Markdown", variant, "link_visited");
+        palette.visited = visited_list(&self.visited_links);
         palette.spans = names(&self.spans).into_iter().map(|s| {
             let look = SpanLook::from_theme(theme, "Markdown", variant, &s);
             (s, look)
@@ -539,6 +550,7 @@ impl Markdown {
         let text = self.markdown_with(|path| ui.services().resources.as_ref()?.read(path));
         let sizes = self.image_sizes.borrow().clone();
         let font_key = format!("{:?}{:?}{}{}{:?}{:?}{:?}{:?}", palette.body, palette.mono, theme.name, self.lang, palette.options, palette.spans, palette.link_look, palette.code);
+        let font_key = format!("{font_key}{:?}{:?}", palette.link_visited_look, palette.visited);
         let key = hash(&text, palette.body.size, &font_key) ^ (sizes.len() as u64) << 7;
         let blocks = parse(&text);
         let mut measure = |s: &str, style: &TextStyle| ui.measure_text(s, style).width;
@@ -729,7 +741,8 @@ impl Component for Markdown {
         code_raw: String as NumberList => "Data",
         code_renderers: String as List => "Behavior",
         code_renderer_header: bool => "Appearance",
-        csv_separator: CsvSeparator => "Behavior";
+        csv_separator: CsvSeparator => "Behavior",
+        visited_links: String as List => "Data";
         events: on_link: String, on_link_hover: Vec<String>, on_span_click: Vec<String>, on_code_toggle: String, on_code_block: Vec<String>;
         on_set: sync
     }
@@ -815,6 +828,7 @@ impl Component for Markdown {
             "{}{}{:?}{:?}{:?}{:?}{:?}{:?}",
             palette.body.family, palette.body.italic, palette.body.weight, palette.editor, palette.options, palette.spans, palette.link_look, palette.code
         );
+        let font_key = format!("{font_key}{:?}{:?}", palette.link_visited_look, palette.visited);
         let key = hash(&text, palette.body.size, &format!("{}{font_key}{}", ctx.theme.name, self.lang)) ^ (palette.text.r as u64) << 1;
         let stale = self.cache.borrow().as_ref().is_none_or(|(k, w, _)| *k != key || (*w - inner.width).abs() > 0.5);
         // Uma imagem que ainda carrega (no navegador, a decodificação é assíncrona): o layout
@@ -885,7 +899,9 @@ impl Component for Markdown {
         let selection = self.selection.get().filter(|(a, b)| a != b).map(|(a, b)| if a <= b { (a, b) } else { (b, a) });
         let found_look = SpanLook::from_theme(ctx.theme, "Markdown", self.base.style(), "highlight");
         let look = ItemLook {
-            selected: Brush::Solid(ctx.theme.color("primary").with_opacity(0.28)),
+            // A seleção pelo estilo (`Markdown.<variante>.selection`, o `fill`): numa bolha da
+            // cor do `primary`, o realce padrão some.
+            selected: Brush::Solid(SpanLook::from_theme(ctx.theme, "Markdown", self.base.style(), "selection").fill.unwrap_or_else(|| ctx.theme.color("primary").with_opacity(0.28))),
             found: Brush::Solid(found_look.fill.unwrap_or_else(|| ctx.theme.color("warning").with_opacity(0.4))),
             found_look,
             needles,
@@ -1202,7 +1218,16 @@ impl Component for Markdown {
             });
             match span {
                 Some((scheme, value)) => ctx.fire("on_span_click", EventArgs::List(vec![scheme, value])),
-                None => ctx.fire("on_link", EventArgs::Text(url)),
+                None => {
+                    // O link aberto entra nos visitados (`Markdown.link_visited`).
+                    if !visited_list(&self.visited_links).contains(&url) {
+                        let mut list = visited_list(&self.visited_links);
+                        list.push(url.clone());
+                        self.visited_links = list.join(";");
+                        ctx.repaint();
+                    }
+                    ctx.fire("on_link", EventArgs::Text(url))
+                }
             }
         }
     }

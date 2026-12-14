@@ -359,6 +359,36 @@ impl Component for ApplicationEvents {
     }
 }
 
+// ---------------------------------------------------------------------------
+// ServiceEvents
+
+/// O ciclo de um projeto de serviço (o `kind: service`), num componente não visual do
+/// DataModule principal: `on_start` quando o serviço começa (o
+/// sistema, ou o Executar da IDE, que roda como console), `on_stop` quando o sistema manda parar
+/// (ou Ctrl+C no console; depois dele o programa termina), `on_pause` e `on_continue` quando o
+/// sistema pausa e retoma (só com `allow_pause`; o systemd e o launchd não pausam). Recusar no
+/// `on_start` (o erro do handler) encerra o serviço com erro. Quem chama é o
+/// `aylis::service::run`; num app de janela, nada dispara.
+#[derive(Default)]
+pub struct ServiceEvents {
+    /// Um número livre para o código (não muda nada).
+    pub tag: i64,
+    /// O serviço aceita pausar e continuar (no Windows; o systemd e o launchd não pausam).
+    pub allow_pause: bool,
+}
+
+impl Component for ServiceEvents {
+    fn class_name(&self) -> &'static str {
+        "ServiceEvents"
+    }
+
+    properties! {
+        tag: i64 => "Misc",
+        allow_pause: bool => "Behavior";
+        events: on_start: (), on_stop: (), on_pause: (), on_continue: ()
+    }
+}
+
 /// Uma lista de textos que chega num método: o JSON de uma lista (`["a", "b;c"]`, cada item
 /// inteiro, como os clientes mandam) ou o texto separado por `;`.
 fn list_arg(value: &aylis_core::PropValue) -> Vec<String> {

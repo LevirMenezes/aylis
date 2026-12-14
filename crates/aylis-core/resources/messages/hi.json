@@ -334,5 +334,17 @@
   "mixer desligado": "मिक्सर बंद है",
   "ligue o player da Playlist": "Playlist का प्लेयर जोड़ें",
   "a lista não tem a faixa {0}": "सूची में ट्रैक {0} नहीं है",
-  "o player da Playlist tem de ser um MediaPlayer ou um VideoPlayer": "Playlist का प्लेयर MediaPlayer या VideoPlayer होना चाहिए"
+  "o player da Playlist tem de ser um MediaPlayer ou um VideoPlayer": "Playlist का प्लेयर MediaPlayer या VideoPlayer होना चाहिए",
+  "Animação": "एनिमेशन",
+  "Aparência": "रूप",
+  "Comportamento": "व्यवहार",
+  "Cursor de texto": "टेक्स्ट कर्सर",
+  "Dados": "डेटा",
+  "Fonte": "फ़ॉन्ट",
+  "Identidade": "पहचान",
+  "Layout": "लेआउट",
+  "Outros": "अन्य",
+  "Pesquisa": "खोज",
+  "Teclado": "कीबोर्ड",
+  "Texto": "टेक्स्ट"
 }

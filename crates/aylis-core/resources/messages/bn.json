@@ -334,5 +334,17 @@
   "mixer desligado": "মিক্সার বন্ধ",
   "ligue o player da Playlist": "Playlist-এর প্লেয়ার যুক্ত করুন",
   "a lista não tem a faixa {0}": "তালিকায় ট্র্যাক {0} নেই",
-  "o player da Playlist tem de ser um MediaPlayer ou um VideoPlayer": "Playlist-এর প্লেয়ার MediaPlayer বা VideoPlayer হতে হবে"
+  "o player da Playlist tem de ser um MediaPlayer ou um VideoPlayer": "Playlist-এর প্লেয়ার MediaPlayer বা VideoPlayer হতে হবে",
+  "Animação": "অ্যানিমেশন",
+  "Aparência": "চেহারা",
+  "Comportamento": "আচরণ",
+  "Cursor de texto": "টেক্সট কার্সর",
+  "Dados": "ডেটা",
+  "Fonte": "ফন্ট",
+  "Identidade": "পরিচয়",
+  "Layout": "লেআউট",
+  "Outros": "অন্যান্য",
+  "Pesquisa": "অনুসন্ধান",
+  "Teclado": "কীবোর্ড",
+  "Texto": "টেক্সট"
 }

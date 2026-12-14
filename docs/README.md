@@ -29,6 +29,7 @@ iOS e no navegador.
 | [Fontes e ícones offline](fontes-e-icones.md) | usar fontes do Google Fonts e ícones Material/Fluent sem internet, com só o que o app usa indo para o executável |
 | [Testes em Mac e celular](testes-em-dispositivos.md) | saber o que já foi feito e ainda precisa ser conferido num Mac ou num celular de verdade |
 | [Seu primeiro projeto](tutorial-primeiro-projeto.md) | criar, desenhar e executar o primeiro app passo a passo |
+| [Tipos de projeto](tipos-de-projeto.md) | criar um programa de console, um serviço do sistema (Windows, systemd, launchd) ou uma biblioteca (DLL) em vez do app de janela |
 | [Seu primeiro componente](tutorial-componente.md) | o tutorial de um componente novo |
 | [Depurar na IDE](depuracao.md) | pontos de parada, passo a passo, o Profiler e o editor de código |
 | [Threads e a interface](threads.md) | trabalhar fora da thread da tela e voltar por `post`/`post_to` |

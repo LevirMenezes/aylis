@@ -288,7 +288,7 @@ impl App {
         #[cfg(windows)]
         win32::set_background(form, self.erase_color(form));
         #[cfg(windows)]
-        win32::set_window_corners(&window, self.corner_preference(form));
+        win32::set_window_corners(&window, if window.fullscreen().is_some() { 1 } else { self.corner_preference(form) });
         #[cfg(windows)]
         self.shape_window(&window, form);
         // O `WindowSettings` do form (ou do app), com a janela ainda escondida. Sem ele, a janela

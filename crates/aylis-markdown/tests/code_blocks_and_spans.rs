@@ -544,3 +544,32 @@ fn the_link_at_a_point_works_before_the_first_paint() {
     assert!(matches!(&json, PropValue::String(s) if s.contains("https://aylis.dev")), "{json:?}");
     assert!(ui.get::<Markdown>(md).unwrap().link_at_point(PointF::new(12.0, 14.0)).is_some(), "o Rust também, depois de montado");
 }
+
+/// O link já aberto sai com o estilo `Markdown.link_visited` (o controle guarda o clicado no
+/// `visited_links`, e o app pode pôr os de antes).
+#[test]
+fn an_opened_link_takes_the_visited_style() {
+    let text = "Veja [site](https://aylis.dev) e [outro](https://exemplo.com/a,b).";
+    let (mut ui, renderer) = ui_with_text();
+    let purple = Color::rgb(120, 0, 160);
+    ui.theme_mut().set_style("Markdown.link_visited", Style::new(StyleProps { text: Some(purple.into()), ..Default::default() }));
+    let form = ui.add_root(Form::new("md", 500.0, 700.0));
+    let md = ui.add(Markdown::new(text), form);
+    ui.control_mut(md).unwrap().set_rect(0.0, 0.0, 480.0, 600.0);
+    ui.layout();
+    paint(&mut ui, &renderer, form);
+    let color_of = |ui: &Ui, word: &str| {
+        let layout = layout_of(ui, md);
+        layout.items.iter().find_map(|i| if let Item::Text { text, style, rect, .. } = i { (text.trim() == word).then_some((style.color, *rect)) } else { None }).unwrap()
+    };
+    let (before, rect) = color_of(&ui, "site");
+    assert_ne!(before, purple, "ainda não aberto");
+    click(&mut ui, form, rect.center());
+    paint(&mut ui, &renderer, form);
+    assert_eq!(color_of(&ui, "site").0, purple, "aberto: o estilo de visitado");
+    assert_eq!(ui.get::<Markdown>(md).unwrap().visited_links, "https://aylis.dev");
+    // O app põe os de antes (um endereço com vírgula inteiro).
+    ui.set_prop(md, "visited_links", "https://aylis.dev;https://exemplo.com/a,b").unwrap();
+    paint(&mut ui, &renderer, form);
+    assert_eq!(color_of(&ui, "outro").0, purple);
+}

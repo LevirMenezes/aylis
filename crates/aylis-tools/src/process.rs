@@ -258,13 +258,10 @@ pub fn cargo(
     // No máximo uma vez por hora, o que nenhum projeto usa mais sai da pasta de compilação.
     // Com o disco abaixo do mínimo das Opções, na hora, até voltar a ele.
     if let Some(r) = crate::cleanup::automatic(&target).filter(|r| r.bytes > 0 || r.low_space) {
-        let line = if r.low_space {
-            let free = crate::cleanup::free_space(&target).map_or("?".to_string(), |f| format!("{:.1}", f as f64 / (1024.0 * 1024.0 * 1024.0)));
-            format!("limpeza do target por falta de espaço: {} unidades, {} MB (livres agora: {free} GB)", r.units, r.bytes / (1024 * 1024))
-        } else {
-            format!("limpeza do target: {} unidades sem uso, {} MB", r.units, r.bytes / (1024 * 1024))
-        };
-        sink(Event::Line(line, LineKind::Tool));
+        match crate::cleanup::low_space_notice(&target, &r) {
+            Some(notice) => sink(Event::Line(format!("⚠ {notice}"), LineKind::Tool)),
+            None => sink(Event::Line(format!("limpeza do target: {} unidades sem uso, {} MB", r.units, r.bytes / (1024 * 1024)), LineKind::Tool)),
+        }
     }
     let mut command = Command::new(program);
     without_package_env(&mut command);

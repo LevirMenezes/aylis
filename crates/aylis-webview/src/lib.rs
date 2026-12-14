@@ -45,6 +45,11 @@ pub struct WebView {
     pub allowed_navigation: String,
     /// O atributo `sandbox` do `<iframe>` no navegador (`allow-scripts allow-forms`...).
     pub sandbox: String,
+    /// O JavaScript da página (ligado por padrão). Desligado, a página de outra pessoa (um
+    /// anexo `.html`) não roda script: no WebView2, no WebKit e no Android pelo próprio
+    /// navegador; no navegador, o `sandbox` do `<iframe>` sem o `allow-scripts`. Sem script,
+    /// o `post_message` e o `on_message` da página também não funcionam.
+    pub scripts: bool,
     /// Com o app rodando, enquanto a página carrega, um skeleton no lugar (blocos no tom do
     /// fundo): a vista nativa fica por cima dele quando a página aparece. Sem ele, a reserva do
     /// designer (a barra de endereço e o aviso).
@@ -77,6 +82,7 @@ impl Default for WebView {
             allowed_origins: String::new(),
             allowed_navigation: String::new(),
             sandbox: String::new(),
+            scripts: true,
             skeleton: false,
             background_color: None,
             data_dir: String::new(),
@@ -127,8 +133,18 @@ impl WebView {
         self.generation += 1;
     }
 
+    /// O `sandbox` do `<iframe>` no navegador: sem `scripts`, sem o `allow-scripts` (e nunca
+    /// vazio, que tiraria o atributo).
+    fn effective_sandbox(&self) -> String {
+        if self.scripts {
+            return self.sandbox.clone();
+        }
+        let kept: Vec<&str> = self.sandbox.split_whitespace().filter(|t| !t.eq_ignore_ascii_case("allow-scripts")).collect();
+        if kept.is_empty() { "allow-same-origin".into() } else { kept.join(" ") }
+    }
+
     fn sync(&mut self, name: &str) {
-        if matches!(name, "url" | "html" | "sandbox") {
+        if matches!(name, "url" | "html" | "sandbox" | "scripts") {
             self.generation += 1;
         }
     }
@@ -195,7 +211,8 @@ impl Component for WebView {
         background_color: Option<aylis_core::Color> => "Appearance",
         data_dir: String => "Behavior",
         browser_args: String => "Behavior",
-        sandbox: String => "Behavior";
+        sandbox: String => "Behavior",
+        scripts: bool => "Behavior";
         events: on_load: String, on_navigate: String, on_blocked: String, on_message: String;
         computed: message_url: String => message_url / set_message_url;
         on_set: sync
@@ -387,7 +404,8 @@ impl aylis_core::PlatformHooks for WebView {
             html: self.html.clone(),
             generation: self.generation,
             navigation: list(&self.allowed_navigation),
-            sandbox: self.sandbox.clone(),
+            sandbox: self.effective_sandbox(),
+            scripts: self.scripts,
             background: self.background_color,
             data_dir: self.data_dir.clone(),
             // Sem porta aberta: a depuração remota fica de fora (as diretrizes de segurança).

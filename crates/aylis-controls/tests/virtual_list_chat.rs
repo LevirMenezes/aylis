@@ -279,7 +279,7 @@ fn a_row_cut_at_the_top_that_changes_size_keeps_the_list_in_place() {
     ui.layout();
     let y = row_y(&ui, list, 1);
     assert!(y < -100.0, "cortada no alto: {y}");
-    // Ela cresce.
+    let below = row_y(&ui, list, 2);
     // Ela cresce: o app muda a linha à vista e avisa a lista.
     texts.borrow_mut()[1] = long.repeat(2);
     let label = VirtualList::part_named(&ui, list, 1, "lblTexto").unwrap();
@@ -290,8 +290,48 @@ fn a_row_cut_at_the_top_that_changes_size_keeps_the_list_in_place() {
     assert_eq!(row_y(&ui, list, 1), y, "antes da medida nova, no mesmo lugar");
     ui.tick();
     ui.layout();
-    assert_eq!(row_y(&ui, list, 1), y, "depois da medida, o topo no mesmo lugar");
-    assert!(VirtualList::item_span(&ui, list, 1).unwrap().1 > h1, "mediu a altura nova");
+    let h2 = VirtualList::item_span(&ui, list, 1).unwrap().1;
+    assert!(h2 > h1, "mediu a altura nova");
+    // O que a pessoa vê fica parado; a cortada cresce para cima (decidido em 12/12).
+    assert_eq!(row_y(&ui, list, 2), below, "a linha de baixo, à vista, no mesmo lugar");
+    assert!((row_y(&ui, list, 1) - (y - (h2 - h1))).abs() < 0.5, "a cortada cresceu para cima: {} {y}", row_y(&ui, list, 1));
+}
+
+/// As linhas recicladas com conteúdo de altura muito diferente (uma de 600 px, as outras
+/// curtas), com as anteriores entrando por cima várias vezes: a altura guardada de cada linha
+/// à vista é a do conteúdo dela (a medida logo depois do `on_bind` pegava o layout do conteúdo
+/// anterior da linha reciclada).
+#[test]
+fn recycled_rows_keep_the_height_of_their_new_content() {
+    let mut ui = Ui::new();
+    let long = "uma mensagem comprida que quebra em várias linhas ".repeat(40);
+    let text = move |i: usize| if i % 7 == 0 { long.clone() } else { format!("oi {i}") };
+    let total = Rc::new(std::cell::Cell::new(40usize));
+    let (form, list) = chat_scene(&mut ui, (0..40).map(&text).collect());
+    let t = total.clone();
+    let text2 = text.clone();
+    ui.on(list, "on_bind", move |ui, list, args| {
+        let EventArgs::Value(PropValue::Int(i)) = args else { return };
+        // O item i conta de trás para a frente: o 0 é o mais antigo inserido.
+        let label = VirtualList::part_named(ui, list, *i as usize, "lblTexto").unwrap();
+        let _ = ui.set_prop(label, "text", text2(t.get() - *i as usize));
+    });
+    for _ in 0..5 {
+        VirtualList::insert_items(&mut ui, list, 0, 59);
+        total.set(total.get() + 59);
+        for _ in 0..3 {
+            ui.tick();
+            ui.layout();
+        }
+        for i in VirtualList::visible(&ui, list) {
+            let row = VirtualList::item(&ui, list, i).unwrap();
+            let width = ui.control(row).unwrap().bounds().width;
+            let content = ui.content_height(row, width).unwrap();
+            let span = VirtualList::item_span(&ui, list, i).unwrap().1;
+            assert!((span - content).abs() < 1.0, "item {i}: guardado {span}, conteúdo {content}");
+        }
+    }
+    let _ = form;
 }
 
 #[test]

@@ -161,6 +161,9 @@ cd "$S/$C"
 /// O script do Executar: compila e roda o programa (a janela aparece pelo WSLg). Sem o canal
 /// da IDE: o `build.rs` roda no Linux, longe do alvo que a IDE grava no Windows.
 pub fn run_script(project: &Project) -> String {
+    if project.kind == aylis_project::ProjectKind::Library {
+        return run_library_script(project);
+    }
     let package = project.bin_name();
     let mut s = prepare(project);
     s.push_str(&format!("echo '▶ Compilando {} (Linux, WSL)…'\n", project.name));
@@ -169,6 +172,27 @@ pub fn run_script(project: &Project) -> String {
     s.push_str(&display_env());
     s.push_str(&format!("cd {}\n", quote(&to_linux(&project.dir()))));
     s.push_str(&format!("exec \"$CARGO_TARGET_DIR/debug/{package}\"\n"));
+    s
+}
+
+/// O nome da biblioteca no Linux (`lib<crate>.so`), o que o cargo grava.
+pub fn linux_library_file(project: &Project) -> String {
+    format!("lib{}.so", project.lib_name())
+}
+
+/// O Executar de uma biblioteca no Linux: compila o `cdylib` e chama a função exportada pelo
+/// `aylis-tool load-library` de Linux (o mesmo que as outras linguagens compilam no WSL). O
+/// hospedeiro do projeto (`output.host`) é um programa do Windows: aqui não vale.
+fn run_library_script(project: &Project) -> String {
+    let mut s = prepare(project);
+    s.push_str(&format!("echo '▶ Compilando {} (Linux, WSL)…'\n", project.name));
+    s.push_str("cargo build --lib\n");
+    s.push_str(&format!("L=\"$CARGO_TARGET_DIR/debug/{}\"\n", linux_library_file(project)));
+    s.push_str(&linux_tool());
+    s.push_str(&format!("echo '▶ Carregando {} e chamando {} (Linux, WSL)…'\n", linux_library_file(project), project.output.library_entry()));
+    s.push_str(&display_env());
+    s.push_str(&format!("cd {}\n", quote(&to_linux(&project.dir()))));
+    s.push_str(&format!("exec \"$T\" load-library \"$L\" {}\n", quote(project.output.library_entry())));
     s
 }
 
@@ -242,6 +266,13 @@ pub fn publish_script(project: &Project, out: &Path, app_file: &str) -> String {
     let out_l = quote(&to_linux(out));
     let mut s = prepare(project);
     s.push_str(&format!("echo '▶ Compilando {} (Linux, otimizado)…'\n", project.name));
+    if project.kind == aylis_project::ProjectKind::Library {
+        // A biblioteca: o `.so`, com o nome que o cargo deu (o que o hospedeiro carrega).
+        let lib = linux_library_file(project);
+        s.push_str("cargo build --release --lib\n");
+        s.push_str(&format!("mkdir -p {out_l}\ncp \"$CARGO_TARGET_DIR/release/{lib}\" {out_l}/{}\n", quote(&lib)));
+        return s;
+    }
     let bin = project.bin_name();
     s.push_str(&format!("cargo build --release --bin {bin}\n"));
     s.push_str(&format!("mkdir -p {out_l}\ncp \"$CARGO_TARGET_DIR/release/{bin}\" {out_l}/{}\n", quote(app_file)));
@@ -324,6 +355,25 @@ mod tests {
         let rust = aylis_project::create(&base, "OlaRust", aylis_project::Language::Rust).unwrap();
         assert!(language_setup(&rust).is_empty());
         assert!(run_script(&rust).contains("cargo build --bin"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A biblioteca no Linux: o `cdylib` (`lib<crate>.so`), carregado pelo `aylis-tool
+    /// load-library` de Linux com a função do projeto; o publicar copia o `.so`.
+    #[test]
+    fn the_library_runs_through_the_linux_load_library() {
+        let base = std::env::temp_dir().join(format!("aylis_wsl_library_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let mut lib = aylis_project::create_kind(&base, "Vendas", aylis_project::Language::Rust, aylis_project::ProjectKind::Library).unwrap();
+        lib.output.entry = "hello".into();
+        let script = run_script(&lib);
+        assert!(script.contains("cargo build --lib\n") && !script.contains("cargo build --bin"), "{script}");
+        assert!(script.contains("L=\"$CARGO_TARGET_DIR/debug/libvendas.so\""), "{script}");
+        assert!(script.contains("-p aylis-tools --bin aylis-tool"), "{script}");
+        assert!(script.trim_end().ends_with("exec \"$T\" load-library \"$L\" 'hello'"), "{script}");
+        let publish = publish_script(&lib, Path::new("C:/saida"), "Vendas");
+        assert!(publish.contains("cargo build --release --lib") && publish.contains("cp \"$CARGO_TARGET_DIR/release/libvendas.so\" '/mnt/c/saida'/'libvendas.so'"), "{publish}");
         let _ = std::fs::remove_dir_all(&base);
     }
 }

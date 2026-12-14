@@ -1,6 +1,6 @@
 # Gamepad
 
-Um controle de jogo (Xbox, PlayStation, genérico): o `index` (0 = o primeiro conectado), os analógicos (`left_x`, `left_y`, `right_x`, `right_y`, de -1 a 1, y positivo para baixo) e os gatilhos (`left_trigger`, `right_trigger`, de 0 a 1), lidos a cada quadro com a `dead_zone` aplicada. `on_button_down`/`on_button_up` trazem o nome do botão (`a`, `b`, `x`, `y`, `lb`, `rb`, `lt`, `rt`, `back`, `start`, `l3`, `r3`, `up`, `down`, `left`, `right`, `guide`; no PlayStation, `a` = ✕); `on_change`, os analógicos mexeram; `on_connect`/`on_disconnect` (`device_name`, o nome do controle). Métodos: `pressed(nome)` e `rumble(força, ms)`.
+Um controle de jogo (Xbox, PlayStation, genérico): o `index` (0 = o primeiro conectado), os analógicos (`left_x`, `left_y`, `right_x`, `right_y`, de -1 a 1, y positivo para baixo) e os gatilhos (`left_trigger`, `right_trigger`, de 0 a 1), lidos a cada quadro com a `dead_zone` aplicada. `on_button_down`/`on_button_up` trazem o nome do botão (`a`, `b`, `x`, `y`, `lb`, `rb`, `lt`, `rt`, `back`, `start`, `l3`, `r3`, `up`, `down`, `left`, `right`, `guide`; no PlayStation, `a` = ✕); `on_change`, os analógicos mexeram; `on_connect`/`on_disconnect` (`device_name`, o nome do controle). Métodos: `pressed(nome)`, `rumble(força, ms)` e `axis(n)`.
 
 **Paleta:** Device · **componente não visual**
 
