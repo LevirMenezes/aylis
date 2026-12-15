@@ -587,6 +587,32 @@ impl Ui {
         }
         // Os vãos entre os encaixados (L05).
         total += gap * docked.saturating_sub(1) as f32;
+        // Os encaixados dos lados e o do meio ficam na sobra entre os de cima e os de baixo: a
+        // sobra precisa caber o mais alto deles (um botão à direita de um texto numa linha). Os
+        // dos lados contam a altura declarada (ou a medida, com `auto_size`); o do meio, só com
+        // `auto_size`, na largura que os lados deixam. Os `MostLeft`/`MostRight` vão do topo à base.
+        let mut side_width = 0.0f32;
+        let mut tallest = 0.0f32;
+        let mut full_height = 0.0f32;
+        for &child in self.children(id) {
+            let Some(c) = self.cb(child).filter(|c| c.visible() && matches!(c.align(), Align::Left | Align::Right | Align::MostLeft | Align::MostRight)) else { continue };
+            let m = c.margins();
+            side_width += c.width() + m.horizontal();
+            let h = if c.auto_size() { self.auto_height_of(child, c.width()).unwrap_or(c.height()) } else { c.height() };
+            let h = c.clamp_height(h) + m.vertical();
+            if matches!(c.align(), Align::MostLeft | Align::MostRight) {
+                full_height = full_height.max(h + padding.vertical());
+            } else {
+                tallest = tallest.max(h);
+            }
+        }
+        for &child in self.children(id) {
+            let Some(c) = self.cb(child).filter(|c| c.visible() && c.align() == Align::Client && c.auto_size()) else { continue };
+            let m = c.margins();
+            let h = self.auto_height_of(child, (inner - side_width - m.horizontal()).max(0.0)).unwrap_or(c.height());
+            tallest = tallest.max(c.clamp_height(h) + m.vertical());
+        }
+        total = (total + tallest).max(full_height);
         // Um contêiner que organiza os soltos (grade, fluxo): mais a altura do que ele monta
         // nesta largura (a grade com `row_height`, o fluxo pelos tamanhos dos filhos).
         let free: Vec<crate::component::ArrangeItem> = self

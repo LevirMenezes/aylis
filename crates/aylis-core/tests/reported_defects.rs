@@ -253,3 +253,28 @@ fn measure_the_timer_round_of_64_frames() {
     });
     println!("uma volta (64 frames): antes {old:.2} ms; o mesmo valor {same:.3} ms; um valor que muda {changed:.2} ms");
 }
+
+#[test]
+fn an_auto_size_row_counts_the_control_docked_at_the_side() {
+    // Um texto e um botão à direita numa linha: o painel com `auto_size` tinha só o padding de
+    // altura, e o botão ficava com 0 (o rodapé do estado no Desoxida, 15/12/2026).
+    let mut ui = Ui::new();
+    let form = ui.add_root(boxy(400.0, 400.0));
+    let row = ui.add(boxy(400.0, 10.0), form);
+    ui.control_mut(row).unwrap().set_align(Align::Top).set_auto_size(true);
+    let button = ui.add(boxy(100.0, 36.0), row);
+    ui.control_mut(button).unwrap().set_align(Align::Right);
+    let text = ui.add(boxy(50.0, 20.0), row);
+    ui.control_mut(text).unwrap().set_align(Align::Client);
+    ui.update_layout();
+    assert_eq!(ui.bounds(row).unwrap().height, 36.0, "a linha cabe o botão");
+    assert_eq!(ui.bounds(button).unwrap().height, 36.0);
+    assert_eq!(ui.bounds(text).unwrap().width, 300.0, "o texto fica com o que o botão deixa");
+
+    // Com um título em cima, a sobra embaixo dele ainda cabe o botão.
+    let title = ui.add(boxy(400.0, 24.0), row);
+    ui.control_mut(title).unwrap().set_align(Align::Top);
+    ui.update_layout();
+    assert_eq!(ui.bounds(row).unwrap().height, 24.0 + 36.0);
+}
+
