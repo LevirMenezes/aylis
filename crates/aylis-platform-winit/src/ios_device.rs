@@ -441,3 +441,24 @@ impl BiometricService for IosBiometrics {
         }
     }
 }
+
+/// Abrir endereços no iOS (o componente `AppLink`): o `UIApplication.openURL:options:completionHandler:`
+/// abre o navegador, o e-mail, o telefone ou o app que cuida do endereço.
+pub(crate) struct IosLinks;
+
+impl aylis_core::platform::LinkService for IosLinks {
+    fn open_url(&mut self, url: &str) -> Result<(), String> {
+        // SAFETY: chamado na thread da tela (os handlers do aylis rodam nela), como o UIKit pede.
+        unsafe {
+            let address: Object = msg_send![class!(NSURL), URLWithString: &*ns(url)];
+            if address.is_null() {
+                return Err(format!("endereço inválido: {url}"));
+            }
+            let app: Object = msg_send![class!(UIApplication), sharedApplication];
+            let options: Object = msg_send![class!(NSDictionary), dictionary];
+            let block = RcBlock::new(|_opened: Bool| {});
+            let _: () = msg_send![app, openURL: address, options: options, completionHandler: &*block];
+        }
+        Ok(())
+    }
+}
