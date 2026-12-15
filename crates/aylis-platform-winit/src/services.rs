@@ -259,6 +259,9 @@ pub(crate) fn install_services(ui: &mut Ui, renderer: &Painters, chosen: Rendere
         if services.biometrics.is_none() {
             services.biometrics = Some(Box::new(ios_device::IosBiometrics));
         }
+        if services.links.is_none() {
+            services.links = Some(Box::new(ios_device::IosLinks));
+        }
     }
     // Arquivos, permissões e biometria pela AylisActivity.
     #[cfg(target_os = "android")]
