@@ -900,9 +900,9 @@ fn pixel_area(area: aylis_core::RectF, scale: f32, form: Option<aylis_core::Rect
     (rect.width > 0.0 && rect.height > 0.0).then_some(rect)
 }
 
-fn paint_stack(ui: &mut Ui, under: Option<ComponentId>, form: ComponentId, canvas: &mut dyn aylis_core::Canvas, areas: Option<&[aylis_core::RectF]>) {
+fn paint_stack(ui: &mut Ui, under: &[ComponentId], form: ComponentId, canvas: &mut dyn aylis_core::Canvas, areas: Option<&[aylis_core::RectF]>) {
     let painting = Instant::now();
-    if let Some(u) = under {
+    for &u in under {
         ui.paint(u, canvas);
     }
     ui.paint_regions(form, canvas, areas.unwrap_or(&[]));
@@ -1008,6 +1008,41 @@ fn empty_frame(empty: bool, asked: bool, single_surface: bool, capture: bool, un
         EmptyFrame::PresentAgain
     } else {
         EmptyFrame::Skip
+    }
+}
+
+/// As telas que aparecem atrás de `form`, o de cima da pilha `open`, de baixo para cima: a de
+/// baixo dele, se ele anda (`sliding`, uma transição); e, enquanto a de baixo também anda, a
+/// de baixo dela. Antes só a primeira: com duas andando (abrir ou voltar antes de a anterior
+/// assentar), a terceira não era pintada e a cor de fundo aparecia atrás delas.
+fn stack_under<T: Copy + PartialEq>(open: &[T], form: T, sliding: impl Fn(T) -> bool) -> Vec<T> {
+    if open.last() != Some(&form) {
+        return Vec::new();
+    }
+    let mut under = Vec::new();
+    let mut i = open.len() - 1;
+    while i > 0 && sliding(open[i]) {
+        i -= 1;
+        under.push(open[i]);
+    }
+    under.reverse();
+    under
+}
+
+#[cfg(test)]
+mod stack_under_tests {
+    use super::stack_under;
+
+    #[test]
+    fn every_screen_behind_a_sliding_one_is_painted() {
+        // Nada andando: só o de cima. Um andando: o de baixo dele.
+        assert_eq!(stack_under(&[1, 2, 3], 3, |_| false), Vec::<i32>::new());
+        assert_eq!(stack_under(&[1, 2, 3], 3, |f| f == 3), vec![2]);
+        // Dois andando (o 3 entrando enquanto o 2 ainda entra): o 1 também aparece.
+        assert_eq!(stack_under(&[1, 2, 3], 3, |f| f >= 2), vec![1, 2]);
+        // O de baixo de todos não tem nada atrás; um form que não é o de cima, nada.
+        assert_eq!(stack_under(&[1], 1, |_| true), Vec::<i32>::new());
+        assert_eq!(stack_under(&[1, 2, 3], 2, |_| true), Vec::<i32>::new());
     }
 }
 
@@ -1384,12 +1419,7 @@ impl App {
         let w = &mut self.windows[index];
         let (ui, form) = (&mut self.ui, w.form);
         // Uma tela entrando ou saindo (transição): a de baixo aparece por trás dela.
-        let under = if SINGLE_SURFACE && !floating_mode {
-            let open = ui.open_forms();
-            (open.len() >= 2 && open.last() == Some(&form) && ui.in_transition(form)).then(|| open[open.len() - 2])
-        } else {
-            None
-        };
+        let under = if SINGLE_SURFACE && !floating_mode { stack_under(&ui.open_forms(), form, |f| ui.in_transition(f)) } else { Vec::new() };
         // Só o que mudou: as cópias da rolagem e as áreas (o renderizador guarda a imagem do
         // quadro anterior: o Skia na GPU e na CPU, o Direct2D, o canvas do navegador); com uma
         // transição, a captura ou a imagem nova, a janela inteira. O que é pintado por cima de
@@ -1401,7 +1431,7 @@ impl App {
         // desktop, onde cada form aberto tem a janela dele: no celular e no navegador a tela
         // mostra também os forms de cima (as janelas do `web_windows`, o form de baixo), e as
         // marcas deles chegam por esta pintura.
-        match empty_frame(damage.is_empty(), asked, SINGLE_SURFACE, capture, under.is_some(), on_x11(&w.window)) {
+        match empty_frame(damage.is_empty(), asked, SINGLE_SURFACE, capture, !under.is_empty(), on_x11(&w.window)) {
             EmptyFrame::Paint => {}
             EmptyFrame::Skip => {
                 ui.frame_skipped(form);
@@ -1435,7 +1465,7 @@ impl App {
         let damage = if damage.is_empty() { aylis_core::FrameDamage::Whole } else { damage };
         let damage = if simulated_device().is_some() || ui.memory_panel_visible() { damage.without_moves() } else { damage.snapped(scale) };
         let (moves, areas): (Vec<aylis_core::ScrollMove>, Vec<aylis_core::RectF>) = match damage {
-            aylis_core::FrameDamage::Parts { moves, areas } if !capture && under.is_none() => (moves, areas.into_iter().filter_map(|r| pixel_area(r, scale, bounds)).collect()),
+            aylis_core::FrameDamage::Parts { moves, areas } if !capture && under.is_empty() => (moves, areas.into_iter().filter_map(|r| pixel_area(r, scale, bounds)).collect()),
             _ => (Vec::new(), Vec::new()),
         };
         // Para quem decide sozinho se a imagem anterior ainda vale (o Skia na CPU, pela idade
@@ -1458,17 +1488,17 @@ impl App {
         let started = Instant::now();
         let frame: Option<Vec<u8>> = match &mut w.backend {
             #[cfg(native_cpu)]
-            Backend::Cpu(cpu) => cpu.draw(&self.renderer.skia, size, scale, background, parts, |c, area| paint_stack(ui, under, form, c, area), capture)?,
+            Backend::Cpu(cpu) => cpu.draw(&self.renderer.skia, size, scale, background, parts, |c, area| paint_stack(ui, &under, form, c, area), capture)?,
             #[cfg(native_gpu)]
-            Backend::Gpu(gpu) => gpu.draw(&self.renderer.skia, size, scale, background, gpu_parts, |c, area| paint_stack(ui, under, form, c, area), capture)?,
+            Backend::Gpu(gpu) => gpu.draw(&self.renderer.skia, size, scale, background, gpu_parts, |c, area| paint_stack(ui, &under, form, c, area), capture)?,
             #[cfg(native_metal)]
-            Backend::Metal(metal) => metal.draw(&self.renderer.skia, size, scale, background, parts, |c, area| paint_stack(ui, under, form, c, area), capture)?,
+            Backend::Metal(metal) => metal.draw(&self.renderer.skia, size, scale, background, parts, |c, area| paint_stack(ui, &under, form, c, area), capture)?,
             #[cfg(native_d2d)]
             Backend::D2d(d2d) => {
                 // O `frame_reuse_kb` do form desta janela (ou o do projeto), lido a cada quadro.
                 d2d.set_frame_reuse_kb(ui.form_frame_reuse_kb(form));
                 d2d.set_blend_compositor(ui.form_blend_compositor(form));
-                d2d.draw(&self.renderer.d2d, size, scale, background, parts, |c, area| paint_stack(ui, under, form, c, area), capture)?
+                d2d.draw(&self.renderer.d2d, size, scale, background, parts, |c, area| paint_stack(ui, &under, form, c, area), capture)?
             }
             #[cfg(web)]
             Backend::Web(web) => {
@@ -1479,7 +1509,7 @@ impl App {
                 // Por parte só sem janelas por cima (a área é a do form principal).
                 let parts = parts.filter(|_| !floating_mode || ui.open_forms().len() <= 1);
                 web.draw(size, scale, background, parts, |c, area| {
-                    paint_stack(ui, under, form, c, area);
+                    paint_stack(ui, &under, form, c, area);
                     if let Some(f) = floating.as_mut() {
                         f.paint(ui, canvas, c);
                     }
