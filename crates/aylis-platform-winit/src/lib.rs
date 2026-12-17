@@ -1012,16 +1012,17 @@ fn empty_frame(empty: bool, asked: bool, single_surface: bool, capture: bool, un
 }
 
 /// As telas que aparecem atrás de `form`, o de cima da pilha `open`, de baixo para cima: a de
-/// baixo dele, se ele anda (`sliding`, uma transição); e, enquanto a de baixo também anda, a
-/// de baixo dela. Antes só a primeira: com duas andando (abrir ou voltar antes de a anterior
-/// assentar), a terceira não era pintada e a cor de fundo aparecia atrás delas.
-fn stack_under<T: Copy + PartialEq>(open: &[T], form: T, sliding: impl Fn(T) -> bool) -> Vec<T> {
+/// baixo dele, se ele anda (`sliding`, uma transição). Com `whole` (o iOS), também, enquanto a
+/// de baixo anda, a de baixo dela: só com a primeira, duas andando (abrir ou voltar antes de a
+/// anterior assentar) deixavam a terceira sem pintar, e a cor de fundo aparecia atrás delas.
+/// Nas outras plataformas fica a regra de antes (só a primeira), para não mudar os apps delas.
+fn stack_under<T: Copy + PartialEq>(open: &[T], form: T, sliding: impl Fn(T) -> bool, whole: bool) -> Vec<T> {
     if open.last() != Some(&form) {
         return Vec::new();
     }
     let mut under = Vec::new();
     let mut i = open.len() - 1;
-    while i > 0 && sliding(open[i]) {
+    while i > 0 && sliding(open[i]) && (whole || under.is_empty()) {
         i -= 1;
         under.push(open[i]);
     }
@@ -1035,14 +1036,18 @@ mod stack_under_tests {
 
     #[test]
     fn every_screen_behind_a_sliding_one_is_painted() {
-        // Nada andando: só o de cima. Um andando: o de baixo dele.
-        assert_eq!(stack_under(&[1, 2, 3], 3, |_| false), Vec::<i32>::new());
-        assert_eq!(stack_under(&[1, 2, 3], 3, |f| f == 3), vec![2]);
-        // Dois andando (o 3 entrando enquanto o 2 ainda entra): o 1 também aparece.
-        assert_eq!(stack_under(&[1, 2, 3], 3, |f| f >= 2), vec![1, 2]);
-        // O de baixo de todos não tem nada atrás; um form que não é o de cima, nada.
-        assert_eq!(stack_under(&[1], 1, |_| true), Vec::<i32>::new());
-        assert_eq!(stack_under(&[1, 2, 3], 2, |_| true), Vec::<i32>::new());
+        for whole in [true, false] {
+            // Nada andando: só o de cima. Um andando: o de baixo dele.
+            assert_eq!(stack_under(&[1, 2, 3], 3, |_| false, whole), Vec::<i32>::new());
+            assert_eq!(stack_under(&[1, 2, 3], 3, |f| f == 3, whole), vec![2]);
+            // O de baixo de todos não tem nada atrás; um form que não é o de cima, nada.
+            assert_eq!(stack_under(&[1], 1, |_| true, whole), Vec::<i32>::new());
+            assert_eq!(stack_under(&[1, 2, 3], 2, |_| true, whole), Vec::<i32>::new());
+        }
+        // Dois andando (o 3 entrando enquanto o 2 ainda entra): no iOS, o 1 também aparece;
+        // nas outras plataformas, a regra de antes (só o 2).
+        assert_eq!(stack_under(&[1, 2, 3], 3, |f| f >= 2, true), vec![1, 2]);
+        assert_eq!(stack_under(&[1, 2, 3], 3, |f| f >= 2, false), vec![2]);
     }
 }
 
@@ -1419,7 +1424,7 @@ impl App {
         let w = &mut self.windows[index];
         let (ui, form) = (&mut self.ui, w.form);
         // Uma tela entrando ou saindo (transição): a de baixo aparece por trás dela.
-        let under = if SINGLE_SURFACE && !floating_mode { stack_under(&ui.open_forms(), form, |f| ui.in_transition(f)) } else { Vec::new() };
+        let under = if SINGLE_SURFACE && !floating_mode { stack_under(&ui.open_forms(), form, |f| ui.in_transition(f), cfg!(target_os = "ios")) } else { Vec::new() };
         // Só o que mudou: as cópias da rolagem e as áreas (o renderizador guarda a imagem do
         // quadro anterior: o Skia na GPU e na CPU, o Direct2D, o canvas do navegador); com uma
         // transição, a captura ou a imagem nova, a janela inteira. O que é pintado por cima de
